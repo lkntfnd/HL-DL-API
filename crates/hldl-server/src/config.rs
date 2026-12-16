@@ -9,10 +9,12 @@ use std::{
     net::SocketAddr,
     num::NonZeroU32,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use axum::http::HeaderValue;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum, builder::BoolishValueParser};
+use hldl_alerts::AlertsConfig;
 use hldl_core::{Address, StoreConfig};
 use hldl_sources::SourcesConfig;
 
@@ -20,10 +22,19 @@ use crate::{
     auth::parse_hash_hex,
     labels::LabelsFile,
     net::{Cidr, default_trusted_proxies},
+    persist::PersistConfig,
 };
 
 /// Largest `HLDL_SMART_TOP_N`.
 pub const MAX_SMART_TOP_N: usize = 500;
+/// Bounds of `HLDL_SNAPSHOT_SECS`.
+pub const MIN_SNAPSHOT_SECS: u64 = 10;
+pub const MAX_SNAPSHOT_SECS: u64 = 3_600;
+
+/// An empty path (for example `HLDL_DATA_DIR=` in an env file) means unset.
+fn non_empty_path(p: Option<PathBuf>) -> Option<PathBuf> {
+    p.filter(|p| !p.as_os_str().is_empty())
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -183,6 +194,15 @@ pub struct ServeArgs {
     #[arg(long, env = "HLDL_METRICS", default_value = "false", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub metrics: bool,
+    /// Directory for state snapshots; history survives restarts. Unset: no persistence.
+    #[arg(long, env = "HLDL_DATA_DIR")]
+    pub data_dir: Option<PathBuf>,
+    /// Seconds between state snapshots (10..=3600).
+    #[arg(long, env = "HLDL_SNAPSHOT_SECS", default_value_t = 60)]
+    pub snapshot_secs: u64,
+    /// TOML file of alert rules and channels. Unset: no alerts.
+    #[arg(long, env = "HLDL_ALERTS_FILE")]
+    pub alerts_file: Option<PathBuf>,
     /// Hyperliquid REST weight this server may spend per minute (upstream limit is 1200 per IP).
     #[arg(long, env = "HLDL_HL_WEIGHT_PER_MIN", default_value_t = 800)]
     pub hl_weight_per_min: u32,
@@ -257,6 +277,10 @@ pub struct ServerConfig {
     pub labels: Option<LabelsFile>,
     /// Serve `/metrics`.
     pub metrics: bool,
+    /// State snapshots (`HLDL_DATA_DIR`); `None` keeps history in memory only.
+    pub persist: Option<PersistConfig>,
+    /// Validated alert rules (`HLDL_ALERTS_FILE`); `None` disables alerts.
+    pub alerts: Option<AlertsConfig>,
 }
 
 // Hand-written so key digests never end up in logs.
@@ -274,6 +298,14 @@ impl fmt::Debug for ServerConfig {
             .field("cors", &self.cors)
             .field("labels", &self.labels.as_ref().map(|l| l.labels.len()))
             .field("metrics", &self.metrics)
+            .field("persist", &self.persist)
+            .field(
+                "alerts",
+                &self
+                    .alerts
+                    .as_ref()
+                    .map(|a| (a.rules().len(), a.channels().len())),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -320,6 +352,8 @@ impl Default for ServerConfig {
             sources: SourcesConfig::default(),
             labels: None,
             metrics: false,
+            persist: None,
+            alerts: None,
         }
     }
 }
@@ -495,7 +529,24 @@ impl ServeArgs {
                 "HLDL_SMART_TOP_N must be between 1 and {MAX_SMART_TOP_N}"
             ));
         }
-        let labels = match self.labels_file {
+        if !(MIN_SNAPSHOT_SECS..=MAX_SNAPSHOT_SECS).contains(&self.snapshot_secs) {
+            return err(format!(
+                "HLDL_SNAPSHOT_SECS must be between {MIN_SNAPSHOT_SECS} and {MAX_SNAPSHOT_SECS}"
+            ));
+        }
+        let persist = non_empty_path(self.data_dir).map(|dir| PersistConfig {
+            interval: Duration::from_secs(self.snapshot_secs),
+            ..PersistConfig::new(dir)
+        });
+        // The error names the file, a line or a variable; never a secret value.
+        let alerts = match non_empty_path(self.alerts_file) {
+            Some(path) => Some(
+                AlertsConfig::from_file(&path)
+                    .map_err(|e| ConfigError(format!("HLDL_ALERTS_FILE is invalid: {e}")))?,
+            ),
+            None => None,
+        };
+        let labels = match non_empty_path(self.labels_file) {
             Some(path) => Some(
                 LabelsFile::load(path).map_err(|e| ConfigError(format!("HLDL_LABELS_FILE {e}")))?,
             ),
@@ -550,6 +601,8 @@ impl ServeArgs {
             sources,
             labels,
             metrics: self.metrics,
+            persist,
+            alerts,
         })
     }
 }

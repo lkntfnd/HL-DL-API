@@ -194,6 +194,83 @@ fn second_write_keeps_the_previous_file_as_prev() {
 }
 
 #[test]
+fn bad_state_file_falls_back_to_prev() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(dir.path());
+    let first = filled_store(1.0);
+    persist::snapshot(&first, &cfg).unwrap();
+    persist::snapshot(&filled_store(2.0), &cfg).unwrap();
+
+    // Corrupt main file: moved aside, `.prev` restored and reported.
+    fs::write(cfg.state_path(), b"not gzip").unwrap();
+    let s = fresh_store();
+    match persist::restore(&s, &cfg) {
+        RestoreOutcome::Restored { path, fallback, .. } => {
+            assert_eq!(path, cfg.prev_path());
+            let fb = fallback.expect("fallback recorded");
+            let moved = fb.moved_to.expect("moved aside");
+            assert!(moved.exists());
+            let name = moved.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(
+                name.starts_with(&format!("{STATE_FILE}.corrupt-")),
+                "{name}"
+            );
+        }
+        other => panic!("unexpected outcome {other:?}"),
+    }
+    assert!(!cfg.state_path().exists());
+    assert_eq!(s.export_state(), first.export_state());
+
+    // Rejected main file (newer version) also falls back.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg2 = PersistConfig::new(dir.path());
+    persist::snapshot(&first, &cfg2).unwrap();
+    persist::snapshot(&filled_store(3.0), &cfg2).unwrap();
+    fs::write(
+        cfg2.state_path(),
+        gzip(br#"{"format":"hldl-state","version":9,"created":1,"state":{}}"#),
+    )
+    .unwrap();
+    let s = fresh_store();
+    match persist::restore(&s, &cfg2) {
+        RestoreOutcome::Restored { path, fallback, .. } => {
+            assert_eq!(path, cfg2.prev_path());
+            assert!(fallback.is_some());
+        }
+        other => panic!("unexpected outcome {other:?}"),
+    }
+    assert_eq!(s.export_state(), first.export_state());
+
+    // Both bad: the main file's outcome, both moved aside, store empty.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg3 = PersistConfig::new(dir.path());
+    fs::write(cfg3.state_path(), b"junk").unwrap();
+    fs::write(cfg3.prev_path(), b"junk too").unwrap();
+    let s = fresh_store();
+    let outcome = persist::restore(&s, &cfg3);
+    assert!(
+        matches!(outcome, RestoreOutcome::Corrupt { .. }),
+        "{outcome:?}"
+    );
+    assert!(!cfg3.state_path().exists() && !cfg3.prev_path().exists());
+    assert_empty(&s);
+
+    // A good main file never touches `.prev`.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg4 = PersistConfig::new(dir.path());
+    persist::snapshot(&first, &cfg4).unwrap();
+    fs::write(cfg4.prev_path(), b"junk").unwrap();
+    match persist::restore(&fresh_store(), &cfg4) {
+        RestoreOutcome::Restored { path, fallback, .. } => {
+            assert_eq!(path, cfg4.state_path());
+            assert!(fallback.is_none());
+        }
+        other => panic!("unexpected outcome {other:?}"),
+    }
+    assert!(cfg4.prev_path().exists());
+}
+
+#[test]
 fn stale_tmp_file_is_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = cfg(dir.path());

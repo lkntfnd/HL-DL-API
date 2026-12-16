@@ -16,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use hldl_alerts::Alerts;
 use hldl_core::Store;
 use hldl_sources::InfoClient;
 use tokio::sync::watch;
@@ -37,6 +38,7 @@ use crate::{
     error::ApiError,
     limits::{self, Limits},
     metrics::{self, Metrics},
+    persist::PersistStatus,
     routes,
 };
 
@@ -47,6 +49,13 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct AppState(Arc<AppInner>);
+
+/// Optional background services started by `main` before the state.
+#[derive(Clone, Debug, Default)]
+pub struct Services {
+    pub persist: Option<PersistStatus>,
+    pub alerts: Option<Alerts>,
+}
 
 #[derive(Debug)]
 pub struct AppInner {
@@ -59,6 +68,10 @@ pub struct AppInner {
     pub metrics: Metrics,
     /// Shared ticker of the SSE `mids` topic.
     pub mids: routes::stream::MidsHub,
+    /// Snapshot counters; `None` without `HLDL_DATA_DIR`.
+    pub persist: Option<PersistStatus>,
+    /// The running alerts engine; `None` without `HLDL_ALERTS_FILE`.
+    pub alerts: Option<Alerts>,
     shutdown: watch::Receiver<bool>,
 }
 
@@ -77,6 +90,19 @@ impl AppState {
         info: Arc<InfoClient>,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
+        Self::with_services(cfg, store, info, shutdown, Services::default())
+    }
+
+    /// [`AppState::new`] with the optional background services the
+    /// endpoints report on.
+    #[must_use]
+    pub fn with_services(
+        cfg: ServerConfig,
+        store: Arc<Store>,
+        info: Arc<InfoClient>,
+        shutdown: watch::Receiver<bool>,
+        services: Services,
+    ) -> Self {
         let keys = KeySet::new(cfg.key_hashes.clone());
         let limits = Limits::new(&cfg, info.budget_per_min());
         Self(Arc::new(AppInner {
@@ -88,6 +114,8 @@ impl AppState {
             caches: Caches::new(),
             metrics: Metrics::new(),
             mids: routes::stream::MidsHub::new(),
+            persist: services.persist,
+            alerts: services.alerts,
             shutdown,
         }))
     }
@@ -129,6 +157,7 @@ pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/health", get(routes::health::health))
         .route("/api/poly/health", get(routes::poly::health))
+        .route("/api/openapi.json", get(routes::health::openapi))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),

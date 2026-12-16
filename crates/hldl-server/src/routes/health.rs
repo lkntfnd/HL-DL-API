@@ -8,7 +8,25 @@ use axum::{
 use hldl_core::{FeedHealth, Millis, now_ms};
 use serde::Serialize;
 
-use crate::app::AppState;
+use crate::{
+    app::AppState,
+    persist::{PersistReport, PersistStatus},
+};
+
+/// The OpenAPI 3.1 description of this API, compiled in.
+pub const OPENAPI_JSON: &str = include_str!("../../../../docs/openapi.json");
+
+/// `GET /api/openapi.json` (public): the OpenAPI description.
+pub async fn openapi() -> Response {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        )],
+        OPENAPI_JSON,
+    )
+        .into_response()
+}
 
 /// Default silence limit for feeds not listed in [`silent_after_ms`].
 pub const SILENT_AFTER_MS: Millis = 60_000;
@@ -97,6 +115,33 @@ pub async fn health(State(s): State<AppState>) -> Response {
     .into_response()
 }
 
+/// State snapshot counters on `/api/status.json`.
+#[derive(Debug, Serialize)]
+pub struct Persistence {
+    /// True when `HLDL_DATA_DIR` is set.
+    pub enabled: bool,
+    #[serde(flatten)]
+    pub report: PersistReport,
+}
+
+impl Persistence {
+    #[must_use]
+    pub fn of(status: Option<&PersistStatus>) -> Self {
+        Self {
+            enabled: status.is_some(),
+            report: status.map_or(
+                PersistReport {
+                    last_snapshot: None,
+                    snapshots: 0,
+                    failures: 0,
+                    last_error: None,
+                },
+                PersistStatus::report,
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct Status {
     status: &'static str,
@@ -107,6 +152,7 @@ struct Status {
     hl_budget_remaining: u32,
     hl_budget_per_min: u32,
     open_streams: usize,
+    persistence: Persistence,
 }
 
 /// `GET /api/status.json` (authenticated): build and budget details.
@@ -122,6 +168,7 @@ pub async fn status(State(s): State<AppState>) -> Response {
         hl_budget_remaining: s.info.budget_remaining(),
         hl_budget_per_min: s.info.budget_per_min(),
         open_streams: s.limits.streams.open(),
+        persistence: Persistence::of(s.persist.as_ref()),
     })
     .into_response()
 }

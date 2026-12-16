@@ -213,3 +213,84 @@ fn config_reads_labels_file() {
     assert!(e.contains("HLDL_LABELS_FILE could not be read"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn config_persistence_and_alerts() {
+    let h = "ab".repeat(32);
+    let cfg = serve_config(&["--api-key-hashes", &h]).unwrap();
+    assert!(cfg.persist.is_none() && cfg.alerts.is_none());
+
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().to_str().unwrap();
+    let cfg = serve_config(&[
+        "--api-key-hashes",
+        &h,
+        "--data-dir",
+        d,
+        "--snapshot-secs",
+        "120",
+    ])
+    .unwrap();
+    let p = cfg.persist.unwrap();
+    assert_eq!(p.dir, dir.path());
+    assert_eq!(p.interval.as_secs(), 120);
+    assert_eq!(
+        serve_config(&["--api-key-hashes", &h, "--data-dir", d])
+            .unwrap()
+            .persist
+            .unwrap()
+            .interval
+            .as_secs(),
+        60
+    );
+    for n in ["9", "3601"] {
+        let e = serve_config(&["--api-key-hashes", &h, "--snapshot-secs", n]).unwrap_err();
+        assert!(e.contains("HLDL_SNAPSHOT_SECS"), "{e}");
+    }
+
+    let rules = dir.path().join("alerts.toml");
+    std::fs::write(
+        &rules,
+        "[[channel]]\nname = \"c\"\nkind = \"discord\"\nurl_env = \"HLDL_TEST_UNSET_DISCORD_URL_9F3\"\n\n[[rule]]\nname = \"r\"\nkind = \"hlp_flip\"\nchannels = [\"c\"]\n",
+    )
+    .unwrap();
+    let e = serve_config(&[
+        "--api-key-hashes",
+        &h,
+        "--alerts-file",
+        rules.to_str().unwrap(),
+    ])
+    .unwrap_err();
+    assert!(e.contains("HLDL_ALERTS_FILE"), "{e}");
+    assert!(
+        e.contains("HLDL_TEST_UNSET_DISCORD_URL_9F3"),
+        "names the variable: {e}"
+    );
+    std::fs::write(&rules, "[[rule]]\nname = \"r\"\nkind = \"nope\"\n").unwrap();
+    assert!(
+        serve_config(&[
+            "--api-key-hashes",
+            &h,
+            "--alerts-file",
+            rules.to_str().unwrap()
+        ])
+        .is_err()
+    );
+    std::fs::write(&rules, "").unwrap();
+    let cfg = serve_config(&[
+        "--api-key-hashes",
+        &h,
+        "--alerts-file",
+        rules.to_str().unwrap(),
+    ])
+    .unwrap();
+    assert_eq!(cfg.alerts.unwrap().rules().len(), 0);
+    let e = serve_config(&[
+        "--api-key-hashes",
+        &h,
+        "--alerts-file",
+        dir.path().join("missing.toml").to_str().unwrap(),
+    ])
+    .unwrap_err();
+    assert!(e.contains("HLDL_ALERTS_FILE"), "{e}");
+}

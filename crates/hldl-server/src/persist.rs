@@ -8,7 +8,8 @@
 //! file is renamed into place and the directory is synced. A file of an
 //! unknown format, a newer version or over a size limit is renamed to
 //! `state.json.gz.rejected-<ms>`; an unreadable one to
-//! `state.json.gz.corrupt-<ms>`. The server then starts empty. Nothing about
+//! `state.json.gz.corrupt-<ms>`. The server then restores
+//! `state.json.gz.prev` if that is usable, else starts empty. Nothing about
 //! the state file stops the server.
 
 use std::{
@@ -98,7 +99,11 @@ pub enum RestoreOutcome {
     /// No state file: first start.
     Missing,
     Restored {
+        /// The file that was read: the state file, or `.prev`.
         path: PathBuf,
+        /// When `.prev` was used because the state file was rejected or
+        /// corrupt: why, and where that file was moved.
+        fallback: Option<Fallback>,
         /// `created` of the file, epoch ms.
         created: Millis,
         /// Compressed size.
@@ -119,6 +124,13 @@ pub enum RestoreOutcome {
     },
     /// The directory or file could not be read; left in place.
     Unavailable { reason: String },
+}
+
+/// Why the state file was set aside before `.prev` was restored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fallback {
+    pub reason: String,
+    pub moved_to: Option<PathBuf>,
 }
 
 /// One completed snapshot.
@@ -213,12 +225,14 @@ pub fn restore(store: &Store, cfg: &PersistConfig) -> RestoreOutcome {
         }
         RestoreOutcome::Restored {
             path,
+            fallback,
             created,
             bytes,
             duration_ms,
             report,
         } => tracing::info!(
             path = %path.display(),
+            fell_back = fallback.is_some(),
             created,
             age_s = now_ms().saturating_sub(*created) / 1_000,
             bytes,
@@ -262,14 +276,59 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
     }
     let main = cfg.state_path();
     let prev = cfg.prev_path();
-    let path = if exists(&main) {
-        main
-    } else if exists(&prev) {
+    if exists(&main) {
+        let first = restore_file(store, cfg, main, start);
+        let (reason, moved_to) = match &first {
+            RestoreOutcome::Rejected { reason, moved_to }
+            | RestoreOutcome::Corrupt { reason, moved_to } => (reason.clone(), moved_to.clone()),
+            _ => return first,
+        };
+        if !exists(&prev) {
+            return first;
+        }
+        tracing::warn!(
+            reason,
+            moved_to = ?moved_to,
+            path = %prev.display(),
+            "state file set aside; trying the previous snapshot"
+        );
+        // A failed read imports nothing, so the store is still empty here.
+        return match restore_file(store, cfg, prev, start) {
+            RestoreOutcome::Restored {
+                path,
+                created,
+                bytes,
+                duration_ms,
+                report,
+                ..
+            } => RestoreOutcome::Restored {
+                path,
+                fallback: Some(Fallback { reason, moved_to }),
+                created,
+                bytes,
+                duration_ms,
+                report,
+            },
+            other => {
+                tracing::error!(outcome = ?other, "the previous snapshot is not usable either");
+                first
+            }
+        };
+    }
+    if exists(&prev) {
         tracing::warn!(path = %prev.display(), "state file missing; restoring the previous snapshot");
-        prev
-    } else {
-        return RestoreOutcome::Missing;
-    };
+        return restore_file(store, cfg, prev, start);
+    }
+    RestoreOutcome::Missing
+}
+
+/// Reads one state file into `store`; moves it aside when rejected or corrupt.
+fn restore_file(
+    store: &Store,
+    cfg: &PersistConfig,
+    path: PathBuf,
+    start: Instant,
+) -> RestoreOutcome {
     let file = match File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return RestoreOutcome::Missing,
@@ -307,6 +366,7 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
             let report = store.import_state(env.state, now_ms());
             RestoreOutcome::Restored {
                 path,
+                fallback: None,
                 created: env.created,
                 bytes,
                 duration_ms: elapsed_ms(start),

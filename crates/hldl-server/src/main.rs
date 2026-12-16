@@ -10,10 +10,11 @@ use std::{
 use clap::Parser;
 use hldl_core::{Store, now_ms};
 use hldl_server::{
-    AppState, Cli, Command, ServeArgs, ServerConfig,
+    AppState, Cli, Command, ServeArgs, ServerConfig, Services,
     auth::{self, MAX_KEY_LEN},
     config::LogFormat,
     labels::{self, LabelsWatcher},
+    persist::{self, RestoreOutcome},
 };
 use hldl_sources::{InfoClient, spawn_all};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle, time::Instant};
@@ -22,6 +23,8 @@ use tracing_subscriber::EnvFilter;
 /// How long shutdown waits for connections and tasks to finish.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const LIMITER_HOUSEKEEPING: Duration = Duration::from_secs(30);
+/// Longest wait for the shutdown snapshot after the other tasks ended.
+const PERSIST_GRACE: Duration = Duration::from_secs(25);
 /// How often `HLDL_LABELS_FILE` is checked for changes.
 const LABELS_CHECK: Duration = Duration::from_secs(60);
 
@@ -162,20 +165,66 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
             whales.pin(*addr, now);
         }
     }
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    // Restore before any feed writes to the store, then snapshot periodically.
+    let persister = match cfg.persist.clone() {
+        Some(pcfg) => {
+            let (st, c) = (Arc::clone(&store), pcfg.clone());
+            match tokio::task::spawn_blocking(move || persist::restore(&st, &c)).await {
+                Ok(outcome) => tracing::info!(
+                    dir = %pcfg.dir.display(),
+                    interval_s = pcfg.interval.as_secs(),
+                    outcome = restore_label(&outcome),
+                    "persistence enabled"
+                ),
+                Err(e) => tracing::error!(error = %e, "state restore failed; starting empty"),
+            }
+            Some(persist::spawn(
+                Arc::clone(&store),
+                pcfg,
+                shutdown_rx.clone(),
+            ))
+        }
+        None => {
+            tracing::info!("persistence disabled (HLDL_DATA_DIR unset); history is in memory only");
+            None
+        }
+    };
     let info =
         Arc::new(InfoClient::new(&cfg.sources).map_err(|e| anyhow::anyhow!("info client: {e}"))?);
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut tasks = spawn_all(
         Arc::clone(&store),
         Arc::clone(&info),
         cfg.sources.clone(),
         shutdown_rx.clone(),
     );
-    let state = AppState::new(cfg.clone(), Arc::clone(&store), info, shutdown_rx.clone());
+    // Started before the state, which serves its read-only views; it
+    // subscribes to the store at once, so no event is missed.
+    let alerts = cfg.alerts.clone().map(|a| {
+        tracing::info!(
+            rules = a.rules().len(),
+            channels = a.channels().len(),
+            "alerts enabled"
+        );
+        hldl_alerts::spawn(Arc::clone(&store), a, shutdown_rx.clone())
+    });
+    let state = AppState::with_services(
+        cfg.clone(),
+        Arc::clone(&store),
+        info,
+        shutdown_rx.clone(),
+        Services {
+            persist: persister.as_ref().map(|p| p.status.clone()),
+            alerts: alerts.clone(),
+        },
+    );
     tasks.push(tokio::spawn(housekeeping(
         state.clone(),
         shutdown_rx.clone(),
     )));
+    if let Some(a) = alerts {
+        tasks.extend(a.handles());
+    }
     if let Some(w) = labels {
         tasks.push(tokio::spawn(labels::run_reloader(
             Arc::clone(&store),
@@ -226,7 +275,29 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         },
     };
     join_tasks(tasks, deadline).await;
+    // The final snapshot is bounded by its own timeout (20 s); not aborted
+    // with the other tasks so a large state can finish writing.
+    if let Some(p) = persister {
+        match tokio::time::timeout(PERSIST_GRACE, p.task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!(error = %e, "persistence task failed"),
+            Err(_) => tracing::error!("final state snapshot did not finish in time"),
+        }
+    }
     server_result.map_err(|e| anyhow::anyhow!("server task failed: {e}"))
+}
+
+fn restore_label(o: &RestoreOutcome) -> &'static str {
+    match o {
+        RestoreOutcome::Missing => "no state file",
+        RestoreOutcome::Restored { fallback: None, .. } => "restored",
+        RestoreOutcome::Restored {
+            fallback: Some(_), ..
+        } => "restored from the previous snapshot",
+        RestoreOutcome::Rejected { .. } => "state file rejected; started empty",
+        RestoreOutcome::Corrupt { .. } => "state file corrupt; started empty",
+        RestoreOutcome::Unavailable { .. } => "state file unreadable; started empty",
+    }
 }
 
 async fn join_tasks(tasks: Vec<JoinHandle<()>>, deadline: Instant) {

@@ -16,5 +16,5 @@ pub mod routes;
 pub mod server;
 pub mod validate;
 
-pub use app::{AppState, router};
+pub use app::{AppState, Services, router};
 pub use config::{Cli, Command, ServeArgs, ServerConfig};

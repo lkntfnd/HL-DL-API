@@ -1,5 +1,6 @@
 //! HTTP handlers grouped by area.
 
+pub mod alerts;
 pub mod bars;
 pub mod derivs;
 pub mod flow;
@@ -116,6 +117,10 @@ pub fn api_routes() -> Router<AppState> {
             "/api/poly/profitable-traders",
             get(poly::profitable_traders),
         )
+        // Alerts
+        .route("/api/alerts/rules.json", get(alerts::rules))
+        .route("/api/alerts/recent.json", get(alerts::recent))
+        .route("/api/alerts/stats.json", get(alerts::stats))
         // Live stream
         .route("/api/stream", get(stream::stream))
         // Server status (authenticated counterpart of /health)

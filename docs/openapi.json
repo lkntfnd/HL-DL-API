@@ -70,6 +70,10 @@
       "description": "Server-sent events."
     },
     {
+      "name": "alerts",
+      "description": "Alert rules, recently fired alerts and delivery counters (`HLDL_ALERTS_FILE`)."
+    },
+    {
       "name": "ops",
       "description": "Server status and metrics."
     }
@@ -5686,7 +5690,7 @@
           "ops"
         ],
         "summary": "Build and budget details",
-        "description": "Authenticated counterpart of `/health`, with each feed's sanitized `last_error`, the build version and the Hyperliquid proxy budget.",
+        "description": "Authenticated counterpart of `/health`, with each feed's sanitized `last_error`, the build version and the Hyperliquid proxy budget. `persistence` reports the state snapshots.",
         "responses": {
           "200": {
             "description": "OK",
@@ -5729,6 +5733,9 @@
                     "open_streams": {
                       "type": "integer",
                       "minimum": 0
+                    },
+                    "persistence": {
+                      "$ref": "#/components/schemas/Persistence"
                     }
                   },
                   "required": [
@@ -5738,7 +5745,8 @@
                     "feeds",
                     "hl_budget_remaining",
                     "hl_budget_per_min",
-                    "open_streams"
+                    "open_streams",
+                    "persistence"
                   ]
                 }
               }
@@ -6816,6 +6824,263 @@
           },
           "504": {
             "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/alerts/rules.json": {
+      "get": {
+        "operationId": "listAlertRules",
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Configured alert rules and channels",
+        "description": "Read-only view of the rules file: rules in file order and channels by name and kind. Secrets and URLs are never included.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "False when the server runs without `HLDL_ALERTS_FILE`; lists are then empty and counters 0."
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AlertRule"
+                      }
+                    },
+                    "channels": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AlertChannel"
+                      }
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "rules",
+                    "channels"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/alerts/recent.json": {
+      "get": {
+        "operationId": "listRecentAlerts",
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Recently fired alerts",
+        "description": "Alerts that passed their rule and cooldown, newest first (the last 1000 are kept in memory).",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum items. Values below 1 become 1 and values above 1000 become 1000.",
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "False when the server runs without `HLDL_ALERTS_FILE`; lists are then empty and counters 0."
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/FiredAlert"
+                      }
+                    },
+                    "updated": {
+                      "$ref": "#/components/schemas/Millis"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "count",
+                    "data",
+                    "updated"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "Invalid input. `invalid_query`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/alerts/stats.json": {
+      "get": {
+        "operationId": "getAlertStats",
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Alert engine and delivery counters",
+        "description": "Counters since start: alerts fired and suppressed by cooldowns, events evaluated, and per-channel delivery results.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "False when the server runs without `HLDL_ALERTS_FILE`; lists are then empty and counters 0."
+                    },
+                    "fired": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "suppressed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Matches held back by a cooldown."
+                    },
+                    "lagged": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Stream events skipped because the engine fell behind."
+                    },
+                    "events": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "periodic_runs": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "channels": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AlertChannelStats"
+                      }
+                    },
+                    "updated": {
+                      "$ref": "#/components/schemas/Millis"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "fired",
+                    "suppressed",
+                    "lagged",
+                    "events",
+                    "periodic_runs",
+                    "channels",
+                    "updated"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "operationId": "getOpenApi",
+        "tags": [
+          "health"
+        ],
+        "summary": "This OpenAPI description",
+        "description": "Public. The OpenAPI 3.1 document compiled into the server. Rate limited per IP.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "An OpenAPI 3.1 document."
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -9008,6 +9273,332 @@
           "label"
         ],
         "description": "A discovered whale wallet."
+      },
+      "AlertRuleKind": {
+        "type": "string",
+        "enum": [
+          "liquidation",
+          "whale_trade",
+          "large_trade",
+          "position_change",
+          "near_liquidation",
+          "funding",
+          "oi_change",
+          "hlp_flip",
+          "hlp_sentiment",
+          "poly_whale"
+        ],
+        "description": "What a rule watches. `near_liquidation`, `funding`, `oi_change` and `hlp_sentiment` are evaluated every 60 s from store state; the others on each live event."
+      },
+      "AlertChannelKind": {
+        "type": "string",
+        "enum": [
+          "telegram",
+          "discord",
+          "webhook"
+        ]
+      },
+      "AlertFilters": {
+        "type": "object",
+        "description": "The rule's filters as configured; unset keys are omitted and the engine applies the documented defaults. See `crates/hldl-alerts/README.md`.",
+        "properties": {
+          "min_usd": {
+            "type": "number"
+          },
+          "coins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "exchanges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Exchange"
+            }
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "long",
+              "short",
+              "buy",
+              "sell"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeKind"
+            }
+          },
+          "wallets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Address"
+            }
+          },
+          "max_distance_pct": {
+            "type": "number"
+          },
+          "min_abs_hourly": {
+            "type": "number"
+          },
+          "window": {
+            "$ref": "#/components/schemas/Window"
+          },
+          "min_pct": {
+            "type": "number"
+          },
+          "min_oi_usd": {
+            "type": "number"
+          },
+          "min_abs_z": {
+            "type": "number"
+          },
+          "hours": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "AlertRule": {
+        "type": "object",
+        "description": "A rule as exposed read-only (no secrets, no URLs).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertRuleKind"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "periodic": {
+            "type": "boolean",
+            "description": "Evaluated every 60 s from store state."
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cooldown_secs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "filters": {
+            "$ref": "#/components/schemas/AlertFilters"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "enabled",
+          "periodic",
+          "channels",
+          "cooldown_secs",
+          "filters"
+        ]
+      },
+      "AlertChannel": {
+        "type": "object",
+        "description": "A delivery channel: name, kind and limits only (no token, no URL).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertChannelKind"
+          },
+          "rate_per_min": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "queue_size": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "rate_per_min",
+          "queue_size"
+        ]
+      },
+      "FiredAlert": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Increasing per process."
+          },
+          "rule": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertRuleKind"
+          },
+          "time": {
+            "$ref": "#/components/schemas/Millis"
+          },
+          "subject": {
+            "type": "string",
+            "description": "Cooldown key within the rule, for example `BTC` or `0x…:ETH`."
+          },
+          "text": {
+            "type": "string",
+            "description": "Plain-text message as delivered."
+          },
+          "data": {
+            "description": "The matched event or state, with wallet label and tags when a wallet is involved."
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Channels the alert was queued to."
+          }
+        },
+        "required": [
+          "id",
+          "rule",
+          "kind",
+          "time",
+          "subject",
+          "text",
+          "data",
+          "channels"
+        ]
+      },
+      "AlertChannelStats": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertChannelKind"
+          },
+          "enqueued": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "delivered": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Gave up after retries, or a non-retryable response."
+          },
+          "dropped": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Queue full, or still queued at shutdown."
+          },
+          "retries": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "enqueued",
+          "delivered",
+          "failed",
+          "dropped",
+          "retries"
+        ]
+      },
+      "SnapshotInfo": {
+        "type": "object",
+        "properties": {
+          "time": {
+            "$ref": "#/components/schemas/Millis"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Compressed file size."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "export_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time spent copying the store (sum of lock holds)."
+          },
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Records written."
+          }
+        },
+        "required": [
+          "time",
+          "bytes",
+          "duration_ms",
+          "export_ms",
+          "items"
+        ]
+      },
+      "Persistence": {
+        "type": "object",
+        "description": "State snapshots (`HLDL_DATA_DIR`). All counters are 0 and `last_snapshot` is null when disabled.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "last_snapshot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SnapshotInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snapshots": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Snapshots written since start."
+          },
+          "failures": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text of the last failed snapshot."
+          }
+        },
+        "required": [
+          "enabled",
+          "last_snapshot",
+          "snapshots",
+          "failures",
+          "last_error"
+        ]
       }
     }
   }
