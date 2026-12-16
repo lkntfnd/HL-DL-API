@@ -17,14 +17,20 @@ Maintained by [lkntfnd](https://github.com/lkntfnd).
 
 | Area | What you get |
 |---|---|
-| Whale tracking | Wallets discovered from $25k+ trades, plus your own watchlist. Top long and short positions per coin, distance to liquidation, near-liquidation scanner. |
+| Whale tracking | Wallets discovered from $25k+ trades, the leaderboard's top and bottom traders, and your own watchlist. Top long and short positions per coin (crypto and HIP-3), distance to liquidation, near-liquidation scanner and its one-minute history. |
+| Live position changes | Every time a tracked wallet opens, adds to, reduces, flips or closes a position, as an API list and a live event. |
+| Liquidation map | Liquidation prices of tracked positions grouped into price bands around the mark. |
+| Smart and dumb money | Top and bottom 100 wallets by 30-day PnL from the Hyperliquid leaderboard, and how each cohort's net positioning per coin changed over 10 minutes, 1 hour and 24 hours. |
+| HLP | Positions of every HLP strategy vault, combined net delta, delta history, flips, and a sentiment z-score (HLP is the counterparty to retail). |
 | Liquidations | Hyperliquid, Binance, Bybit and OKX in one feed. Windows from 10 minutes to 7 days, per-exchange and per-coin stats, rolling long/short totals. |
 | Order flow | Recent trades, large trades, buy/sell imbalance by window and coin, per-minute cumulative volume delta (CVD). |
-| Market data | Mid, mark and oracle prices, funding, open interest and volume for every perp, including HIP-3 dexes. Order books and candles. |
+| Market data | Mid, mark and oracle prices, funding, open interest and volume for every perp, including HIP-3 dexes. Order books, candles, trade-built OHLCV bars, open-interest history and changes, market movers. |
+| Funding | Current Hyperliquid funding plus predicted funding on Hyperliquid, Binance and Bybit, normalised per hour, and funding history. |
 | Wallet lookups | Account state, open orders, fills (newest first) and net buy/sell flow for any address. |
 | Polymarket | Large fills (whale trades) and the profit leaderboard. |
-| Live stream | Server-sent events for liquidations, whale trades and Polymarket whale fills. |
-| Monitoring | `hldl-monitor` checks every endpoint and alerts a Telegram chat on failure and recovery. |
+| Live stream | Server-sent events for liquidations, whale trades, large trades, position changes, HLP flips, mids and Polymarket whale fills. |
+| Labels | Your own names for wallets from a file, plus automatic tags (whale, watchlist, smart, dumb, HLP, liquidator) on every wallet listing. |
+| Monitoring | `hldl-monitor` checks every endpoint and alerts a Telegram chat on failure and recovery. Optional Prometheus `/metrics`. |
 
 ## Design
 
@@ -140,22 +146,30 @@ All settings are environment variables (a `.env` file is loaded if present). See
 | `HLDL_TRUST_PROXY`, `HLDL_TRUSTED_PROXIES` | `false`, loopback | Use `X-Forwarded-For` only from these proxies |
 | `HLDL_MAX_CONNECTIONS` | `4096` | Open connection cap |
 | `HLDL_BINANCE`, `HLDL_BYBIT`, `HLDL_OKX`, `HLDL_POLYMARKET` | `true` | Optional sources |
+| `HLDL_HLP`, `HLDL_SMART_MONEY`, `HLDL_FUNDING`, `HLDL_HIP3_POSITIONS` | `true` | Optional Hyperliquid feeds |
+| `HLDL_SMART_TOP_N` | `100` | Wallets per leaderboard cohort |
+| `HLDL_LABELS_FILE` | none | `0xaddress,label` per line; reloaded when it changes |
+| `HLDL_METRICS` | `false` | Serve Prometheus `/metrics` (authenticated) |
 
 ## API
 
-Full reference with parameters and example responses: [docs/API.md](docs/API.md).
+Full reference with parameters and example responses: [docs/API.md](docs/API.md). Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 | Group | Endpoints |
 |---|---|
 | Health | `/health`, `/api/poly/health` (no key), `/api/status.json` (version, budget, feed errors) |
 | Liquidations | `/api/liquidations/{window}.json`, `/api/liquidations/stats.json`, `/api/all_liquidations/{window}.json`, `/api/all_liquidations/stats.json`, `/api/all_liquidations/totals.json`, `/api/{binance,bybit,okx}_liquidations/{window}.json` |
-| Trades and whales | `/api/trades.json`, `/api/large_trades.json`, `/api/whales.json`, `/api/whale_addresses.txt`, `/api/whales/wallets.json` |
+| Trades and whales | `/api/trades.json`, `/api/large_trades.json`, `/api/buyers.json`, `/api/whales.json`, `/api/whale_addresses.txt`, `/api/whales/wallets.json` |
 | Order flow | `/api/orderflow.json`, `/api/imbalance/{window}.json`, `/api/cvd/{coin}` |
-| Whale positions | `/api/positions.json`, `/api/positions/all.json`, `/api/positions/near_liquidation.json` |
-| Market | `/api/prices`, `/api/price/{coin}`, `/api/orderbook/{coin}`, `/api/candles/{coin}`, `/api/hip3/meta`, `/api/hip3/prices` |
+| Whale positions | `/api/positions.json`, `/api/positions/all.json` (`?market=crypto\|hip3`), `/api/positions/near_liquidation.json`, `/api/positions/changes.json`, `/api/position_snapshots`, `/api/liquidation_levels/{coin}` |
+| Smart money | `/api/smart_money/rankings.json`, `/api/smart_money/leaderboard.json`, `/api/smart_money/signals_{10m,1h,24h}.json` |
+| HLP | `/api/hlp/positions`, `/api/hlp/deltas`, `/api/hlp/flips`, `/api/hlp/sentiment`, `/api/hlp/liquidators/status` |
+| Market | `/api/prices`, `/api/price/{coin}`, `/api/orderbook/{coin}`, `/api/candles/{coin}`, `/api/bars`, `/api/bars/{coin}`, `/api/universe`, `/api/ticks/latest`, `/api/movers.json`, `/api/hip3/meta`, `/api/hip3/prices` |
+| Funding and OI | `/api/funding.json`, `/api/funding/{coin}`, `/api/funding/history/{coin}`, `/api/open_interest/{coin}`, `/api/open_interest/changes.json` |
 | Wallets | `/api/account/{address}`, `/api/hl/clearinghouse/{address}`, `/api/hl/open_orders/{address}`, `/api/user/{address}/positions`, `/api/user/{address}/fills`, `/api/user/{address}/flow` |
 | Polymarket | `/api/poly/whales`, `/api/poly/profitable-traders` |
-| Stream | `/api/stream` (server-sent events) |
+| Stream | `/api/stream?topics=liquidations,whales,large_trades,positions,hlp,mids,poly` (server-sent events) |
+| Ops | `/metrics` (when enabled) |
 
 Windows: liquidations `10m 1h 4h 12h 24h 2d 7d`; imbalance `5m 15m 1h 4h 24h`; totals `5m 15m 1h 2h 3h 4h`.
 
@@ -173,7 +187,7 @@ Windows: liquidations `10m 1h 4h 12h 24h 2d 7d`; imbalance `5m 15m 1h 4h 24h`; t
 - Data is held in memory. A restart starts from empty history; retention is capped (liquidations 7 days, whale trades 24 hours, order flow 24 hours).
 - Whale positions cover the wallets the server has discovered or that you list, not every Hyperliquid account. Refresh rate depends on the REST weight budget.
 - A wallet with more than 2,000 fills in the requested window returns `422 fills_window_too_large` at the default upstream budget; narrow the window or raise `HLDL_HL_WEIGHT_PER_MIN`.
-- Not included: data that needs a full Hyperliquid node or indexer, such as positions of all wallets, smart-money rankings and HLP strategy internals.
+- Not included: data that needs a full Hyperliquid node or indexer, such as positions of all wallets, HyperEVM events and contracts, and bridge depositors. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Development
 
