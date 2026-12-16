@@ -64,13 +64,16 @@
     onclick={copy}
   >
     {#if copied !== null}
-      <span class="done" aria-live="polite">{copied === 'ok' ? 'OK' : 'FAIL'}</span>
+      <span class="done" aria-hidden="true">{copied === 'ok' ? 'OK' : 'FAIL'}</span>
     {:else}
       <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true" focusable="false">
         <path d="M4.5 4.5h6v6h-6zM7.5 2.5v-1h-6v6h1" />
       </svg>
     {/if}
   </button>
+  <span class="visually-hidden" role="status">
+    {copied === 'ok' ? 'Address copied' : copied === 'failed' ? 'Copy failed' : ''}
+  </span>
 </span>
 
 <style>
@@ -113,6 +116,7 @@
     color: var(--amber);
   }
   .copy {
+    position: relative;
     flex: none;
     display: grid;
     place-items: center;
@@ -122,6 +126,11 @@
     background: transparent;
     border: 0;
     color: var(--text-3);
+  }
+  .copy::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
   }
   .copy:hover {
     color: var(--amber);

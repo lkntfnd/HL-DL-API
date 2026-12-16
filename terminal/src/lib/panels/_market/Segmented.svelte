@@ -48,12 +48,18 @@
     height: calc(var(--bar-h) - 6px);
   }
   button {
-    min-width: 3ch;
+    position: relative;
+    min-width: max(3ch, 24px);
     padding: 0 var(--space-2);
     border: 1px solid transparent;
     background: transparent;
     color: inherit;
     font-size: var(--fs-2);
+  }
+  button::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
   }
   button[aria-checked='true'] {
     border-color: currentColor;

@@ -228,7 +228,8 @@
           {/if}
         </section>
       </div>
-      <p class="line status" aria-label="Liquidator status">
+      <p class="line status">
+        <span class="visually-hidden">Liquidator status:</span>
         {#if liq}
           <span>
             LIQUIDATOR FEED

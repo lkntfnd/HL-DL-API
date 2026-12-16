@@ -72,7 +72,7 @@
 </script>
 
 <div class="chart" bind:this={host}>
-  <p class="readout" aria-live="polite">
+  <p class="readout">
     {#if focus}
       <strong>{pct(focus.d)}</strong>
       <span>{cursor === null ? 'latest' : 'at'} {utcTime(focus.t)} UTC</span>

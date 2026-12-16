@@ -6,6 +6,7 @@
   import { useResource } from '../data/resource.svelte';
   import { PRESET_NAMES, PRESETS } from '../state/presets';
   import { workspaces } from '../state/workspaces.svelte';
+  import { escapeAction, tabAccepts } from './command-keys';
   import { ui } from './ui.svelte';
 
   const universe = useResource(() => ({ endpoint: '/api/universe' }), { everyMs: 60_000 });
@@ -66,6 +67,11 @@
 
   function onkeydown(e: KeyboardEvent) {
     const count = completions.length;
+    const state = {
+      listOpen: expanded,
+      moved: active >= 0,
+      hasText: value !== '' || result !== null,
+    };
     switch (e.key) {
       case 'ArrowDown':
         if (count === 0) return;
@@ -78,9 +84,9 @@
         active = active <= 0 ? count - 1 : active - 1;
         break;
       case 'Tab':
-        if (count === 0 || e.shiftKey) return;
+        if (!tabAccepts(state, e.shiftKey)) return;
         e.preventDefault();
-        accept(highlighted);
+        accept(active);
         break;
       case 'Enter':
         e.preventDefault();
@@ -88,14 +94,18 @@
         break;
       case 'Escape':
         e.preventDefault();
-        if (value !== '' || result !== null) {
-          value = '';
-          result = null;
-          active = -1;
-          open = false;
-        } else {
-          input?.blur();
-          ui.focusPanel(workspaces.active.focused);
+        switch (escapeAction(state)) {
+          case 'close-list':
+            open = false;
+            active = -1;
+            break;
+          case 'clear':
+            value = '';
+            result = null;
+            break;
+          case 'leave':
+            ui.focusPanel(workspaces.active.focused);
+            break;
         }
         break;
     }
@@ -104,7 +114,6 @@
 
 <form
   class="command"
-  role="search"
   aria-label="Command line"
   onsubmit={(e) => {
     e.preventDefault();
@@ -157,6 +166,10 @@
       </li>
     {/each}
   </ul>
+  <p class="visually-hidden" role="status">
+    {#if expanded}{completions.length}
+      {completions.length === 1 ? 'completion' : 'completions'}. Up and Down to choose.{/if}
+  </p>
   <p id="command-result" class="visually-hidden" aria-live="polite">
     {#if result}{result.ok ? `Done: ${result.message}` : result.message}{/if}
   </p>
@@ -193,8 +206,9 @@
   input:focus-visible {
     outline: none;
   }
-  .command:focus-within {
-    outline: 1px solid var(--amber);
+  .command:has(input:focus-visible) {
+    outline: 2px solid var(--text);
+    outline-offset: 1px;
   }
   .go {
     flex: 0 0 auto;
@@ -211,8 +225,8 @@
     background: var(--amber-pressed);
   }
   .go:focus-visible {
-    outline: 2px solid var(--text);
-    outline-offset: -3px;
+    outline: 2px solid var(--on-amber);
+    outline-offset: -4px;
   }
   .result {
     position: absolute;

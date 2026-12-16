@@ -32,3 +32,29 @@ export function feedLabel(name: string): string {
     .replace(/_liquidations$/, ' liq')
     .replace(/_/g, ' ');
 }
+
+export interface FeedStatus {
+  name: string;
+  label: string;
+  state: FeedState;
+}
+
+export function feedStatuses(feeds: readonly Feed[], now: number): FeedStatus[] {
+  return feeds.map((feed) => ({
+    name: feed.name,
+    label: feedLabel(feed.name),
+    state: feedState(feed, now),
+  }));
+}
+
+export function outageText(statuses: readonly FeedStatus[]): string | null {
+  const named = (state: FeedState) =>
+    statuses
+      .filter((s) => s.state === state)
+      .map((s) => s.label.toUpperCase())
+      .join(', ');
+  const down = named('down');
+  const silent = named('silent');
+  const parts = [down && `FEEDS DOWN ${down}`, silent && `SILENT ${silent}`].filter(Boolean);
+  return parts.length === 0 ? null : parts.join('. ');
+}

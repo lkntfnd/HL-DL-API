@@ -4,8 +4,12 @@
   import { useResource } from '../data/resource.svelte';
   import { age } from '../format';
   import { workspaces } from '../state/workspaces.svelte';
+  import { feedStatuses, outageText } from './health';
+  import { ui } from './ui.svelte';
 
   const status = useResource(() => ({ endpoint: '/api/status.json' }), { everyMs: 15_000 });
+  const health = useResource(() => ({ endpoint: '/health' }), { everyMs: 10_000 });
+  const outages = $derived(outageText(feedStatuses(health.data?.feeds ?? [], clock.now)));
 
   const streamText = $derived.by(() => {
     const s = stream.status;
@@ -34,6 +38,9 @@
 
 <footer class="status-line">
   <span class="item" data-tone={streamTone}>{streamText}</span>
+  {#if outages}
+    <span class="item" data-tone="warn">{outages}</span>
+  {/if}
   <span class="item">{stream.eventsPerSecond.toFixed(1)} EV/S</span>
   <span class="item">
     LAST EVENT {stream.lastEventAt === null ? '--' : `${age(stream.lastEventAt, clock.now)} AGO`}
@@ -45,12 +52,12 @@
   {#if status.data}
     <span class="item">SERVER {status.data.status.toUpperCase()} v{status.data.version}</span>
   {/if}
-  {#if workspaces.notice}
-    <span class="item notice" data-tone="warn">
+  <span class="item notice" data-tone="warn" role="status">
+    {#if workspaces.notice}
       {workspaces.notice}
       <button type="button" onclick={() => workspaces.dismissNotice()}>Dismiss</button>
-    </span>
-  {/if}
+    {/if}
+  </span>
   <a
     class="item attribution"
     href="https://www.tradingview.com/"
@@ -59,7 +66,14 @@
   >
     CHARTS BY TRADINGVIEW
   </a>
-  <span class="item hint">? KEYS</span>
+  <button
+    type="button"
+    class="item hint"
+    aria-expanded={ui.helpOpen}
+    onclick={() => (ui.helpOpen = !ui.helpOpen)}
+  >
+    ? KEYS
+  </button>
 </footer>
 
 <style>
@@ -67,7 +81,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-6);
-    height: var(--bar-h);
+    height: max(var(--bar-h), 24px);
     padding: 0 var(--space-4);
     background: var(--ground);
     border-top: 1px solid var(--rule);
@@ -96,14 +110,36 @@
     text-decoration-color: var(--amber);
     text-underline-offset: 3px;
   }
+  .notice:empty {
+    display: none;
+  }
+  button {
+    min-height: 24px;
+    background: transparent;
+    color: inherit;
+  }
   .notice button {
     margin-left: var(--space-3);
     padding: 0 var(--space-3);
-    background: transparent;
     border: 1px solid var(--rule-strong);
     color: var(--text);
   }
   .hint {
+    padding: 0 var(--space-2);
+    border: 0;
     color: var(--text-3);
+  }
+  .hint:hover,
+  .hint[aria-expanded='true'] {
+    color: var(--amber);
+  }
+
+  @media (max-width: 899px) {
+    .status-line {
+      flex-wrap: wrap;
+      row-gap: 0;
+      height: auto;
+      min-height: max(var(--bar-h), 24px);
+    }
   }
 </style>

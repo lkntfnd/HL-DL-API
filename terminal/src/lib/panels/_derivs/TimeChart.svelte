@@ -14,7 +14,7 @@
   } from 'lightweight-charts';
   import { onMount } from 'svelte';
   import { utcDateTime } from '../../format';
-  import { toSeries, type ChartPane } from './chart';
+  import { summarize, toSeries, type ChartPane } from './chart';
 
   let { panes, label }: { panes: readonly ChartPane[]; label: string } = $props();
 
@@ -137,6 +137,16 @@
   );
   const shownTime = $derived(hover?.time ?? panes[0]?.points[panes[0].points.length - 1]?.time);
   const shown = $derived(hover?.values ?? latest);
+
+  const summary = $derived(
+    panes
+      .map((p) => {
+        const s = summarize(p.points);
+        if (!s) return `${p.name}: no data.`;
+        return `${p.name} from ${utcDateTime(s.from)} to ${utcDateTime(s.to)} UTC: low ${p.format(s.min)}, high ${p.format(s.max)}, first ${p.format(s.first)}, last ${p.format(s.last)}, change ${p.format(s.last - s.first)}.`;
+      })
+      .join(' '),
+  );
 </script>
 
 <figure class="chart">
@@ -149,7 +159,7 @@
         <span class="value">{v === null ? '--' : pane.format(v)}</span>
       </span>
     {/each}
-    <span class="visually-hidden">{label}</span>
+    <span class="visually-hidden">{label} {summary}</span>
   </figcaption>
   <div class="plot" bind:this={host} aria-hidden="true"></div>
 </figure>

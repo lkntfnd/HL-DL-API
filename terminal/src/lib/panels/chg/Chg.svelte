@@ -7,7 +7,7 @@
   import { workspaces } from '../../state/workspaces.svelte';
   import type { PanelProps } from '../define';
   import type { BodyState } from '../frame';
-  import { heatFraction, heatStep } from '../liq/heat';
+  import { heatFraction, heatRange, heatStep, maxOf } from '../liq/heat';
   import PanelFrame from '../PanelFrame.svelte';
   import type { FeedRow } from '../_positions/feed.svelte';
   import { openWallet } from '../../command/open-wallet';
@@ -43,6 +43,14 @@
     }
     return out;
   });
+
+  const heat = $derived(
+    heatRange(
+      settings.minUsd,
+      10_000,
+      maxOf(rows, (r) => r.event.delta_usd),
+    ),
+  );
 
   onMount(() => {
     const release = changeFeed.acquire();
@@ -213,8 +221,8 @@
         >
           {symbol ?? 'COIN'} ONLY
         </button>
-        <span class="count" aria-live="polite">
-          {#if notice}<span class="pnotice">{notice}</span>{:else}{rows.length} SHOWN{/if}
+        <span class="count">
+          <span class="pnotice" role="status">{notice}</span>{#if !notice}{rows.length} SHOWN{/if}
         </span>
       </div>
       {#if note}
@@ -227,26 +235,26 @@
             S sets the row's coin for this panel's link group, C copies the address.
           </caption>
           <colgroup>
-            <col class="c-time" />
+            <col class="c-time drop3" />
             <col class="c-wallet" />
             <col class="c-coin" />
             <col class="c-kind" />
             <col class="c-side" />
-            <col class="c-size" />
+            <col class="c-size drop2" />
             <col class="c-usd" />
-            <col class="c-px" />
+            <col class="c-px drop1" />
             <col />
           </colgroup>
           <thead>
             <tr>
-              <th scope="col">TIME UTC</th>
+              <th scope="col" class="drop3">TIME UTC</th>
               <th scope="col">WALLET</th>
               <th scope="col">COIN</th>
               <th scope="col">CHANGE</th>
               <th scope="col">SIDE</th>
-              <th scope="col" class="num">SIZE CHG</th>
+              <th scope="col" class="num drop2">SIZE CHG</th>
               <th scope="col" class="num">NOTIONAL</th>
-              <th scope="col" class="num">PRICE</th>
+              <th scope="col" class="num drop1">PRICE</th>
               <th scope="col"><span class="visually-hidden">Change size on a log scale</span></th>
             </tr>
           </thead>
@@ -263,7 +271,7 @@
                 onclick={() => open(row)}
                 onkeydown={(e) => onRowKey(e, row, i)}
               >
-                <td>{utcTime(c.time)}</td>
+                <td class="drop3">{utcTime(c.time)}</td>
                 <td>
                   <WalletCell address={c.address} identity={changeFeed.identity(c.address)} />
                 </td>
@@ -272,14 +280,14 @@
                 <td class={view.side === 'LONG' ? 'up' : view.side === 'SHORT' ? 'down' : ''}>
                   {view.side ?? '--'}
                 </td>
-                <td class="num {view.tone}">{signedSize(view.delta)}</td>
+                <td class="num drop2 {view.tone}">{signedSize(view.delta)}</td>
                 <td class="num strong">{usd(c.delta_usd)}</td>
-                <td class="num">{price(c.px)}</td>
+                <td class="num drop1">{price(c.px)}</td>
                 <td class="bar-cell" aria-hidden="true">
                   <span
                     class="bar"
-                    data-heat={heatStep(c.delta_usd)}
-                    style:width="{Math.max(2, heatFraction(c.delta_usd) * 100)}%"
+                    data-heat={heatStep(c.delta_usd, heat)}
+                    style:width="{Math.max(2, heatFraction(c.delta_usd, heat) * 100)}%"
                   ></span>
                 </td>
               </tr>
@@ -294,6 +302,31 @@
 <style>
   table {
     min-width: calc(80ch + 18 * var(--space-3) + 8ch);
+  }
+  /* Whole columns go before any number is clipped at the panel edge. */
+  @container (width < calc(88ch + 108px)) {
+    table {
+      min-width: calc(78ch + 96px);
+    }
+    .drop1 {
+      display: none;
+    }
+  }
+  @container (width < calc(78ch + 96px)) {
+    table {
+      min-width: calc(68ch + 84px);
+    }
+    .drop2 {
+      display: none;
+    }
+  }
+  @container (width < calc(68ch + 84px)) {
+    table {
+      min-width: calc(60ch + 72px);
+    }
+    .drop3 {
+      display: none;
+    }
   }
   .c-time {
     width: calc(8ch + 2 * var(--space-3));

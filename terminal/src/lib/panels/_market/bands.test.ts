@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildLadder, levelsQuery } from './bands';
-import { heatScale } from './heat';
+import { bandAlpha, heatScale } from './heat';
 
 describe('levels query rounding', () => {
   it.each([
@@ -76,5 +76,19 @@ describe('heat scale', () => {
   it('spans three decades below the largest band', () => {
     expect(scale.floor).toBe(1_000);
     expect(heatScale(0).step(500)).toBe(0);
+  });
+});
+
+describe('band alpha', () => {
+  it.each([
+    [1, 0.06],
+    [2, 0.095],
+    [3, 0.151],
+    [4, 0.239],
+    [5, 0.379],
+    [6, 0.6],
+    [9, 0.6],
+  ])('step %s -> alpha %s', (step, alpha) => {
+    expect(bandAlpha(step)).toBeCloseTo(alpha, 3);
   });
 });

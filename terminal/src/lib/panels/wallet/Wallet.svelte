@@ -13,6 +13,7 @@
     utcDateTime,
     utcTime,
   } from '../../format';
+  import { ui } from '../../shell/ui.svelte';
   import type { PanelInstance } from '../../state/workspace';
   import { workspaces } from '../../state/workspaces.svelte';
   import type { PanelProps } from '../define';
@@ -146,6 +147,19 @@
     editing = false;
     draft = '';
     save({ address: parsed });
+    void focusAfterForm();
+  }
+
+  function cancelEditing() {
+    editing = false;
+    void focusAfterForm();
+  }
+
+  async function focusAfterForm() {
+    await tick();
+    const change = document.getElementById(`wallet-change-${panel.id}`);
+    if (change) change.focus();
+    else ui.focusPanel(panel.id);
   }
 
   async function startEditing() {
@@ -258,7 +272,7 @@
           />
           <button type="submit">INSPECT</button>
           {#if editing}
-            <button type="button" onclick={() => (editing = false)}>CANCEL</button>
+            <button type="button" onclick={cancelEditing}>CANCEL</button>
           {/if}
           <p id="wallet-help-{panel.id}" class:problem={draftProblem !== null} aria-live="polite">
             {draftProblem ??
@@ -270,7 +284,9 @@
         {@const s = account.data.summary}
         <div class="ptoolbar head">
           <WalletCell {address} identity={NO_IDENTITY} tabbable />
-          <button type="button" onclick={startEditing}>CHANGE</button>
+          <button type="button" id="wallet-change-{panel.id}" onclick={startEditing}>
+            CHANGE
+          </button>
           <button type="button" aria-keyshortcuts="R" onclick={refresh} disabled={account.loading}>
             {account.loading ? 'LOADING' : 'REFRESH (R)'}
           </button>
@@ -645,12 +661,18 @@
     border-bottom: 1px solid var(--rule);
   }
   [role='tab'] {
+    position: relative;
     padding: 0 var(--space-5);
     background: transparent;
     border: 0;
     border-right: 1px solid var(--rule);
     color: var(--text-3);
     font-size: var(--fs-2);
+  }
+  [role='tab']::after {
+    content: '';
+    position: absolute;
+    inset: -1px 0;
   }
   [role='tab']:hover {
     color: var(--text);
@@ -659,6 +681,10 @@
     background: var(--amber);
     color: var(--on-amber);
     font-weight: 700;
+  }
+  [role='tab'][aria-selected='true']:focus-visible,
+  .entry button[type='submit']:focus-visible {
+    outline-color: var(--on-amber);
   }
   .window {
     display: flex;

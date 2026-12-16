@@ -11,6 +11,7 @@
   import type { PosRow } from '../pos/rows';
   import { openWallet } from '../../command/open-wallet';
   import { copyText } from '../_positions/clipboard';
+  import { proximity, proximityStep } from '../_positions/distance';
   import SortHeader from '../_positions/SortHeader.svelte';
   import { ariaSort, nextSort, rowTarget } from '../_positions/table';
   import WalletCell from '../_positions/WalletCell.svelte';
@@ -177,7 +178,7 @@
           <span>WITHIN</span>
           <select
             value={settings.maxDistancePct}
-            aria-label="Maximum distance to liquidation in percent"
+            aria-label="WITHIN percent of liquidation price"
             onchange={(e) => save({ maxDistancePct: Number(e.currentTarget.value) })}
           >
             {#each DISTANCE_CHOICES as choice (choice)}
@@ -207,8 +208,8 @@
         >
           {symbol ?? 'COIN'} ONLY
         </button>
-        <span class="count" aria-live="polite">
-          {#if notice}<span class="pnotice">{notice}</span>{:else}{rows.length} SHOWN{/if}
+        <span class="count">
+          <span class="pnotice" role="status">{notice}</span>{#if !notice}{rows.length} SHOWN{/if}
         </span>
       </div>
       {#if note}
@@ -219,7 +220,8 @@
             <caption class="visually-hidden">
               Tracked positions within {settings.maxDistancePct} % of liquidation. Arrow keys move between
               rows and chart the focused row below. Enter opens the wallet in a WALLET panel, S sets the
-              row's coin for this panel's link group, C copies the address.
+              row's coin for this panel's link group, C copies the address. The bar grows on a log scale
+              as the position nears liquidation and is brightest under 0.5 %.
             </caption>
             <colgroup>
               <col class="c-wallet" />
@@ -230,6 +232,7 @@
               <col class="c-px" />
               <col class="c-lev" />
               <col class="c-dist" />
+              <col class="c-bar" />
             </colgroup>
             <thead>
               <tr>
@@ -249,6 +252,7 @@
                     </th>
                   {/if}
                 {/each}
+                <th scope="col"><span class="visually-hidden">Closeness to liquidation</span></th>
               </tr>
             </thead>
             <tbody bind:this={tbody}>
@@ -279,6 +283,15 @@
                   <td class="num">{row.leverage === null ? '--' : row.leverage.toFixed(1)}</td>
                   <td class="num strong">
                     {row.distance === null ? '--' : row.distance.toFixed(2)}
+                  </td>
+                  <td class="bar-cell" aria-hidden="true">
+                    <span class="prox-track">
+                      <span
+                        class="bar"
+                        data-heat={proximityStep(row.distance)}
+                        style:width="{proximity(row.distance) * 100}%"
+                      ></span>
+                    </span>
                   </td>
                 </tr>
               {/each}
@@ -335,7 +348,7 @@
     overflow: auto;
   }
   table {
-    min-width: calc(80ch + 16 * var(--space-3));
+    min-width: calc(88ch + 16 * var(--space-3) + var(--space-4));
   }
   .c-wallet {
     width: calc(24ch + 2 * var(--space-3));
@@ -357,6 +370,9 @@
   }
   .c-dist {
     width: calc(7ch + 2 * var(--space-3));
+  }
+  .c-bar {
+    width: calc(8ch + var(--space-4));
   }
   .history {
     min-width: 0;

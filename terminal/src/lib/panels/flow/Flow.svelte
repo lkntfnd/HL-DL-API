@@ -164,6 +164,7 @@
 
 <style>
   .layout {
+    container-type: inline-size;
     display: grid;
     grid-template-rows: var(--bar-h) minmax(0, 1fr);
     height: 100%;
@@ -190,8 +191,14 @@
     color: var(--text-3);
   }
   .key {
+    flex: none;
     margin-left: auto;
     font-size: var(--fs-1);
+  }
+  @container (width < 100ch) {
+    .key {
+      display: none;
+    }
   }
   .split {
     display: inline-flex;

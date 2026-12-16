@@ -27,3 +27,33 @@ export interface ChartPane {
   format: (value: number) => string;
   weight?: number;
 }
+
+export interface PaneSummary {
+  from: number;
+  to: number;
+  min: number;
+  max: number;
+  first: number;
+  last: number;
+}
+
+export function summarize(points: readonly TimePoint[]): PaneSummary | null {
+  const series = toSeries(points);
+  const head = series[0];
+  const tail = series[series.length - 1];
+  if (!head || !tail) return null;
+  let min = head.value;
+  let max = head.value;
+  for (const p of series) {
+    if (p.value < min) min = p.value;
+    if (p.value > max) max = p.value;
+  }
+  return {
+    from: head.time * 1000,
+    to: tail.time * 1000,
+    min,
+    max,
+    first: head.value,
+    last: tail.value,
+  };
+}

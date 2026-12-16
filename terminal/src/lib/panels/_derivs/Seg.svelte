@@ -29,12 +29,19 @@
     gap: var(--space-1);
   }
   button {
+    position: relative;
+    min-width: 24px;
     height: calc(var(--bar-h) - 6px);
     padding: 0 var(--space-2);
     background: transparent;
     border: 1px solid transparent;
     color: inherit;
     font-size: var(--fs-2);
+  }
+  button::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
   }
   button[aria-pressed='true'] {
     border-color: currentColor;

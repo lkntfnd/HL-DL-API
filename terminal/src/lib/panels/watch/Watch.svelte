@@ -56,13 +56,13 @@
     }),
   );
 
-  const columns: { key: WatchSortKey; label: string; numeric: boolean }[] = [
+  const columns: { key: WatchSortKey; label: string; numeric: boolean; drop?: string }[] = [
     { key: 'coin', label: 'COIN', numeric: false },
     { key: 'mid', label: 'MID', numeric: true },
     { key: 'change', label: '24H %', numeric: true },
     { key: 'funding', label: 'FUND 1H', numeric: true },
-    { key: 'oi', label: 'OI', numeric: true },
-    { key: 'volume', label: 'VOL 24H', numeric: true },
+    { key: 'oi', label: 'OI', numeric: true, drop: 'drop2' },
+    { key: 'volume', label: 'VOL 24H', numeric: true, drop: 'drop1' },
   ];
 
   function sortBy(key: WatchSortKey) {
@@ -134,64 +134,91 @@
   stale={prices.stale}
 >
   {#snippet children()}
-    <table>
-      <caption class="visually-hidden">
-        Perpetual quotes. Enter or click on a row sets the coin of this panel's link group.
-      </caption>
-      <colgroup>
-        <col class="c-coin" />
-        <col class="c-mid" />
-        <col class="c-pct" />
-        <col class="c-fund" />
-        <col class="c-usd" />
-        <col class="c-usd" />
-      </colgroup>
-      <thead>
-        <tr>
-          {#each columns as column (column.key)}
-            <th scope="col" class:num={column.numeric} aria-sort={ariaSort(column.key)}>
-              <button type="button" onclick={() => sortBy(column.key)}>
-                {#if settings.sortKey === column.key}
-                  <Icon name={settings.sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} />
-                {/if}
-                <span>{column.label}</span>
-              </button>
-            </th>
-          {/each}
-        </tr>
-      </thead>
-      <tbody bind:this={tbody}>
-        {#each rows as row, i (row.coin)}
-          {@const t = ticks[row.coin]}
-          <tr
-            data-coin={row.coin}
-            tabindex={i === activeIndex ? 0 : -1}
-            aria-current={row.coin === symbol ? 'true' : undefined}
-            onclick={() => select(row)}
-            onkeydown={(e) => onRowKey(e, row, i)}
-          >
-            <th scope="row" class="coin">{row.coin}</th>
-            <td class="num">
-              {#key t?.seq}
-                <span class="mid" data-tick={t?.dir}>{price(row.mid)}</span>
-              {/key}
-            </td>
-            <td class="num {direction(row.change)}">{signedPercent(row.change)}</td>
-            <td class="num {direction(row.funding)}">{fundingRate(row.funding)}</td>
-            <td class="num">{usd(row.oiUsd)}</td>
-            <td class="num">{usd(row.volumeUsd)}</td>
+    <div class="fit">
+      <table>
+        <caption class="visually-hidden">
+          Perpetual quotes. Enter or click on a row sets the coin of this panel's link group.
+        </caption>
+        <colgroup>
+          <col class="c-coin" />
+          <col class="c-mid" />
+          <col class="c-pct" />
+          <col class="c-fund" />
+          <col class="c-usd drop2" />
+          <col class="c-usd drop1" />
+        </colgroup>
+        <thead>
+          <tr>
+            {#each columns as column (column.key)}
+              <th
+                scope="col"
+                class={column.drop}
+                class:num={column.numeric}
+                aria-sort={ariaSort(column.key)}
+              >
+                <button type="button" onclick={() => sortBy(column.key)}>
+                  {#if settings.sortKey === column.key}
+                    <Icon name={settings.sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} />
+                  {/if}
+                  <span>{column.label}</span>
+                </button>
+              </th>
+            {/each}
           </tr>
-        {/each}
-      </tbody>
-    </table>
+        </thead>
+        <tbody bind:this={tbody}>
+          {#each rows as row, i (row.coin)}
+            {@const t = ticks[row.coin]}
+            <tr
+              data-coin={row.coin}
+              tabindex={i === activeIndex ? 0 : -1}
+              aria-current={row.coin === symbol ? 'true' : undefined}
+              onclick={() => select(row)}
+              onkeydown={(e) => onRowKey(e, row, i)}
+            >
+              <th scope="row" class="coin">{row.coin}</th>
+              <td class="num">
+                {#key t?.seq}
+                  <span class="mid" data-tick={t?.dir}>{price(row.mid)}</span>
+                {/key}
+              </td>
+              <td class="num {direction(row.change)}">{signedPercent(row.change)}</td>
+              <td class="num {direction(row.funding)}">{fundingRate(row.funding)}</td>
+              <td class="num drop2">{usd(row.oiUsd)}</td>
+              <td class="num drop1">{usd(row.volumeUsd)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
   {/snippet}
 </PanelFrame>
 
 <style>
+  .fit {
+    container-type: inline-size;
+  }
   table {
     width: 100%;
     min-width: calc(56ch + 12 * var(--space-3) + 12px);
     table-layout: fixed;
+  }
+  /* Whole columns go before any number is clipped at the panel edge. */
+  @container (width < calc(56ch + 84px)) {
+    table {
+      min-width: calc(48ch + 72px);
+    }
+    .drop1 {
+      display: none;
+    }
+  }
+  @container (width < calc(48ch + 72px)) {
+    table {
+      min-width: calc(40ch + 60px);
+    }
+    .drop2 {
+      display: none;
+    }
   }
   .c-coin {
     width: calc(12ch + 2 * var(--space-3));

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { stream } from '../api/stream.svelte';
   import { clock } from '../data/clock.svelte';
   import { age } from '../format';
@@ -8,6 +8,7 @@
   import { LINK_COLORS, LINK_LETTER, type LinkColor } from '../state/links';
   import type { PanelInstance } from '../state/workspace';
   import { workspaces } from '../state/workspaces.svelte';
+  import { ui } from '../shell/ui.svelte';
   import Icon from '../ui/Icon.svelte';
   import type { BodyState } from './frame';
   import { panelDef } from './registry';
@@ -41,6 +42,8 @@
     Object.values(def.fields as Record<string, { hidden?: boolean }>).some((f) => !f.hidden),
   );
   let settingsOpen = $state(false);
+  let settingsButton = $state<HTMLButtonElement>();
+  let scrolls = $state(false);
 
   const streamDown = $derived(def.topics.length > 0 && stream.status.phase !== 'open');
 
@@ -67,6 +70,13 @@
     return { text: '', tone: 'quiet' };
   });
 
+  const announcement = $derived.by(() => {
+    if (body.kind === 'loading') return `${def.mnemonic} loading.`;
+    if (body.kind === 'warming') return `${def.mnemonic} warming up.`;
+    const settled = body.kind === 'ready' || body.kind === 'empty';
+    return settled && stale ? `${def.mnemonic} data is stale.` : '';
+  });
+
   const flashSeq = $derived(symbol === null ? 0 : (flashes.seq[symbol] ?? 0));
   let seen = untrack(() => ({ symbol, seq: flashSeq }));
   let flashing = $state(false);
@@ -86,6 +96,44 @@
     workspaces.setLink(next, panel.id);
   }
 
+  async function split(dir: 'row' | 'col') {
+    workspaces.split(dir, panel.id);
+    await tick();
+    ui.focusPanel(workspaces.active.focused);
+  }
+
+  async function close() {
+    if (!workspaces.close(panel.id)) return;
+    await tick();
+    ui.focusPanel(workspaces.active.focused);
+  }
+
+  async function closeSettings() {
+    settingsOpen = false;
+    await tick();
+    settingsButton?.focus();
+  }
+
+  function scrollable(node: HTMLElement) {
+    const measure = () => {
+      scrolls = node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth;
+    };
+    const sizes = new ResizeObserver(measure);
+    const watch = () => {
+      sizes.disconnect();
+      sizes.observe(node);
+      for (const child of node.children) sizes.observe(child);
+      measure();
+    };
+    const children = new MutationObserver(watch);
+    children.observe(node, { childList: true });
+    watch();
+    return () => {
+      sizes.disconnect();
+      children.disconnect();
+    };
+  }
+
   const linkLabel = $derived(
     panel.link === null ? 'Not linked' : `Linked to the ${panel.link} group`,
   );
@@ -99,7 +147,7 @@
   onfocusin={() => workspaces.focus(panel.id)}
 >
   <header class="bar" class:flashing>
-    <h2 id={titleId}>
+    <h2 id={titleId} title="{def.mnemonic} {def.title}">
       <span class="mnemonic">{def.mnemonic}</span>
       <span class="title">{def.title}</span>
     </h2>
@@ -125,6 +173,7 @@
     <div class="actions">
       <button
         type="button"
+        bind:this={settingsButton}
         aria-label="Settings for {def.mnemonic}"
         aria-expanded={settingsOpen}
         disabled={!hasSettings}
@@ -135,29 +184,34 @@
       <button
         type="button"
         aria-label="Split {def.mnemonic}, new panel to the right"
-        onclick={() => workspaces.split('row', panel.id)}
+        onclick={() => split('row')}
       >
         <Icon name="split-right" />
       </button>
       <button
         type="button"
         aria-label="Split {def.mnemonic}, new panel below"
-        onclick={() => workspaces.split('col', panel.id)}
+        onclick={() => split('col')}
       >
         <Icon name="split-below" />
       </button>
-      <button
-        type="button"
-        aria-label="Close {def.mnemonic}"
-        onclick={() => workspaces.close(panel.id)}
-      >
+      <button type="button" aria-label="Close {def.mnemonic}" onclick={close}>
         <Icon name="close" />
       </button>
     </div>
   </header>
-  <div class="body" id="panel-body-{panel.id}" tabindex="-1">
+  <p class="visually-hidden" role="status">{announcement}</p>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
+    class="body"
+    id="panel-body-{panel.id}"
+    role="region"
+    aria-labelledby={titleId}
+    tabindex={scrolls ? 0 : -1}
+    {@attach scrollable}
+  >
     {#if settingsOpen}
-      <SettingsEditor {panel} onclose={() => (settingsOpen = false)} />
+      <SettingsEditor {panel} onclose={closeSettings} />
     {:else if body.kind === 'ready'}
       {@render children?.()}
     {:else}
@@ -171,7 +225,7 @@
         {:else if body.kind === 'no-symbol'}
           <p>No coin selected. Type a coin and press Enter, for example <kbd>BTC</kbd>.</p>
         {:else if body.kind === 'error'}
-          <p>{body.message}</p>
+          <p role="alert">{body.message}</p>
           {#if body.retry}
             <button type="button" class="retry" onclick={body.retry}>Retry now</button>
           {/if}
@@ -202,7 +256,7 @@
     align-items: center;
     gap: var(--space-4);
     flex: 0 0 auto;
-    height: var(--bar-h);
+    height: max(var(--bar-h), 24px);
     padding: 0 0 0 var(--space-4);
     background: var(--amber-wash);
     color: var(--amber);
@@ -220,19 +274,18 @@
     color: var(--on-amber);
   }
 
+  /* The title wraps onto a clipped second line when it does not fit, so it shows whole or not at all. */
   h2 {
     display: flex;
+    flex-wrap: wrap;
     flex-shrink: 100;
-    gap: var(--space-4);
+    column-gap: var(--space-4);
     min-width: 7ch;
+    height: calc(1em * var(--lh));
     overflow: hidden;
   }
   .mnemonic {
     font-weight: 700;
-  }
-  .title {
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .symbol {
     font-weight: 700;
@@ -258,11 +311,20 @@
   }
 
   .chip {
-    min-width: 1.5rem;
+    position: relative;
+    min-width: 24px;
     height: calc(var(--bar-h) - 6px);
     padding: 0 var(--space-2);
     font-weight: 700;
     border: 1px solid currentColor;
+  }
+  .chip::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
+  }
+  .chip:not([data-link='none']):focus-visible {
+    outline-color: var(--on-amber);
   }
   .chip[data-link='amber'] {
     background: var(--link-amber);
@@ -318,12 +380,15 @@
     height: 100%;
   }
   .actions button {
-    width: var(--bar-h);
+    width: max(var(--bar-h), 24px);
     height: 100%;
   }
   .actions button:hover:not(:disabled) {
     background: var(--on-amber);
     color: var(--amber);
+  }
+  .actions button:hover:focus-visible {
+    outline-color: var(--amber);
   }
   .actions button:disabled {
     opacity: 0.4;
@@ -335,6 +400,7 @@
     min-height: 0;
     overflow: auto;
     contain: inline-size;
+    scroll-padding-top: calc(var(--bar-h) + var(--row-h));
   }
   .body:focus-visible {
     outline-offset: -2px;
@@ -364,5 +430,8 @@
   .retry:hover {
     background: var(--amber);
     color: var(--on-amber);
+  }
+  .retry:hover:focus-visible {
+    outline-color: var(--on-amber);
   }
 </style>

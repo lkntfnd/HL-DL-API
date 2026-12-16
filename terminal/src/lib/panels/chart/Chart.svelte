@@ -10,7 +10,7 @@
   import PanelFrame from '../PanelFrame.svelte';
   import { levelsQuery } from '../_market/bands';
   import { CURSOR_KEYS } from '../_market/cursor';
-  import { HEAT_STEPS } from '../_market/heat';
+  import { bandAlpha, HEAT_STEPS } from '../_market/heat';
   import Segmented from '../_market/Segmented.svelte';
   import { Visibility } from '../_market/visible.svelte';
   import { CandleChart } from './candle-chart';
@@ -26,11 +26,13 @@
   } from './candles';
   import type { ChartSettings } from './def';
   import { heatBands } from './liqmap';
-  import { buildMarkers, type ChartEvent } from './markers';
+  import { buildMarkers, markerText, type ChartEvent, type MarkerKey } from './markers';
 
   let { panel, symbol, focused }: PanelProps<'CHART', ChartSettings> = $props();
 
   const LIVE_CAP = 1000;
+  const LABEL_MIN_USD = 250_000;
+  const LABEL_PX = 64;
   const HISTORY_LIMIT = 500;
 
   const settings = $derived(panel.settings);
@@ -189,6 +191,7 @@
   let hover = $state.raw<Candle | null>(null);
   let last = $state.raw<Candle | null>(null);
   let range = $state.raw<{ first: number; last: number } | null>(null);
+  let spacing = $state(6);
 
   function syncRange(c: CandleChart) {
     const next = c.range();
@@ -199,6 +202,7 @@
     const instance = new CandleChart(el, {
       onHover: (c) => (hover = c),
       onLast: (c) => (last = c),
+      onSpacing: (px) => (spacing = px),
     });
     chart = instance;
     return () => {
@@ -230,16 +234,24 @@
     });
   });
 
-  const markers = $derived(
+  const plan = $derived(
     chart
-      ? buildMarkers(events, spec.ms, range, {
-          up: chart.palette.up,
-          down: chart.palette.down,
-          amber: chart.palette.amber,
-        })
-      : [],
+      ? buildMarkers(
+          events,
+          spec.ms,
+          range,
+          { up: chart.palette.up, down: chart.palette.down, amber: chart.palette.amber },
+          { minUsd: LABEL_MIN_USD, gapBars: Math.ceil(LABEL_PX / Math.max(1, spacing)) },
+        )
+      : null,
   );
-  $effect(() => chart?.setMarkers(markers));
+  $effect(() => chart?.setMarkers(plan?.markers ?? []));
+
+  const FLOW_KEYS: readonly MarkerKey[] = ['liq-long', 'liq-short', 'whale-buy', 'whale-sell'];
+  const shownFlow = $derived.by(() => {
+    const bar = shown ? plan?.totals.get(shown.time) : undefined;
+    return bar ? FLOW_KEYS.filter((k) => bar[k] > 0).map((k) => markerText(k, bar[k])) : [];
+  });
 
   const overlay = $derived(settings.liqMap && levels.data ? heatBands(levels.data.levels) : null);
   $effect(() => chart?.setBands(overlay?.bands ?? []));
@@ -266,7 +278,7 @@
   });
   const valueText = $derived(
     shown
-      ? `${utcDateTime(shown.time * 1000)} UTC, open ${price(shown.open)}, high ${price(shown.high)}, low ${price(shown.low)}, close ${price(shown.close)}, ${signedPercent(changePct(shown))}, volume ${size(shown.volume)}`
+      ? `${utcDateTime(shown.time * 1000)} UTC, open ${price(shown.open)}, high ${price(shown.high)}, low ${price(shown.low)}, close ${price(shown.close)}, ${signedPercent(changePct(shown))}, volume ${size(shown.volume)}${shownFlow.length > 0 ? `, prints ${shownFlow.join(' ')}` : ''}`
       : 'No candle',
   );
 
@@ -322,6 +334,9 @@
             <span><b>C</b>{price(shown.close)}</span>
             <span class={direction(changePct(shown))}>{signedPercent(changePct(shown))}</span>
             <span><b>V</b>{size(shown.volume)}</span>
+            {#each shownFlow as text (text)}
+              <span class="flow">{text}</span>
+            {/each}
           {/if}
         </div>
         <div class="legend" role="group" aria-label="Overlays">
@@ -337,7 +352,7 @@
           {:else if overlay}
             <span class="ramp" aria-hidden="true">
               {#each { length: HEAT_STEPS } as _, i (i)}
-                <i data-heat={i + 1}></i>
+                <i data-heat={i + 1} style:opacity={bandAlpha(i + 1)}></i>
               {/each}
             </span>
             <span class="note">
@@ -394,7 +409,7 @@
   }
   .layout {
     display: grid;
-    grid-template-rows: var(--bar-h) var(--row-h) minmax(0, 1fr);
+    grid-template-rows: var(--bar-h) max(var(--row-h), 24px) minmax(0, 1fr);
     height: 100%;
     min-height: 12rem;
   }
@@ -419,6 +434,9 @@
   .when {
     color: var(--amber);
   }
+  .flow {
+    color: var(--text-2);
+  }
   .up {
     color: var(--up);
     fill: var(--up);
@@ -433,6 +451,7 @@
     color: var(--text-2);
   }
   .legend button {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: var(--space-2);
@@ -443,8 +462,14 @@
     color: var(--text-3);
     font-size: var(--fs-1);
   }
+  .legend button::after {
+    content: '';
+    position: absolute;
+    inset: -3px 0;
+  }
   .legend button[aria-pressed='true'] {
     border-color: var(--amber);
+    background: var(--amber-wash);
     color: var(--text);
   }
   .legend button:hover {
@@ -464,7 +489,6 @@
   .ramp i {
     width: 10px;
     height: 8px;
-    opacity: 0.42;
   }
   .ramp i[data-heat='1'] {
     background: var(--heat-1);

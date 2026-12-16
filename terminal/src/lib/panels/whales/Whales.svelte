@@ -7,7 +7,7 @@
   import { workspaces } from '../../state/workspaces.svelte';
   import type { PanelProps } from '../define';
   import type { BodyState } from '../frame';
-  import { heatFraction, heatStep } from '../liq/heat';
+  import { heatFraction, heatRange, heatStep, maxOf } from '../liq/heat';
   import PanelFrame from '../PanelFrame.svelte';
   import type { FeedRow } from '../_positions/feed.svelte';
   import { openWallet } from '../../command/open-wallet';
@@ -36,6 +36,13 @@
     }
     return out;
   });
+  const heat = $derived(
+    heatRange(
+      settings.minUsd,
+      25_000,
+      maxOf(rows, (r) => r.event.notional),
+    ),
+  );
 
   onMount(() => {
     const release = whaleFeed.acquire();
@@ -217,8 +224,8 @@
                 <td class="bar-cell" aria-hidden="true">
                   <span
                     class="bar"
-                    data-heat={heatStep(t.notional)}
-                    style:width="{Math.max(2, heatFraction(t.notional) * 100)}%"
+                    data-heat={heatStep(t.notional, heat)}
+                    style:width="{Math.max(2, heatFraction(t.notional, heat) * 100)}%"
                   ></span>
                 </td>
                 {#each [t.buyer, t.seller] as address, side (side)}

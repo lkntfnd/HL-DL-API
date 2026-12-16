@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { stream } from '../../api/stream.svelte';
+  import { clock } from '../../data/clock.svelte';
+  import { useResource } from '../../data/resource.svelte';
   import { price, usd, utcTime } from '../../format';
   import { flashLinked } from '../../state/flash.svelte';
   import type { PanelInstance } from '../../state/workspace';
@@ -10,7 +12,8 @@
   import PanelFrame from '../PanelFrame.svelte';
   import { VENUES, type LiqSettings, type Venue } from './def';
   import { liquidationFeed, type TapeRow } from './feed.svelte';
-  import { heatFraction, heatStep } from './heat';
+  import { heatFraction, heatRange, heatStep, maxOf } from './heat';
+  import { downNote, nameList, venueFeeds } from './venues';
 
   let { panel, symbol, focused }: PanelProps<'LIQ', LiqSettings> = $props();
 
@@ -21,6 +24,12 @@
   ) as Record<Venue, string>;
 
   const settings = $derived(panel.settings);
+  const health = useResource(() => ({ endpoint: '/health' }), { everyMs: 10_000 });
+  const allFeeds = $derived(venueFeeds(health.data?.feeds ?? null, clock.now));
+  const feeds = $derived(allFeeds.filter((v) => settings.venues.includes(v.venue)));
+  const downVenues = $derived(
+    new Set(allFeeds.filter((v) => v.state === 'down').map((v) => v.venue)),
+  );
   const coinFilter = $derived(settings.linkedOnly ? symbol : null);
 
   function passes(row: TapeRow, s: LiqSettings, coin: string | null): boolean {
@@ -38,6 +47,14 @@
     }
     return out;
   });
+
+  const heat = $derived(
+    heatRange(
+      settings.minUsd,
+      1_000,
+      maxOf(rows, (r) => r.liq.notional),
+    ),
+  );
 
   onMount(() => {
     const release = liquidationFeed.acquire();
@@ -66,18 +83,30 @@
     if (stream.status.phase !== 'open' && liquidationFeed.rows.length === 0) {
       return { kind: 'loading', what: 'the liquidation stream' };
     }
+    const live = feeds.filter((v) => v.state !== 'down').map((v) => v.label);
+    const narrowed = settings.venues.length < VENUES.length || live.length < feeds.length;
     const scope = [
       coinFilter ? coinFilter : null,
       settings.minUsd > 0 ? `at least ${usd(settings.minUsd)}` : null,
-      settings.venues.length < VENUES.length
-        ? `on ${settings.venues.map((v) => SHORT[v]).join(', ') || 'no venue'}`
-        : null,
     ]
       .filter(Boolean)
       .join(' ');
+    const from =
+      settings.venues.length === 0
+        ? 'from no venue'
+        : narrowed && live.length > 0
+          ? `from ${nameList(live)}`
+          : null;
+    const what = [scope, from].filter(Boolean).join(' ');
     return {
       kind: 'empty',
-      message: `No liquidations ${scope ? `${scope} ` : ''}in the last hour or since the stream opened. New prints appear here as they happen.`,
+      message: [
+        `No liquidations ${what ? `${what} ` : ''}in the last hour or since the stream opened.`,
+        downNote(feeds),
+        live.length > 0 ? 'New prints appear here as they happen.' : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
     };
   });
 
@@ -117,13 +146,15 @@
       </label>
       <span class="venues">
         {#each VENUES as venue (venue.value)}
+          {@const down = downVenues.has(venue.value)}
           <button
             type="button"
+            class:down
             aria-pressed={settings.venues.includes(venue.value)}
-            title={venue.label}
+            title={down ? `${venue.label}: feed down` : venue.label}
             onclick={() => toggleVenue(venue.value)}
           >
-            {venue.short}
+            {venue.short}{#if down}<span class="visually-hidden"> feed down</span>{/if}
           </button>
         {/each}
       </span>
@@ -179,8 +210,8 @@
             <td class="bar-cell" aria-hidden="true">
               <span
                 class="bar"
-                data-heat={heatStep(l.notional)}
-                style:width="{Math.max(2, heatFraction(l.notional) * 100)}%"
+                data-heat={heatStep(l.notional, heat)}
+                style:width="{Math.max(2, heatFraction(l.notional, heat) * 100)}%"
               ></span>
             </td>
           </tr>
@@ -223,15 +254,25 @@
     gap: var(--space-1);
   }
   .toolbar button {
+    position: relative;
     height: calc(var(--bar-h) - 6px);
     padding: 0 var(--space-3);
     background: transparent;
     border: 1px solid var(--rule-strong);
     color: var(--text-3);
   }
+  .toolbar button::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
+  }
   .toolbar button[aria-pressed='true'] {
     border-color: var(--amber);
+    background: var(--amber-wash);
     color: var(--amber);
+  }
+  .toolbar button.down {
+    text-decoration: line-through;
   }
   .toolbar button:hover:not(:disabled) {
     color: var(--text);

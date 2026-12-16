@@ -3,8 +3,6 @@ import {
   cents,
   filterFills,
   fillKey,
-  heatStep,
-  heatFraction,
   impliedPercent,
   mergeFills,
   shortWallet,
@@ -111,19 +109,5 @@ describe('filterFills', () => {
 
   it('honours the row limit', () => {
     expect(filterFills(rows, { minUsd: 0, query: '' }, 2).length).toBe(2);
-  });
-});
-
-describe('heat scale', () => {
-  it.each([
-    [500, 0, 1],
-    [1_000, 0, 1],
-    [10_000, 1 / 3, 2],
-    [100_000, 2 / 3, 4],
-    [1_000_000, 1, 6],
-    [9_000_000, 1, 6],
-  ])('%s USD -> %s, step %s', (usd, fraction, step) => {
-    expect(heatFraction(usd)).toBeCloseTo(fraction, 3);
-    expect(heatStep(usd)).toBe(step);
   });
 });

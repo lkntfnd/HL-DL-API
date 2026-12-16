@@ -21,3 +21,12 @@ export function heatScale(maxUsd: number): HeatScale {
     },
   };
 }
+
+export const BAND_ALPHA_MIN = 0.06;
+export const BAND_ALPHA_MAX = 0.6;
+
+// Geometric so weak levels recede and clusters stand out.
+export function bandAlpha(step: number): number {
+  const t = (Math.min(HEAT_STEPS, Math.max(1, step)) - 1) / (HEAT_STEPS - 1);
+  return BAND_ALPHA_MIN * (BAND_ALPHA_MAX / BAND_ALPHA_MIN) ** t;
+}

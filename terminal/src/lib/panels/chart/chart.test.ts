@@ -71,56 +71,81 @@ describe('chart markers', () => {
     { kind: 'liq', side: 'short', notional: 90_000, time: 1_000 },
   ] as const;
 
-  it('groups events per candle and side, sized by notional, labelled by shape and text', () => {
-    expect(buildMarkers(events, 60_000, { first: 60, last: 180 }, colors)).toEqual([
+  const wide = { minUsd: 0, gapBars: 1 };
+
+  it('merges each side of a bar into one marker led by its largest print', () => {
+    const plan = buildMarkers(events, 60_000, { first: 60, last: 240 }, colors, wide);
+    expect(plan.markers).toEqual([
       {
-        id: '60|liq-long',
+        id: '60|aboveBar',
         time: 60,
         position: 'aboveBar',
         shape: 'arrowDown',
         color: 'D',
         text: 'L $50.0K',
-        size: 1,
+        size: 0.8,
       },
       {
-        id: '120|liq-short',
-        time: 120,
-        position: 'belowBar',
-        shape: 'arrowUp',
-        color: 'U',
-        text: 'S $1.00M',
-        size: 1.8,
-      },
-      {
-        id: '120|whale-buy',
+        id: '120|belowBar',
         time: 120,
         position: 'belowBar',
         shape: 'circle',
         color: 'A',
         text: '+$2.00M',
-        size: 2,
+        size: 1.3,
       },
       {
-        id: '180|whale-sell',
+        id: '180|aboveBar',
         time: 180,
         position: 'aboveBar',
         shape: 'square',
         color: 'A',
         text: '−$400K',
-        size: 1.6,
+        size: 1.1,
       },
+    ]);
+    expect(plan.totals.get(120)).toEqual({
+      'liq-long': 0,
+      'liq-short': 1_000_000,
+      'whale-buy': 2_000_000,
+      'whale-sell': 0,
+    });
+  });
+
+  it('labels the largest prints first, keeps labels apart and off the newest bars', () => {
+    const crowded = [
+      ...events,
+      { kind: 'whale', side: 'sell', notional: 45_000, time: 121_000 },
+    ] as const;
+    const plan = buildMarkers(crowded, 60_000, { first: 60, last: 240 }, colors, {
+      minUsd: 40_000,
+      gapBars: 2,
+    });
+    expect(plan.markers.map((m) => [m.time, m.position, m.text])).toEqual([
+      [60, 'aboveBar', 'L $50.0K'],
+      [120, 'aboveBar', ''],
+      [120, 'belowBar', '+$2.00M'],
+      [180, 'aboveBar', ''],
     ]);
   });
 
+  it('drops labels below the notional threshold', () => {
+    const plan = buildMarkers(events, 60_000, { first: 60, last: 240 }, colors, {
+      minUsd: 1_000_000,
+      gapBars: 1,
+    });
+    expect(plan.markers.map((m) => m.text)).toEqual(['', '+$2.00M', '']);
+  });
+
   it('draws nothing without candles', () => {
-    expect(buildMarkers(events, 60_000, null, colors)).toEqual([]);
+    expect(buildMarkers(events, 60_000, null, colors, wide).markers).toEqual([]);
   });
 
   it.each([
-    [5_000, 0.5],
-    [10_000, 0.5],
-    [316_228, 1.5],
-    [20_000_000, 2.5],
+    [5_000, 0.6],
+    [10_000, 0.6],
+    [316_228, 1.1],
+    [20_000_000, 1.5],
   ])('%s USD -> marker size %s', (usd, size) => {
     expect(markerSize(usd)).toBe(size);
   });

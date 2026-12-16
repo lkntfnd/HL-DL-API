@@ -33,19 +33,21 @@ export function heatBands(levels: readonly components['schemas']['LiqLevel'][]):
   return { bands, scale };
 }
 
-// Draws liquidation bands in price space under the candles, so they pan and zoom with the price scale.
+// Draws liquidation bands in price space under the candles and above the volume area, so they pan and zoom with the price scale.
 export class LiqMapPrimitive implements ISeriesPrimitive<Time> {
   #bands: readonly HeatBand[] = [];
   #series: ISeriesApi<SeriesType> | null = null;
   #requestUpdate: (() => void) | null = null;
   readonly #fills: readonly string[];
+  readonly #clipTop: number;
   readonly #renderer: IPrimitivePaneRenderer = { draw: (target) => this.#draw(target) };
   readonly #views: readonly IPrimitivePaneView[] = [
     { zOrder: () => 'bottom', renderer: () => this.#renderer },
   ];
 
-  constructor(fills: readonly string[]) {
+  constructor(fills: readonly string[], clipTop: number) {
     this.#fills = fills;
+    this.#clipTop = clipTop;
   }
 
   attached(param: SeriesAttachedParameter<Time>): void {
@@ -71,14 +73,15 @@ export class LiqMapPrimitive implements ISeriesPrimitive<Time> {
     const series = this.#series;
     if (!series || this.#bands.length === 0) return;
     target.useBitmapCoordinateSpace(({ context, bitmapSize, verticalPixelRatio }) => {
+      const floor = Math.round(bitmapSize.height * this.#clipTop);
       for (const band of this.#bands) {
         const top = series.priceToCoordinate(band.high);
         const bottom = series.priceToCoordinate(band.low);
         const fill = this.#fills[band.step - 1];
         if (top === null || bottom === null || !fill) continue;
         const y = Math.round(Math.min(top, bottom) * verticalPixelRatio);
-        const h = Math.round(Math.abs(bottom - top) * verticalPixelRatio);
-        if (y > bitmapSize.height || y + h < 0) continue;
+        const h = Math.min(Math.round(Math.abs(bottom - top) * verticalPixelRatio), floor - y);
+        if (y >= floor || h <= 0 || y + h < 0) continue;
         context.fillStyle = fill;
         context.fillRect(0, y, bitmapSize.width, Math.max(1, h > 3 ? h - 1 : h));
       }

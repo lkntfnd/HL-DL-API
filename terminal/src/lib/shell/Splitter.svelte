@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { SplitDir } from '../state/layout';
+  import { MIN_SIZE, type SplitDir } from '../state/layout';
   import { workspaces } from '../state/workspaces.svelte';
 
   interface Props {
@@ -8,11 +8,17 @@
     index: number;
     sizes: readonly number[];
     container: HTMLElement | undefined;
+    label: string;
   }
 
-  let { dir, path, index, sizes, container }: Props = $props();
+  let { dir, path, index, sizes, container, label }: Props = $props();
 
-  const position = $derived(Math.round(sizes.slice(0, index + 1).reduce((a, b) => a + b, 0) * 100));
+  const sum = (parts: readonly number[]) => parts.reduce((a, b) => a + b, 0);
+  const before = $derived(sum(sizes.slice(0, index)));
+  const pair = $derived((sizes[index] ?? 0) + (sizes[index + 1] ?? 0));
+  const position = $derived(Math.round((before + (sizes[index] ?? 0)) * 100));
+  const min = $derived(Math.round((before + MIN_SIZE) * 100));
+  const max = $derived(Math.round((before + pair - MIN_SIZE) * 100));
   const orientation = $derived(dir === 'row' ? 'vertical' : 'horizontal');
   const STEP = 0.02;
 
@@ -71,11 +77,11 @@
   class:dragging
   role="separator"
   tabindex="0"
-  aria-label="Resize panels"
+  aria-label={label}
   aria-orientation={orientation}
   aria-valuenow={position}
-  aria-valuemin={0}
-  aria-valuemax={100}
+  aria-valuemin={min}
+  aria-valuemax={max}
   {onpointerdown}
   {onpointermove}
   {onpointerup}
@@ -99,6 +105,16 @@
     height: 4px;
     cursor: row-resize;
   }
+  .splitter::after {
+    content: '';
+    position: absolute;
+  }
+  .splitter.row::after {
+    inset: 0 -4px;
+  }
+  .splitter.col::after {
+    inset: -4px 0;
+  }
   .splitter:hover,
   .splitter.dragging {
     background: var(--amber-dim);
@@ -106,5 +122,11 @@
   .splitter:focus-visible {
     outline: none;
     background: var(--amber);
+  }
+
+  @media (max-width: 899px) {
+    .splitter {
+      display: none;
+    }
   }
 </style>

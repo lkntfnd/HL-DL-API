@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AnyField, SettingValue } from './define';
+  import type { AnyField, SettingValue, TextField } from './define';
   import { panelDef } from './registry';
   import type { PanelInstance } from '../state/workspace';
   import { workspaces } from '../state/workspaces.svelte';
@@ -14,8 +14,27 @@
   const values = $derived(panel.settings as Record<string, SettingValue>);
   const formId = $derived(`settings-${panel.id}`);
 
+  let problems = $state<Record<string, string>>({});
+
   function set(key: string, value: SettingValue) {
     workspaces.updateSettings(panel.id, { [key]: value });
+  }
+
+  function setText(key: string, field: TextField, raw: string) {
+    const value = raw.trim();
+    const { [key]: _, ...others } = problems;
+    if (value !== '' && !field.pattern.test(value)) {
+      problems = { ...others, [key]: `Not saved. Enter ${field.placeholder}.` };
+      return;
+    }
+    problems = others;
+    set(key, value);
+  }
+
+  function done() {
+    const invalid = Object.keys(problems)[0];
+    if (invalid === undefined) onclose();
+    else document.getElementById(`${formId}-${invalid}`)?.focus();
   }
 
   function toggleFlag(key: string, flag: string, on: boolean) {
@@ -28,9 +47,10 @@
   class="settings"
   id={formId}
   aria-label="Settings"
+  novalidate
   onsubmit={(e) => {
     e.preventDefault();
-    onclose();
+    done();
   }}
 >
   {#each fields as [key, field] (key)}
@@ -91,8 +111,13 @@
             placeholder={field.placeholder}
             pattern={field.pattern.source}
             value={values[key]}
-            onchange={(e) => set(key, e.currentTarget.value.trim())}
+            aria-invalid={problems[key] !== undefined}
+            aria-describedby={problems[key] ? `${id}-problem` : undefined}
+            onchange={(e) => setText(key, field, e.currentTarget.value)}
           />
+          {#if problems[key]}
+            <p class="problem" id="{id}-problem" role="alert">{problems[key]}</p>
+          {/if}
         {/if}
       </div>
     {/if}
@@ -151,6 +176,13 @@
   input:focus-visible,
   select:focus-visible {
     border-color: var(--amber);
+  }
+  input[aria-invalid='true'] {
+    border-color: var(--down);
+  }
+  .problem {
+    grid-column: 2;
+    color: var(--text);
   }
   input[type='checkbox'] {
     margin: 0;

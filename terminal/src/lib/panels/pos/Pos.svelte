@@ -8,7 +8,13 @@
   import type { PanelProps } from '../define';
   import { errorMessage, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
-  import { PROXIMITY_RANGE_PCT, proximity } from '../_positions/distance';
+  import {
+    PROXIMITY_EMPTY_PCT,
+    PROXIMITY_FULL_PCT,
+    PROXIMITY_HOT_PCT,
+    proximity,
+    proximityStep,
+  } from '../_positions/distance';
   import { openWallet } from '../../command/open-wallet';
   import { copyText } from '../_positions/clipboard';
   import SortHeader from '../_positions/SortHeader.svelte';
@@ -117,7 +123,13 @@
     save({ sortKey: next.key, sortDir: next.dir });
   }
 
-  type Column = { key: PosSortKey; label: string; numeric: boolean; title?: string };
+  type Column = {
+    key: PosSortKey;
+    label: string;
+    numeric: boolean;
+    title?: string;
+    drop?: number;
+  };
   const lead = $derived(
     (
       [
@@ -136,11 +148,11 @@
   );
   const rest: Column[] = [
     { key: 'liq', label: 'LIQ PX', numeric: true, title: 'Liquidation price' },
-    { key: 'mark', label: 'MARK', numeric: true },
-    { key: 'entry', label: 'ENTRY', numeric: true },
-    { key: 'size', label: 'SIZE', numeric: true },
+    { key: 'mark', label: 'MARK', numeric: true, drop: 2 },
+    { key: 'entry', label: 'ENTRY', numeric: true, drop: 1 },
+    { key: 'size', label: 'SIZE', numeric: true, drop: 3 },
     { key: 'pnl', label: 'UPNL', numeric: true, title: 'Unrealized profit and loss' },
-    { key: 'leverage', label: 'LEV ×', numeric: true, title: 'Leverage' },
+    { key: 'leverage', label: 'LEV ×', numeric: true, title: 'Leverage', drop: 4 },
   ];
 
   let activeKey = $state<string | null>(null);
@@ -202,6 +214,7 @@
     numeric={column.numeric}
     sort={ariaSort(sort, column.key)}
     onsort={() => sortOn(column.key)}
+    drop={column.drop}
   />
 {/snippet}
 
@@ -231,7 +244,7 @@
           <span>MKT</span>
           <select
             value={settings.market}
-            aria-label="Market"
+            aria-label="MKT market"
             onchange={(e) => save({ market: e.currentTarget.value as PosSettings['market'] })}
           >
             <option value="all">ALL</option>
@@ -263,8 +276,9 @@
         >
           {symbol ?? 'COIN'} ONLY
         </button>
-        <span class="count" aria-live="polite">
-          {#if notice}<span class="pnotice">{notice}</span>{:else}{rows.length < matching.length
+        <span class="count">
+          <span class="pnotice" role="status">{notice}</span>{#if !notice}{rows.length <
+            matching.length
               ? `${rows.length} OF ${matching.length}`
               : rows.length} SHOWN{/if}
         </span>
@@ -276,8 +290,9 @@
           <caption class="visually-hidden">
             Positions of tracked whale wallets. Arrow keys move between rows. Enter opens the wallet
             in a WALLET panel, S sets the row's coin for this panel's link group, C copies the
-            address. The bar grows as the position nears liquidation: full at 0 %, empty at {PROXIMITY_RANGE_PCT}
-            % or more.
+            address. The bar grows on a log scale as the position nears liquidation: full at {PROXIMITY_FULL_PCT}
+            % or closer, empty at {PROXIMITY_EMPTY_PCT} % or more, brightest under {PROXIMITY_HOT_PCT}
+            %.
           </caption>
           <colgroup>
             <col class="c-wallet" />
@@ -287,11 +302,11 @@
             <col class="c-dist" />
             <col class="c-bar" />
             <col class="c-px" />
-            <col class="c-px" />
-            <col class="c-px" />
-            <col class="c-size" />
+            <col class="c-px" data-drop="2" />
+            <col class="c-px" data-drop="1" />
+            <col class="c-size" data-drop="3" />
             <col class="c-usd" />
-            <col class="c-lev" />
+            <col class="c-lev" data-drop="4" />
           </colgroup>
           <thead>
             <tr>
@@ -338,15 +353,21 @@
                 <td class="num strong">{row.distance === null ? '--' : row.distance.toFixed(2)}</td>
                 <td class="bar-cell" aria-hidden="true">
                   <span class="prox-track">
-                    <span class="prox" style:width="{proximity(row.distance) * 100}%"></span>
+                    <span
+                      class="bar"
+                      data-heat={proximityStep(row.distance)}
+                      style:width="{proximity(row.distance) * 100}%"
+                    ></span>
                   </span>
                 </td>
                 <td class="num">{price(row.liq)}</td>
-                <td class="num">{price(row.mark)}</td>
-                <td class="num">{price(row.entry)}</td>
-                <td class="num">{size(row.size)}</td>
+                <td class="num" data-drop="2">{price(row.mark)}</td>
+                <td class="num" data-drop="1">{price(row.entry)}</td>
+                <td class="num" data-drop="3">{size(row.size)}</td>
                 <td class="num {direction(row.pnl)}">{signedUsd(row.pnl)}</td>
-                <td class="num">{row.leverage === null ? '--' : row.leverage.toFixed(1)}</td>
+                <td class="num" data-drop="4">
+                  {row.leverage === null ? '--' : row.leverage.toFixed(1)}
+                </td>
               </tr>
             {/each}
           </tbody>
@@ -389,6 +410,47 @@
   }
   .c-bar {
     width: calc(10ch + 2 * var(--space-3));
+  }
+  /* Whole columns go before any number is clipped at the panel edge. */
+  @container (width < calc(109ch + 132px)) {
+    table:not(.all-coins) :global([data-drop='1']) {
+      display: none;
+    }
+  }
+  @container (width < calc(99ch + 120px)) {
+    table:not(.all-coins) :global([data-drop='2']) {
+      display: none;
+    }
+  }
+  @container (width < calc(89ch + 108px)) {
+    table:not(.all-coins) :global([data-drop='3']) {
+      display: none;
+    }
+  }
+  @container (width < calc(80ch + 96px)) {
+    table:not(.all-coins) :global([data-drop='4']) {
+      display: none;
+    }
+  }
+  @container (width < calc(118ch + 144px)) {
+    table.all-coins :global([data-drop='1']) {
+      display: none;
+    }
+  }
+  @container (width < calc(108ch + 132px)) {
+    table.all-coins :global([data-drop='2']) {
+      display: none;
+    }
+  }
+  @container (width < calc(98ch + 120px)) {
+    table.all-coins :global([data-drop='3']) {
+      display: none;
+    }
+  }
+  @container (width < calc(89ch + 108px)) {
+    table.all-coins :global([data-drop='4']) {
+      display: none;
+    }
   }
   .coin-link {
     padding: 0;

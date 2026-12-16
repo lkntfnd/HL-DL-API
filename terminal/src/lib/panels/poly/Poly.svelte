@@ -15,15 +15,8 @@
   import type { PolySettings, PolyTab } from './def';
   import { polyFeed } from './feed.svelte';
   import { nextSort, sortLeaders, type LeaderKey, type SortDir } from './leaders';
-  import {
-    cents,
-    filterFills,
-    heatFraction,
-    heatStep,
-    impliedPercent,
-    shortWallet,
-    traderLabel,
-  } from './tape';
+  import { cents, filterFills, impliedPercent, shortWallet, traderLabel } from './tape';
+  import { heatFraction, heatRange, heatStep, maxOf } from '../liq/heat';
 
   let { panel, symbol, focused }: PanelProps<'POLY', PolySettings> = $props();
 
@@ -41,6 +34,13 @@
   onMount(() => polyFeed.acquire());
 
   const rows = $derived(filterFills(polyFeed.rows, { minUsd: settings.minUsd, query }, MAX_ROWS));
+  const heat = $derived(
+    heatRange(
+      settings.minUsd,
+      1_000,
+      maxOf(rows, (r) => r.trade.usd),
+    ),
+  );
 
   const leaders = useResource(
     () => (tab === 'leaders' ? { endpoint: '/api/poly/profitable-traders' } : null),
@@ -174,7 +174,7 @@
               type="search"
               bind:value={query}
               placeholder="market, outcome, trader"
-              aria-label="Search markets, outcomes and traders"
+              aria-label="FIND markets, outcomes and traders"
               maxlength="80"
               autocomplete="off"
               spellcheck="false"
@@ -232,8 +232,8 @@
                 <td class="bar-cell" aria-hidden="true">
                   <span
                     class="bar"
-                    data-heat={heatStep(t.usd)}
-                    style:width="{Math.max(2, heatFraction(t.usd) * 100)}%"
+                    data-heat={heatStep(t.usd, heat)}
+                    style:width="{Math.max(2, heatFraction(t.usd, heat) * 100)}%"
                   ></span>
                 </td>
                 <td title={t.wallet}>{traderLabel(t)}</td>

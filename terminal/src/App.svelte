@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import type { Direction } from './lib/state/layout';
   import { auth } from './lib/state/auth.svelte';
   import { workspaces } from './lib/state/workspaces.svelte';
@@ -30,8 +30,16 @@
     );
   }
 
+  const gated = $derived(auth.state.phase !== 'signed-in' || ui.keyPrompt);
+  let wasGated = untrack(() => gated);
+  $effect(() => {
+    const leaving = wasGated && !gated;
+    wasGated = gated;
+    if (leaving) void tick().then(() => ui.focusPanel(workspaces.active.focused));
+  });
+
   async function onkeydown(e: KeyboardEvent) {
-    if (auth.state.phase !== 'signed-in' || ui.keyPrompt) return;
+    if (e.defaultPrevented || gated) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       ui.focusCommand();
@@ -39,7 +47,6 @@
     }
     if (e.key === 'Escape' && ui.helpOpen) {
       ui.helpOpen = false;
-      ui.focusPanel(workspaces.active.focused);
       return;
     }
     if (editable(e.target)) return;
@@ -51,7 +58,7 @@
       ui.focusPanel(workspaces.active.focused);
       return;
     }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || !ui.singleKeys) return;
     if (e.key === '?') {
       e.preventDefault();
       ui.helpOpen = !ui.helpOpen;
@@ -69,6 +76,7 @@
   <KeyGate changing oncancel={() => (ui.keyPrompt = false)} />
 {:else}
   <div class="app">
+    <h1 class="visually-hidden">HL-DL-API terminal</h1>
     <Header />
     <main class="workspace">
       <div
@@ -107,5 +115,10 @@
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
+  }
+  @media (max-width: 899px) {
+    .tabpanel {
+      overflow-y: auto;
+    }
   }
 </style>

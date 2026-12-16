@@ -32,14 +32,22 @@
   gap: var(--space-1);
 }
 .ptoolbar button {
+  position: relative;
+  min-width: 24px;
   height: calc(var(--bar-h) - 6px);
   padding: 0 var(--space-3);
   background: transparent;
   border: 1px solid var(--rule-strong);
   color: var(--text-3);
 }
+.ptoolbar button::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
 .ptoolbar button[aria-pressed='true'] {
   border-color: var(--amber);
+  background: var(--amber-wash);
   color: var(--amber);
 }
 .ptoolbar button:hover:not(:disabled) {
@@ -168,11 +176,6 @@
 .ptable .bar[data-heat='6'] {
   background: var(--heat-6);
 }
-.ptable .prox {
-  display: block;
-  height: 8px;
-  background: var(--amber);
-}
 .ptable .prox-track {
   display: block;
   border-left: 1px solid var(--rule-strong);
@@ -183,7 +186,7 @@
 
 /* Keeps a wide table from widening the tiled layout; the panel body scrolls instead. */
 .pcontain {
-  contain: inline-size;
+  container-type: inline-size;
   min-width: 0;
 }
 .pempty {

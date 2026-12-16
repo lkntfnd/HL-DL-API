@@ -4,16 +4,10 @@
   import { utcTime } from '../format';
   import { workspaces } from '../state/workspaces.svelte';
   import CommandLine from './CommandLine.svelte';
-  import { feedLabel, feedState } from './health';
+  import { feedStatuses } from './health';
 
   const health = useResource(() => ({ endpoint: '/health' }), { everyMs: 10_000 });
-  const feeds = $derived(
-    (health.data?.feeds ?? []).map((feed) => ({
-      name: feed.name,
-      label: feedLabel(feed.name),
-      state: feedState(feed, clock.now),
-    })),
-  );
+  const feeds = $derived(feedStatuses(health.data?.feeds ?? [], clock.now));
   const down = $derived(feeds.filter((f) => f.state !== 'ok'));
   const healthSummary = $derived.by(() => {
     if (health.error && !health.data) return 'Feed health unknown: /health did not answer.';
@@ -122,13 +116,14 @@
     font-weight: 700;
   }
   [role='tab'][aria-selected='true']:focus-visible {
-    outline-color: var(--text);
+    outline-color: var(--on-amber);
   }
   .clock {
     display: flex;
     align-items: center;
     color: var(--amber);
     font-weight: 700;
+    white-space: nowrap;
   }
   .health {
     display: flex;
@@ -142,8 +137,8 @@
     gap: 3px;
   }
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
     background: var(--text-2);
   }
   .dot[data-state='silent'] {
@@ -151,7 +146,20 @@
     border: 1px solid var(--amber);
   }
   .dot[data-state='down'] {
-    background: transparent;
-    border: 1px solid var(--down);
+    background:
+      linear-gradient(45deg, transparent 40%, var(--down) 40% 60%, transparent 60%),
+      linear-gradient(-45deg, transparent 40%, var(--down) 40% 60%, transparent 60%);
+  }
+
+  @media (max-width: 899px) {
+    .header {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-auto-rows: calc(var(--bar-h) + 2px);
+      row-gap: var(--space-2);
+      height: auto;
+    }
+    .command-slot {
+      grid-column: 1 / -1;
+    }
   }
 </style>

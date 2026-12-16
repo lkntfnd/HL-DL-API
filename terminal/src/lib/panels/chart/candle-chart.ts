@@ -15,17 +15,19 @@ import {
 import { priceDecimals } from '../../format';
 import { chartOptions } from '../_market/chart';
 import { cursorIndex, placeCursor, type CursorMove } from '../_market/cursor';
+import { bandAlpha } from '../_market/heat';
 import { readPalette, withAlpha, type Palette } from '../_market/palette';
 import { applyMid, type Candle } from './candles';
 import { LiqMapPrimitive, type HeatBand } from './liqmap';
 
 const INITIAL_BARS = 160;
-const BAND_ALPHA = 0.42;
 const VOLUME_ALPHA = 0.45;
+const VOLUME_TOP = 0.84;
 
 export interface CandleChartEvents {
   onHover(candle: Candle | null): void;
   onLast(candle: Candle | null): void;
+  onSpacing(px: number): void;
 }
 
 export class CandleChart {
@@ -41,6 +43,7 @@ export class CandleChart {
   #cursor: number | null = null;
   #decimals = -1;
   #fitted = false;
+  #spacing = 0;
 
   constructor(el: HTMLElement, events: CandleChartEvents) {
     const p = readPalette(el);
@@ -65,11 +68,15 @@ export class CandleChart {
       lastValueVisible: false,
       priceLineVisible: false,
     });
-    this.#chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
+    this.#chart.priceScale('volume').applyOptions({ scaleMargins: { top: VOLUME_TOP, bottom: 0 } });
     this.#markers = createSeriesMarkers(this.#candles, []);
-    this.#liqMap = new LiqMapPrimitive(p.heat.map((c) => withAlpha(c, BAND_ALPHA)));
+    this.#liqMap = new LiqMapPrimitive(
+      p.heat.map((c, i) => withAlpha(c, bandAlpha(i + 1))),
+      VOLUME_TOP,
+    );
     this.#candles.attachPrimitive(this.#liqMap);
     this.#chart.subscribeCrosshairMove(this.#onCrosshair);
+    this.#chart.timeScale().subscribeVisibleLogicalRangeChange(this.#onRange);
   }
 
   setCandles(candles: readonly Candle[], mid: number | null, now: number, intervalMs: number) {
@@ -140,6 +147,7 @@ export class CandleChart {
 
   destroy() {
     this.#chart.unsubscribeCrosshairMove(this.#onCrosshair);
+    this.#chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.#onRange);
     this.#chart.remove();
   }
 
@@ -158,6 +166,13 @@ export class CandleChart {
       priceFormat: { type: 'price', precision: decimals, minMove: 10 ** -decimals },
     });
   }
+
+  readonly #onRange = () => {
+    const spacing = this.#chart.timeScale().options().barSpacing;
+    if (spacing === this.#spacing) return;
+    this.#spacing = spacing;
+    this.#events.onSpacing(spacing);
+  };
 
   readonly #onCrosshair = (param: MouseEventParams<Time>) => {
     const candle = typeof param.time === 'number' ? this.#byTime.get(param.time) : undefined;

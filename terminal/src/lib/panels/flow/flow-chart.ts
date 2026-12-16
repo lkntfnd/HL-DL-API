@@ -32,6 +32,11 @@ export class FlowChart {
     this.#chart = createChart(el, {
       ...chartOptions(p, font),
       localization: { priceFormatter: (v: number) => signedUsd(v) },
+      rightPriceScale: {
+        borderColor: p.rule,
+        entireTextOnly: true,
+        scaleMargins: { top: 0.12, bottom: 0.08 },
+      },
     });
     this.#cvd = this.#chart.addSeries(LineSeries, {
       color: p.text,

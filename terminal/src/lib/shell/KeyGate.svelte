@@ -16,24 +16,29 @@
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
+    if (checking) return;
     const candidate = key.trim();
     if (candidate === '') {
       problem = 'Enter the API key that your hldl-server accepts.';
+      input?.focus();
       return;
     }
+    const keep = remember;
     checking = true;
     problem = await auth.verify(candidate);
     checking = false;
     if (problem === null) {
-      auth.accept(candidate, remember);
+      auth.accept(candidate, keep);
       key = '';
       oncancel?.();
+    } else {
+      input?.focus();
     }
   }
 </script>
 
 <main class="gate">
-  <form class="card" onsubmit={submit} aria-labelledby="gate-title" novalidate>
+  <form class="card" onsubmit={submit} aria-labelledby="gate-title" aria-busy={checking} novalidate>
     <h1 id="gate-title">HL-DL-API TERMINAL <span>SIGN IN</span></h1>
     <div class="fields">
       <p>
@@ -54,7 +59,7 @@
         spellcheck="false"
         aria-invalid={problem !== null}
         aria-describedby={problem ? 'key-problem' : undefined}
-        disabled={checking}
+        readonly={checking}
       />
       <label class="check">
         <input type="checkbox" bind:checked={remember} disabled={checking} />
@@ -69,7 +74,7 @@
         <p id="key-problem" class="problem" role="alert">{problem}</p>
       {/if}
       <div class="actions">
-        <button type="submit" class="primary" disabled={checking}>
+        <button type="submit" class="primary" aria-disabled={checking}>
           {checking ? 'Checking key' : 'Connect'}
         </button>
         {#if changing}
@@ -85,6 +90,7 @@
     display: grid;
     place-items: center;
     height: 100%;
+    overflow-y: auto;
     padding: var(--space-6);
     background: var(--ground);
   }
@@ -177,14 +183,15 @@
     color: var(--on-amber);
     font-weight: 700;
   }
-  button.primary:hover:not(:disabled) {
+  button.primary:hover:not([aria-disabled='true']) {
     background: var(--amber-hover);
   }
   button.primary:focus-visible {
     outline: 2px solid var(--text);
     outline-offset: 2px;
   }
-  button:disabled {
+  button:disabled,
+  button[aria-disabled='true'] {
     opacity: 0.6;
   }
 </style>

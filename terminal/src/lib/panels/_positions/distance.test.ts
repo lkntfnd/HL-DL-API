@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { distanceToLiqPct, proximity } from './distance';
+import { distanceToLiqPct, proximity, proximityStep } from './distance';
 
 describe('distance to liquidation', () => {
   it.each([
@@ -20,13 +20,17 @@ describe('distance to liquidation', () => {
   });
 
   it.each([
-    [0, 1],
-    [5, 0.8],
-    [12.5, 0.5],
-    [25, 0],
-    [60, 0],
-    [null, 0],
-  ])('proximity of %s %% is %s', (distance, expected) => {
-    expect(proximity(distance)).toBeCloseTo(expected, 9);
+    [0, 1, 6],
+    [0.1, 1, 6],
+    [0.2, 0.849, 6],
+    [0.49, 0.655, 6],
+    [0.5, 0.651, 4],
+    [2.5, 0.301, 2],
+    [10, 0, 1],
+    [60, 0, 1],
+    [null, 0, 1],
+  ])('distance %s %% -> proximity %s, heat step %s', (distance, expected, step) => {
+    expect(proximity(distance)).toBeCloseTo(expected, 3);
+    expect(proximityStep(distance)).toBe(step);
   });
 });

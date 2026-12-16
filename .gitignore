@@ -12,3 +12,4 @@
 .archify/
 /terminal/node_modules/
 /terminal/dist/
+.impeccable/review/

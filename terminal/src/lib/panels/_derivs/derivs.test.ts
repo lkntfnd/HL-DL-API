@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toSeries } from './chart';
+import { summarize, toSeries } from './chart';
 import { rowTarget } from './grid';
 import { barFraction, divergingStep, sequentialStep, share } from './scale';
 import { ariaSort, nextSort, sortBy } from './sort';
@@ -82,6 +82,23 @@ describe('sorting', () => {
     expect(rowTarget('End', 3, 10)).toBe(9);
     expect(rowTarget('Home', 3, 10)).toBe(0);
     expect(rowTarget('Enter', 3, 10)).toBeNull();
+  });
+});
+
+describe('summarize', () => {
+  it('gives the range, extremes and the first and last values in time order', () => {
+    expect(
+      summarize([
+        { time: 3_000, value: 4 },
+        { time: 1_000, value: 2 },
+        { time: 2_000, value: -1 },
+        { time: 4_000, value: Number.NaN },
+      ]),
+    ).toEqual({ from: 1_000, to: 3_000, min: -1, max: 4, first: 2, last: 4 });
+  });
+
+  it('is null without points', () => {
+    expect(summarize([])).toBeNull();
   });
 });
 

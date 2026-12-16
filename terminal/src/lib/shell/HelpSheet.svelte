@@ -2,24 +2,51 @@
   import { onMount } from 'svelte';
   import { KEYWORDS, type Keyword } from '../command/parse';
   import { PANEL_KINDS, panelDef } from '../panels/registry';
+  import { workspaces } from '../state/workspaces.svelte';
   import { ui } from './ui.svelte';
 
+  let sheet = $state<HTMLElement>();
   let closeButton = $state<HTMLButtonElement>();
-  onMount(() => closeButton?.focus());
+
+  onMount(() => {
+    const opener = document.activeElement;
+    closeButton?.focus();
+    return () => {
+      const current = document.activeElement;
+      if (current !== null && current !== document.body && !sheet?.contains(current)) return;
+      if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) {
+        opener.focus();
+      } else {
+        ui.focusPanel(workspaces.active.focused);
+      }
+    };
+  });
 
   const keys: [string, string][] = [
-    ['Any letter', 'Starts typing in the command line'],
+    ['Any letter', 'Starts typing in the command line (single-key shortcut)'],
     ['Ctrl K / Cmd K', 'Focus the command line'],
     ['Enter', 'Run the command (GO)'],
-    ['Tab', 'Accept the highlighted completion'],
-    ['Esc', 'Clear the command line, then return to the panel'],
+    ['Up / Down', 'Move through the completions'],
+    ['Tab', 'Accept the completion you moved to; otherwise leave the field'],
+    ['Esc', 'Close the completions, then clear the line, then return to the panel'],
     ['Alt + arrows', 'Move focus to the next panel in that direction'],
     ['Arrows on a divider', 'Resize panels; Shift for bigger steps'],
-    ['?', 'Show or hide this sheet'],
+    ['?', 'Show or hide this sheet (single-key shortcut)'],
+  ];
+
+  const rowKeys: [string, string][] = [
+    ['Up / Down', 'Move between rows'],
+    ['Page Up / Down', 'Move ten rows'],
+    ['Home / End', 'First or last row'],
+    ['Enter', 'Open the row: the wallet in a WALLET panel, or its coin'],
+    ['S', 'Show the row coin in this panel (POS, CHG); seller wallet in WHALES'],
+    ['B', 'Buyer wallet in WHALES'],
+    ['C', 'Copy the wallet address (POS, CHG)'],
+    ['R', 'Refresh the wallet (WALLET)'],
   ];
 </script>
 
-<aside class="sheet" aria-labelledby="help-title">
+<div class="sheet" role="dialog" aria-modal="false" aria-labelledby="help-title" bind:this={sheet}>
   <header>
     <h2 id="help-title">Keys and functions</h2>
     <button type="button" bind:this={closeButton} onclick={() => (ui.helpOpen = false)}>
@@ -31,6 +58,23 @@
       <h3 id="help-keys">Keys</h3>
       <dl>
         {#each keys as [key, action] (key)}
+          <dt>{key}</dt>
+          <dd>{action}</dd>
+        {/each}
+      </dl>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={ui.singleKeys}
+          onchange={(e) => ui.setSingleKeys(e.currentTarget.checked)}
+        />
+        Single-key shortcuts. Off: use Ctrl K for the command line, HELP or the KEYS button for this sheet.
+      </label>
+    </section>
+    <section aria-labelledby="help-rows">
+      <h3 id="help-rows">Keys in a focused table row</h3>
+      <dl>
+        {#each rowKeys as [key, action] (key)}
           <dt>{key}</dt>
           <dd>{action}</dd>
         {/each}
@@ -56,7 +100,7 @@
       </dl>
     </section>
   </div>
-</aside>
+</div>
 
 <style>
   .sheet {
@@ -129,5 +173,21 @@
   dd {
     margin: 0;
     color: var(--text-2);
+  }
+  .check {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-4);
+    margin-top: var(--space-5);
+    color: var(--text);
+  }
+  .check input {
+    margin: 0;
+  }
+  @media (max-width: 899px) {
+    .sheet {
+      width: 100%;
+      border-left: 0;
+    }
   }
 </style>
