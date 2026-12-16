@@ -253,6 +253,7 @@
     scrollbar-width: none;
   }
   .tab {
+    position: relative;
     display: flex;
     flex: 0 0 auto;
     align-items: stretch;
@@ -272,11 +273,19 @@
   .tab[data-dragging] {
     opacity: 0.6;
   }
-  .tab[data-drop='before'] {
-    box-shadow: inset 3px 0 0 var(--text);
+  .tab[data-drop]::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--text);
   }
-  .tab[data-drop='after'] {
-    box-shadow: inset -3px 0 0 var(--text);
+  .tab[data-drop='before']::before {
+    left: 0;
+  }
+  .tab[data-drop='after']::before {
+    right: 0;
   }
   [role='tab'] {
     padding: 0 var(--space-4);

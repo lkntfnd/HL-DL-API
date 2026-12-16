@@ -31,7 +31,11 @@
     <span class="visually-hidden">{healthSummary}</span>
     <span class="dots" aria-hidden="true">
       {#each feeds as feed (feed.name)}
-        <span class="dot" data-state={feed.state}></span>
+        {#if feed.state === 'down'}
+          <svg class="dot" data-state="down" viewBox="0 0 8 8"><path d="M1 1 7 7M7 1 1 7" /></svg>
+        {:else}
+          <span class="dot" data-state={feed.state}></span>
+        {/if}
       {/each}
     </span>
     <span class="count" aria-hidden="true">
@@ -88,9 +92,9 @@
     border: 1px solid var(--amber);
   }
   .dot[data-state='down'] {
-    background:
-      linear-gradient(45deg, transparent 40%, var(--down) 40% 60%, transparent 60%),
-      linear-gradient(-45deg, transparent 40%, var(--down) 40% 60%, transparent 60%);
+    background: none;
+    stroke: var(--down);
+    stroke-width: 1.5;
   }
 
   @media (max-width: 899px) {
