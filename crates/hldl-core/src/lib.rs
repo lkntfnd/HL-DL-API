@@ -21,5 +21,9 @@ pub type Millis = i64;
 /// Current wall-clock time in epoch milliseconds.
 #[must_use]
 pub fn now_ms() -> Millis {
-    todo!()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| {
+            Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
+        })
 }

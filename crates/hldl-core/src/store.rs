@@ -1,7 +1,10 @@
 //! Shared in-memory state. Feeds call `ingest_*`/`set_*`; HTTP handlers read
 //! the public fields under short read locks (never hold a lock across `.await`).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use parking_lot::RwLock;
 use serde::Serialize;
@@ -9,7 +12,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     AccountSnapshot, AssetCtx, Coin, FlowBuckets, Liquidation, Millis, PolyTrade, PolyTrader,
-    PositionBook, RingWindow, Trade, WhaleRegistry,
+    PositionBook, RingWindow, Trade, WhaleRegistry, now_ms,
 };
 
 const MIN: Millis = 60_000;
@@ -91,24 +94,44 @@ pub struct FeedStatusBoard {
 }
 
 impl FeedStatusBoard {
-    pub fn connected(&self, _name: &'static str) {
-        todo!()
+    fn update(&self, name: &'static str, f: impl FnOnce(&mut FeedHealth)) {
+        let mut feeds = self.feeds.write();
+        f(feeds.entry(name).or_insert_with(|| FeedHealth {
+            name,
+            ..FeedHealth::default()
+        }));
+    }
+
+    pub fn connected(&self, name: &'static str) {
+        self.update(name, |h| h.connected = true);
     }
     /// Sets `connected = false` and increments `reconnects`.
-    pub fn disconnected(&self, _name: &'static str) {
-        todo!()
+    pub fn disconnected(&self, name: &'static str) {
+        self.update(name, |h| {
+            h.connected = false;
+            h.reconnects = h.reconnects.saturating_add(1);
+        });
     }
-    pub fn message(&self, _name: &'static str, _now: Millis) {
-        todo!()
+    pub fn message(&self, name: &'static str, now: Millis) {
+        self.update(name, |h| {
+            h.last_message = Some(now);
+            h.messages = h.messages.saturating_add(1);
+        });
     }
     /// Records an error; `err` is truncated to 200 chars.
-    pub fn error(&self, _name: &'static str, _err: &str) {
-        todo!()
+    pub fn error(&self, name: &'static str, err: &str) {
+        let text: String = err.chars().take(200).collect();
+        self.update(name, |h| {
+            h.errors = h.errors.saturating_add(1);
+            h.last_error = Some(text);
+        });
     }
     /// All feeds sorted by name.
     #[must_use]
     pub fn snapshot(&self) -> Vec<FeedHealth> {
-        todo!()
+        let mut all: Vec<FeedHealth> = self.feeds.read().values().cloned().collect();
+        all.sort_by_key(|h| h.name);
+        all
     }
 }
 
@@ -136,48 +159,468 @@ pub struct Store {
 
 impl Store {
     #[must_use]
-    pub fn new(_cfg: StoreConfig) -> Self {
-        todo!()
+    pub fn new(cfg: StoreConfig) -> Self {
+        let (events, _) = broadcast::channel(cfg.stream_capacity.max(1));
+        Self {
+            started: now_ms(),
+            liquidations: RwLock::new(RingWindow::new(
+                cfg.liquidation_retention_ms,
+                cfg.liquidation_max,
+            )),
+            trades: RwLock::new(RingWindow::new(cfg.trade_retention_ms, cfg.trade_max)),
+            whale_trades: RwLock::new(RingWindow::new(
+                cfg.whale_trade_retention_ms,
+                cfg.whale_trade_max,
+            )),
+            large_trades: RwLock::new(RingWindow::new(
+                cfg.large_trade_retention_ms,
+                cfg.large_trade_max,
+            )),
+            flow: RwLock::new(FlowBuckets::new(cfg.flow_retention_ms)),
+            mids: RwLock::new(HashMap::new()),
+            asset_ctxs: RwLock::new(HashMap::new()),
+            positions: RwLock::new(PositionBook::new()),
+            whales: RwLock::new(WhaleRegistry::new(cfg.whale_registry_max)),
+            poly_trades: RwLock::new(RingWindow::new(cfg.poly_retention_ms, cfg.poly_max)),
+            poly_leaders: RwLock::new(Vec::new()),
+            feeds: FeedStatusBoard::default(),
+            events,
+            symbols: RwLock::new(HashSet::new()),
+            cfg,
+        }
     }
     /// Return the shared `Arc<str>` for `s`, inserting it once.
-    pub fn intern(&self, _s: &str) -> Coin {
-        todo!()
+    pub fn intern(&self, s: &str) -> Coin {
+        if let Some(c) = self.symbols.read().get(s) {
+            return Arc::clone(c);
+        }
+        let mut symbols = self.symbols.write();
+        if let Some(c) = symbols.get(s) {
+            return Arc::clone(c);
+        }
+        let coin: Coin = Arc::from(s);
+        symbols.insert(Arc::clone(&coin));
+        coin
     }
     /// Route a trade: recent trades, flow buckets, large trades, and if whale-sized:
     /// whale trades, whale registry (buyer and seller) and a `WhaleTrade` event.
-    pub fn ingest_trade(&self, _t: Trade) {
-        todo!()
+    pub fn ingest_trade(&self, t: Trade) {
+        let is_large = t.notional >= self.cfg.large_trade_usd;
+        let is_whale = t.notional >= self.cfg.whale_trade_usd;
+        self.trades.write().push(t.clone());
+        self.flow.write().record(&t);
+        if is_large {
+            self.large_trades.write().push(t.clone());
+        }
+        if is_whale {
+            self.whale_trades.write().push(t.clone());
+            self.observe_whales(&t);
+            self.publish(StreamEvent::WhaleTrade(t));
+        }
+    }
+
+    fn observe_whales(&self, t: &Trade) {
+        let mut whales = self.whales.write();
+        for addr in [t.buyer, t.seller].into_iter().flatten() {
+            whales.observe(addr, t.notional, t.time);
+        }
+    }
+
+    /// No subscribers is normal, so a failed send is not an error.
+    fn publish(&self, event: StreamEvent) {
+        let _ = self.events.send(event);
     }
     /// Store a liquidation and publish a `Liquidation` event.
-    pub fn ingest_liquidation(&self, _l: Liquidation) {
-        todo!()
+    pub fn ingest_liquidation(&self, l: Liquidation) {
+        self.liquidations.write().push(l.clone());
+        self.publish(StreamEvent::Liquidation(l));
     }
     /// Store a Polymarket whale fill and publish a `PolyWhale` event.
     /// The caller deduplicates.
-    pub fn ingest_poly_trade(&self, _p: PolyTrade) {
-        todo!()
+    pub fn ingest_poly_trade(&self, p: PolyTrade) {
+        self.poly_trades.write().push(p.clone());
+        self.publish(StreamEvent::PolyWhale(p));
     }
     /// Merge mids into the map (does not remove absent coins).
-    pub fn set_mids<I: IntoIterator<Item = (Coin, f64)>>(&self, _mids: I) {
-        todo!()
+    pub fn set_mids<I: IntoIterator<Item = (Coin, f64)>>(&self, mids: I) {
+        self.mids.write().extend(mids);
     }
     /// Upsert contexts by coin.
-    pub fn set_asset_ctxs<I: IntoIterator<Item = AssetCtx>>(&self, _ctxs: I) {
-        todo!()
+    pub fn set_asset_ctxs<I: IntoIterator<Item = AssetCtx>>(&self, ctxs: I) {
+        self.asset_ctxs
+            .write()
+            .extend(ctxs.into_iter().map(|c| (c.coin.clone(), c)));
     }
-    pub fn set_poly_leaders(&self, _leaders: Vec<PolyTrader>) {
-        todo!()
+    pub fn set_poly_leaders(&self, leaders: Vec<PolyTrader>) {
+        *self.poly_leaders.write() = leaders;
     }
     /// Store a polled wallet snapshot (fills `mark_px` from mids when absent).
-    pub fn upsert_account(&self, _snapshot: AccountSnapshot) {
-        todo!()
+    pub fn upsert_account(&self, mut snapshot: AccountSnapshot) {
+        {
+            let mids = self.mids.read();
+            for p in snapshot
+                .positions
+                .iter_mut()
+                .filter(|p| p.mark_px.is_none())
+            {
+                p.mark_px = mids.get(&p.coin).copied();
+            }
+        }
+        self.positions.write().upsert(snapshot);
     }
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<StreamEvent> {
         self.events.subscribe()
     }
     /// Apply every retention bound. Call about once per second.
-    pub fn prune(&self, _now: Millis) {
-        todo!()
+    pub fn prune(&self, now: Millis) {
+        self.liquidations.write().prune(now);
+        self.trades.write().prune(now);
+        self.whale_trades.write().prune(now);
+        self.large_trades.write().prune(now);
+        self.flow.write().prune(now);
+        self.poly_trades.write().prune(now);
+        self.positions
+            .write()
+            .prune(now, self.cfg.position_max_age_ms);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::{Address, Exchange, Position, Side, TradeSide, Window};
+
+    fn addr(n: u8) -> Address {
+        Address([n; 20])
+    }
+
+    fn cfg() -> StoreConfig {
+        StoreConfig {
+            whale_trade_usd: 1_000.0,
+            large_trade_usd: 10_000.0,
+            ..StoreConfig::default()
+        }
+    }
+
+    fn trade(notional: f64, time: Millis) -> Trade {
+        Trade {
+            coin: Coin::from("BTC"),
+            side: TradeSide::Buy,
+            px: 1.0,
+            sz: notional,
+            notional,
+            time,
+            tid: 1,
+            hash: None,
+            buyer: Some(addr(1)),
+            seller: Some(addr(2)),
+        }
+    }
+
+    fn liquidation(time: Millis) -> Liquidation {
+        Liquidation {
+            exchange: Exchange::Hyperliquid,
+            coin: Coin::from("ETH"),
+            side: Side::Long,
+            px: 2_000.0,
+            sz: 1.0,
+            notional: 2_000.0,
+            time,
+            user: None,
+        }
+    }
+
+    fn lens(s: &Store) -> (usize, usize, usize, usize) {
+        (
+            s.trades.read().len(),
+            s.whale_trades.read().len(),
+            s.large_trades.read().len(),
+            s.whales.read().len(),
+        )
+    }
+
+    #[test]
+    fn new_sets_started_and_builds_from_cfg() {
+        let before = now_ms();
+        let s = Store::new(StoreConfig {
+            trade_max: 1,
+            stream_capacity: 0,
+            ..cfg()
+        });
+        assert!(s.started >= before);
+        s.ingest_trade(trade(1.0, 1));
+        s.ingest_trade(trade(1.0, 2));
+        assert_eq!(s.trades.read().len(), 1);
+        // Capacity 0 is clamped to 1 rather than panicking in the channel.
+        let _rx = s.subscribe();
+        s.ingest_liquidation(liquidation(1));
+    }
+
+    #[test]
+    fn trade_below_whale_threshold_is_only_recent_and_flow() {
+        let s = Store::new(cfg());
+        s.ingest_trade(trade(999.0, 60_000));
+        assert_eq!(lens(&s), (1, 0, 0, 0));
+        let summary = s.flow.read().summary(Window::H1, 60_000, None);
+        assert!((summary.total.buy_usd - 999.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn whale_sized_trade_routes_to_whales_not_large() {
+        let s = Store::new(cfg());
+        let mut rx = s.subscribe();
+        s.ingest_trade(trade(1_000.0, 5));
+        assert_eq!(lens(&s), (1, 1, 0, 2));
+        let whales = s.whales.read();
+        assert!(whales.contains(&addr(1)) && whales.contains(&addr(2)));
+        drop(whales);
+        match rx.try_recv().unwrap() {
+            StreamEvent::WhaleTrade(t) => assert!((t.notional - 1_000.0).abs() < 1e-9),
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn large_trade_routes_everywhere() {
+        let s = Store::new(cfg());
+        s.ingest_trade(trade(10_000.0, 5));
+        assert_eq!(lens(&s), (1, 1, 1, 2));
+    }
+
+    #[test]
+    fn whale_trade_with_one_counterparty_known() {
+        let s = Store::new(cfg());
+        let mut t = trade(5_000.0, 5);
+        t.seller = None;
+        s.ingest_trade(t);
+        assert_eq!(s.whales.read().len(), 1);
+        assert!(s.whales.read().contains(&addr(1)));
+    }
+
+    #[test]
+    fn no_subscribers_is_not_an_error() {
+        let s = Store::new(cfg());
+        s.ingest_trade(trade(5_000.0, 5));
+        s.ingest_liquidation(liquidation(5));
+        assert_eq!(s.liquidations.read().len(), 1);
+    }
+
+    #[test]
+    fn liquidation_event_has_documented_json_shape() {
+        let s = Store::new(cfg());
+        let mut rx = s.subscribe();
+        s.ingest_liquidation(liquidation(7));
+        let ev = rx.try_recv().unwrap();
+        let json = serde_json::to_value(&ev).unwrap();
+        assert_eq!(json["type"], "liquidation");
+        assert_eq!(json["data"]["coin"], "ETH");
+        assert_eq!(json["data"]["exchange"], "hyperliquid");
+        assert_eq!(json["data"]["time"], 7);
+        assert_eq!(s.liquidations.read().len(), 1);
+    }
+
+    #[test]
+    fn whale_trade_event_has_documented_json_shape() {
+        let s = Store::new(cfg());
+        let mut rx = s.subscribe();
+        s.ingest_trade(trade(2_000.0, 9));
+        let json = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
+        assert_eq!(json["type"], "whale_trade");
+        assert_eq!(json["data"]["coin"], "BTC");
+        assert_eq!(json["data"]["buyer"], addr(1).to_string());
+    }
+
+    #[test]
+    fn poly_trade_is_stored_and_published() {
+        let s = Store::new(cfg());
+        let mut rx = s.subscribe();
+        s.ingest_poly_trade(PolyTrade {
+            wallet: "w".into(),
+            name: None,
+            market: "m".into(),
+            slug: None,
+            outcome: "Yes".into(),
+            side: TradeSide::Buy,
+            price: 0.5,
+            size: 10.0,
+            usd: 5.0,
+            time: 3,
+            tx: "0x1".into(),
+        });
+        assert_eq!(s.poly_trades.read().len(), 1);
+        let json = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
+        assert_eq!(json["type"], "poly_whale");
+    }
+
+    #[test]
+    fn intern_returns_shared_arc() {
+        let s = Store::new(cfg());
+        let a = s.intern("BTC");
+        let b = s.intern("BTC");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &s.intern("ETH")));
+        assert_eq!(&*a, "BTC");
+    }
+
+    #[test]
+    fn mids_merge_and_ctxs_upsert() {
+        let s = Store::new(cfg());
+        s.set_mids([(Coin::from("BTC"), 1.0), (Coin::from("ETH"), 2.0)]);
+        s.set_mids([(Coin::from("BTC"), 3.0)]);
+        let mids = s.mids.read();
+        assert_eq!(mids.get("BTC"), Some(&3.0));
+        assert_eq!(mids.get("ETH"), Some(&2.0));
+        drop(mids);
+        s.set_poly_leaders(vec![PolyTrader {
+            wallet: "w".into(),
+            name: None,
+            pnl: 1.0,
+            volume: 2.0,
+            rank: 1,
+        }]);
+        assert_eq!(s.poly_leaders.read().len(), 1);
+        s.set_poly_leaders(Vec::new());
+        assert!(s.poly_leaders.read().is_empty());
+    }
+
+    fn ctx(coin: &str, mark: f64) -> AssetCtx {
+        AssetCtx {
+            coin: Coin::from(coin),
+            dex: "".into(),
+            mark_px: mark,
+            mid_px: None,
+            oracle_px: mark,
+            funding: 0.0,
+            open_interest: 0.0,
+            open_interest_usd: 0.0,
+            day_volume_usd: 0.0,
+            max_leverage: 10,
+            updated: 0,
+        }
+    }
+
+    #[test]
+    fn asset_ctxs_upsert_by_coin() {
+        let s = Store::new(cfg());
+        s.set_asset_ctxs([ctx("BTC", 1.0), ctx("ETH", 2.0)]);
+        s.set_asset_ctxs([ctx("BTC", 5.0)]);
+        let ctxs = s.asset_ctxs.read();
+        assert_eq!(ctxs.len(), 2);
+        assert!((ctxs["BTC"].mark_px - 5.0).abs() < 1e-9);
+    }
+
+    fn position(coin: &str, mark: Option<f64>) -> Position {
+        Position {
+            address: addr(1),
+            coin: Coin::from(coin),
+            side: Side::Long,
+            size: 1.0,
+            entry_px: 100.0,
+            mark_px: mark,
+            notional: 100.0,
+            unrealized_pnl: 0.0,
+            leverage: None,
+            liquidation_px: Some(90.0),
+            updated: 0,
+        }
+    }
+
+    #[test]
+    fn upsert_account_fills_missing_mark_from_mids() {
+        let s = Store::new(cfg());
+        s.set_mids([(Coin::from("BTC"), 123.0)]);
+        s.upsert_account(AccountSnapshot {
+            address: addr(1),
+            account_value: 0.0,
+            total_notional: 0.0,
+            positions: vec![
+                position("BTC", None),
+                position("ETH", None),
+                position("SOL", Some(7.0)),
+            ],
+            updated: 10,
+        });
+        let book = s.positions.read();
+        let acct = book.account(&addr(1)).unwrap();
+        let marks: Vec<Option<f64>> = acct.positions.iter().map(|p| p.mark_px).collect();
+        assert_eq!(marks, [Some(123.0), None, Some(7.0)]);
+    }
+
+    #[test]
+    fn prune_applies_every_bound() {
+        let cfg = StoreConfig {
+            trade_retention_ms: 1_000,
+            whale_trade_retention_ms: 1_000,
+            large_trade_retention_ms: 1_000,
+            liquidation_retention_ms: 1_000,
+            poly_retention_ms: 1_000,
+            flow_retention_ms: 60_000,
+            position_max_age_ms: 1_000,
+            ..cfg()
+        };
+        let s = Store::new(cfg);
+        s.ingest_trade(trade(50_000.0, 0));
+        s.ingest_liquidation(liquidation(0));
+        s.upsert_account(AccountSnapshot {
+            address: addr(1),
+            account_value: 0.0,
+            total_notional: 0.0,
+            positions: vec![position("BTC", Some(1.0))],
+            updated: 0,
+        });
+        s.prune(500);
+        assert_eq!(lens(&s).0, 1);
+        assert_eq!(s.liquidations.read().len(), 1);
+        assert_eq!(s.positions.read().len(), 1);
+        s.prune(10 * 60_000);
+        assert_eq!(lens(&s).0 + lens(&s).1 + lens(&s).2, 0);
+        assert!(s.liquidations.read().is_empty());
+        assert!(s.positions.read().is_empty());
+        assert!(
+            s.flow
+                .read()
+                .summary(Window::H24, 10 * 60_000, None)
+                .coins
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn feed_board_counters() {
+        let b = FeedStatusBoard::default();
+        assert!(b.snapshot().is_empty());
+        b.message("hl_ws", 100);
+        b.message("hl_ws", 200);
+        b.connected("hl_ws");
+        b.error("hl_ws", &"x".repeat(500));
+        b.disconnected("hl_ws");
+        b.disconnected("hl_ws");
+        b.connected("binance");
+        let snap = b.snapshot();
+        let names: Vec<&str> = snap.iter().map(|h| h.name).collect();
+        assert_eq!(names, ["binance", "hl_ws"]);
+        let hl = &snap[1];
+        assert!(!hl.connected);
+        assert_eq!((hl.messages, hl.reconnects, hl.errors), (2, 2, 1));
+        assert_eq!(hl.last_message, Some(200));
+        assert_eq!(hl.last_error.as_deref().map(str::len), Some(200));
+        assert!(snap[0].connected);
+        assert_eq!(snap[0].messages, 0);
+    }
+
+    #[test]
+    fn feed_error_truncates_on_char_boundary() {
+        let b = FeedStatusBoard::default();
+        b.error("f", &"é".repeat(300));
+        assert_eq!(
+            b.snapshot()[0]
+                .last_error
+                .as_deref()
+                .map(|e| e.chars().count()),
+            Some(200)
+        );
     }
 }
