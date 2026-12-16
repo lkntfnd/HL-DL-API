@@ -181,13 +181,13 @@ Every error body has the same shape:
 | 404 | `unknown_dex` | Dex is well formed but unknown to the server |
 | 404 | `no_price` | The coin is known but no mid or mark price is held yet |
 | 405 | `method_not_allowed` | Method other than GET or HEAD (`Allow: GET, HEAD`) |
+| 422 | `fills_window_too_large` | The window holds more fills than one request may read within the upstream budget; use a narrower window |
 | 429 | `rate_limited` | Per-key or per-IP limit reached |
 | 429 | `auth_rate_limited` | Too many failed authentications from this IP |
 | 429 | `too_many_streams` | Stream cap reached |
 | 429 | `key_upstream_quota` | This key has used its share of the upstream budget (`Retry-After`) |
 | 500 | `internal_error` | Server bug; details are only in the server log |
 | 502 | `upstream_error` | Upstream request failed |
-| 422 | `fills_window_too_large` | The window holds more fills than one request may read within the upstream budget; use a narrower window |
 | 503 | `upstream_busy` | Shared Hyperliquid request budget is spent (`Retry-After`) |
 | 503 | `overloaded` | Too many requests in flight (`Retry-After`) |
 | 504 | `upstream_timeout` | Upstream did not answer in time |
@@ -633,7 +633,7 @@ price, closest first.
 
 | Query | Default | Range |
 |---|---|---|
-| `max_distance_pct` | `5` | 0..=100 |
+| `max_distance_pct` | `5` | clamped to 0..=100; non-finite → 400 `invalid_param` |
 | `limit` | `100` | 1..=1000 |
 
 ```json
@@ -891,7 +891,7 @@ server has a sample that old. Only these three windows exist.
 
 #### `GET /api/prices`
 
-Every known coin. Fields are `null` when unknown.
+Every known perp coin (spot `@N` keys are left out). Fields are `null` when unknown.
 
 ```json
 {
