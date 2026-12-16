@@ -1,0 +1,91 @@
+<script lang="ts">
+  import { stream } from '../api/stream.svelte';
+  import { clock } from '../data/clock.svelte';
+  import { useResource } from '../data/resource.svelte';
+  import { age } from '../format';
+  import { workspaces } from '../state/workspaces.svelte';
+
+  const status = useResource(() => ({ endpoint: '/api/status.json' }), { everyMs: 15_000 });
+
+  const streamText = $derived.by(() => {
+    const s = stream.status;
+    switch (s.phase) {
+      case 'idle':
+        return 'STREAM IDLE';
+      case 'connecting':
+        return 'STREAM CONNECTING';
+      case 'open':
+        return `STREAM LIVE ${s.topics.join(',').toUpperCase()}`;
+      case 'waiting':
+        return `STREAM RETRY ${Math.max(0, Math.ceil((s.until - clock.now) / 1000))}s: ${s.reason}`;
+      case 'unauthorized':
+        return 'STREAM REFUSED: key not accepted';
+    }
+  });
+  const streamTone = $derived(
+    stream.status.phase === 'open' ? 'ok' : stream.status.phase === 'idle' ? 'quiet' : 'warn',
+  );
+  const budget = $derived.by(() => {
+    const data = status.data;
+    if (!data) return status.error ? 'HL BUDGET unknown' : 'HL BUDGET --';
+    return `HL BUDGET ${data.hl_budget_remaining}/${data.hl_budget_per_min} PER MIN`;
+  });
+</script>
+
+<footer class="status-line">
+  <span class="item" data-tone={streamTone}>{streamText}</span>
+  <span class="item">{stream.eventsPerSecond.toFixed(1)} EV/S</span>
+  <span class="item">
+    LAST EVENT {stream.lastEventAt === null ? '--' : `${age(stream.lastEventAt, clock.now)} AGO`}
+  </span>
+  {#if stream.skipped > 0}
+    <span class="item" data-tone="warn">SKIPPED {stream.skipped} (client fell behind)</span>
+  {/if}
+  <span class="item">{budget}</span>
+  {#if status.data}
+    <span class="item">SERVER {status.data.status.toUpperCase()} v{status.data.version}</span>
+  {/if}
+  {#if workspaces.notice}
+    <span class="item notice" data-tone="warn">
+      {workspaces.notice}
+      <button type="button" onclick={() => workspaces.dismissNotice()}>Dismiss</button>
+    </span>
+  {/if}
+  <span class="item hint">? KEYS</span>
+</footer>
+
+<style>
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    height: var(--bar-h);
+    padding: 0 var(--space-4);
+    background: var(--ground);
+    border-top: 1px solid var(--rule);
+    color: var(--text-2);
+    font-size: var(--fs-2);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .item[data-tone='ok'] {
+    color: var(--amber);
+  }
+  .item[data-tone='warn'] {
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: var(--amber);
+    text-underline-offset: 3px;
+  }
+  .notice button {
+    margin-left: var(--space-3);
+    padding: 0 var(--space-3);
+    background: transparent;
+    border: 1px solid var(--rule-strong);
+    color: var(--text);
+  }
+  .hint {
+    margin-left: auto;
+    color: var(--text-3);
+  }
+</style>

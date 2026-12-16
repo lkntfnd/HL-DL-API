@@ -1,0 +1,33 @@
+{
+  "name": "hldl-terminal",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "packageManager": "pnpm@12.14.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && prettier --check .",
+    "format": "prettier --write .",
+    "test": "vitest run",
+    "gen:api": "openapi-typescript ../docs/openapi.json -o src/lib/api/schema.d.ts && prettier --write src/lib/api/schema.d.ts"
+  },
+  "dependencies": {
+    "lightweight-charts": "5.4.0",
+    "svelte": "5.61.1"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "openapi-typescript": "7.13.0",
+    "prettier": "3.10.3",
+    "prettier-plugin-svelte": "4.2.0",
+    "svelte-check": "4.8.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

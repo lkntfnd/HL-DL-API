@@ -10,3 +10,5 @@
 /.legacy/
 /.claude/
 .archify/
+/terminal/node_modules/
+/terminal/dist/
