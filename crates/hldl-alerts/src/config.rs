@@ -25,7 +25,7 @@ const MAX_NAME: usize = 64;
 const MAX_COIN: usize = 40;
 const MIN_WEBHOOK_SECRET: usize = 16;
 const MAX_QUEUE: usize = 10_000;
-const DEFAULT_QUEUE: usize = 256;
+pub(crate) const DEFAULT_QUEUE: usize = 256;
 const TELEGRAM_API: &str = "https://api.telegram.org";
 
 #[derive(Debug, thiserror::Error)]
@@ -126,7 +126,7 @@ impl ChannelKind {
         }
     }
     /// (default, maximum) messages per minute.
-    const fn rate_limits(self) -> (u32, u32) {
+    pub(crate) const fn rate_limits(self) -> (u32, u32) {
         match self {
             Self::Telegram => (20, 20),
             Self::Discord => (25, 25),
@@ -197,7 +197,7 @@ pub struct Rule {
 }
 
 /// Every token and URL is a `Secret`; `Debug` shows the kind only.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Target {
     Telegram {
         token: Secret,
@@ -206,6 +206,8 @@ pub(crate) enum Target {
     },
     Discord {
         url: Secret,
+        /// Discord user id pinged with `allowed_mentions.users`; UI-managed channels only.
+        mention: Option<String>,
     },
     Webhook {
         url: Secret,
@@ -223,7 +225,11 @@ impl fmt::Debug for Target {
                 .field("chat_id", &R)
                 .field("api_base", &R)
                 .finish(),
-            Self::Discord { .. } => f.debug_struct("Discord").field("url", &R).finish(),
+            Self::Discord { mention, .. } => f
+                .debug_struct("Discord")
+                .field("url", &R)
+                .field("mention", &mention.is_some())
+                .finish(),
             Self::Webhook { secret, .. } => f
                 .debug_struct("Webhook")
                 .field("url", &R)
@@ -233,7 +239,7 @@ impl fmt::Debug for Target {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChannelConfig {
     pub name: String,
     pub kind: ChannelKind,
@@ -359,6 +365,7 @@ impl AlertsConfig {
         let mut channels = Vec::with_capacity(raw.channel.len());
         for c in raw.channel {
             check_name("channel", &c.name)?;
+            reserve_ui_prefix("channel", &c.name)?;
             if !seen.insert(c.name.clone()) {
                 return Err(invalid(format!("duplicate channel name `{}`", c.name)));
             }
@@ -368,6 +375,7 @@ impl AlertsConfig {
         let mut rules = Vec::with_capacity(raw.rule.len());
         for r in raw.rule {
             check_name("rule", &r.name)?;
+            reserve_ui_prefix("rule", &r.name)?;
             if !seen.insert(r.name.clone()) {
                 return Err(invalid(format!("duplicate rule name `{}`", r.name)));
             }
@@ -446,6 +454,16 @@ fn check_name(what: &str, name: &str) -> Result<(), ConfigError> {
             "{what} name {name:?} must be 1-{MAX_NAME} characters of A-Z, a-z, 0-9, `_`, `-`, `.`"
         )))
     }
+}
+
+fn reserve_ui_prefix(what: &str, name: &str) -> Result<(), ConfigError> {
+    if name.starts_with(crate::ui::UI_PREFIX) {
+        return Err(invalid(format!(
+            "{what} name {name:?}: the `{}` prefix is reserved for channels and rules managed from the terminal",
+            crate::ui::UI_PREFIX
+        )));
+    }
+    Ok(())
 }
 
 fn valid_env_name(var: &str) -> bool {
@@ -607,7 +625,7 @@ fn channel(
             let url = secret_url(env, &url_var, &format!("{ctx}, url_env"))?;
             if c.kind == ChannelKind::Discord {
                 forbid(c.secret_env.is_some(), "secret_env")?;
-                Target::Discord { url }
+                Target::Discord { url, mention: None }
             } else {
                 let secret = match &c.secret_env {
                     None => None,

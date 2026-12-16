@@ -11,12 +11,14 @@ mod hl_ws;
 mod hlp;
 pub mod info;
 mod leaderboard;
+mod news;
 mod parse;
 mod polymarket;
 mod shutdown;
 #[cfg(test)]
 mod test_http;
 mod ws;
+mod x;
 
 use std::sync::Arc;
 
@@ -27,6 +29,11 @@ pub use config::{
     BudgetSplit, ConfigError, HL_WEIGHT_LIMIT_PER_MIN, MARKET_CTX_SHARE, MAX_SMART_TOP_N,
 };
 pub use info::{InfoClient, UserFill};
+pub use news::{
+    DEFAULT_FEEDS, MAX_FEEDS, NewsFeedConfig, default_news_feeds, feed_name as news_feed_name,
+    parse_news_feeds,
+};
+pub use x::{DEFAULT_QUERY as DEFAULT_X_QUERY, FEED as X_FEED, XConfig, XToken};
 
 pub const FEED_NAMES: [&str; 11] = [
     hl_ws::FEED_TRADES,
@@ -75,6 +82,10 @@ pub struct SourcesConfig {
     pub smart_top_n: usize,
     pub funding: bool,
     pub hip3_positions: bool,
+    pub news: bool,
+    pub news_feeds: Vec<NewsFeedConfig>,
+    /// `None` leaves the X feed off.
+    pub x: Option<XConfig>,
 }
 
 impl Default for SourcesConfig {
@@ -96,6 +107,9 @@ impl Default for SourcesConfig {
             smart_top_n: 100,
             funding: true,
             hip3_positions: true,
+            news: true,
+            news_feeds: default_news_feeds(),
+            x: None,
         }
     }
 }
@@ -199,10 +213,38 @@ pub fn spawn_all(
     }
     if cfg.polymarket {
         handles.push(tokio::spawn(polymarket::run(
-            store,
-            http,
+            store.clone(),
+            http.clone(),
             polymarket::BASE.into(),
             cfg.poly_min_usd,
+            shutdown.clone(),
+        )));
+    }
+    if cfg.news {
+        for (i, feed) in cfg.news_feeds.iter().take(news::MAX_FEEDS).enumerate() {
+            store
+                .news
+                .write()
+                .register_source(&feed.name, feed.category);
+            // Bounded by MAX_FEEDS and done once at startup; feed health names must be 'static.
+            let health: &'static str = Box::leak(news::feed_name(&feed.name).into_boxed_str());
+            let stagger = std::time::Duration::from_secs(5 * u64::try_from(i).unwrap_or(0));
+            handles.push(tokio::spawn(news::run(
+                store.clone(),
+                http.clone(),
+                feed.clone(),
+                health,
+                stagger,
+                shutdown.clone(),
+            )));
+        }
+    }
+    if let Some(x_cfg) = cfg.x {
+        handles.push(tokio::spawn(x::run(
+            store,
+            http,
+            x_cfg,
+            x::BASE.into(),
             shutdown,
         )));
     }

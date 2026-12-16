@@ -14,6 +14,7 @@ use hldl_server::{
     auth::{self, MAX_KEY_LEN},
     config::LogFormat,
     labels::{self, LabelsWatcher},
+    notify::{self, Notify},
     persist::{self, RestoreOutcome},
 };
 use hldl_sources::{InfoClient, spawn_all};
@@ -197,14 +198,40 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         cfg.sources.clone(),
         shutdown_rx.clone(),
     );
-    let alerts = cfg.alerts.clone().map(|a| {
+    let notify_loaded = match &cfg.persist {
+        Some(p) => {
+            let dir = p.dir.clone();
+            let loaded = tokio::task::spawn_blocking(move || notify::load(&dir))
+                .await
+                .unwrap_or_else(|_| notify::Loaded::Error("notify.json load failed".to_owned()));
+            if let notify::Loaded::Error(e) = &loaded {
+                tracing::error!(error = %e, "notification settings not loaded; the file is left untouched and changes are refused");
+            }
+            Some(loaded)
+        }
+        None => None,
+    };
+    let base = cfg.alerts.clone().unwrap_or_default();
+    let endpoints = hldl_alerts::ui::Endpoints::default();
+    // With HLDL_DATA_DIR the engine always runs, so channels added from the terminal apply without a restart.
+    let alerts = (cfg.alerts.is_some() || notify_loaded.is_some()).then(|| {
+        let ui = notify_loaded
+            .as_ref()
+            .map(notify::Loaded::settings)
+            .unwrap_or_default();
+        let merged = hldl_alerts::ui::merge(&base, &ui, &endpoints);
         tracing::info!(
-            rules = a.rules().len(),
-            channels = a.channels().len(),
+            rules = merged.rules().len(),
+            channels = merged.channels().len(),
             "alerts enabled"
         );
-        hldl_alerts::spawn(Arc::clone(&store), a, shutdown_rx.clone())
+        hldl_alerts::spawn(Arc::clone(&store), merged, shutdown_rx.clone())
     });
+    let notify = cfg
+        .persist
+        .as_ref()
+        .zip(notify_loaded)
+        .map(|(p, loaded)| Notify::new(p.dir.clone(), loaded, base, alerts.clone(), endpoints));
     let state = AppState::with_services(
         cfg.clone(),
         Arc::clone(&store),
@@ -213,6 +240,7 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         Services {
             persist: persister.as_ref().map(|p| p.status.clone()),
             alerts: alerts.clone(),
+            notify,
         },
     );
     tasks.push(tokio::spawn(housekeeping(

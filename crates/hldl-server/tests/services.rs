@@ -106,6 +106,7 @@ async fn alerts_routes_when_on() {
         Services {
             persist: None,
             alerts: Some(alerts.clone()),
+            ..Services::default()
         },
         rx,
     );
@@ -189,6 +190,7 @@ async fn persistence_restores_a_previous_run_and_reports_status() {
         Services {
             persist: Some(persister.status.clone()),
             alerts: None,
+            ..Services::default()
         },
         rx,
     );
@@ -247,6 +249,7 @@ async fn status_reports_snapshots_off_after_an_unreadable_state_file() {
         Services {
             persist: Some(persist::PersistStatus::disabled(persist::DISABLED_REASON)),
             alerts: None,
+            ..Services::default()
         },
         rx,
     );

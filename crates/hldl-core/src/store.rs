@@ -11,9 +11,9 @@ use tokio::sync::broadcast;
 
 use crate::{
     AccountSnapshot, Address, AssetCtx, BarStore, Coin, Exchange, FlowBuckets, HlpFlip, HlpState,
-    HlpStrategy, Liquidation, Millis, NearLiqSnapshot, OiHistory, PolyTrade, PolyTrader,
-    PositionBook, PositionChange, PredictedFunding, RingWindow, SmartMoney, SmartRankings, Tags,
-    Trade, WhaleRegistry, now_ms,
+    HlpStrategy, Liquidation, Millis, NearLiqSnapshot, NewsItem, NewsStore, OiHistory, PolyTrade,
+    PolyTrader, PositionBook, PositionChange, PredictedFunding, PriceBucketLimits, PriceBuckets,
+    RingWindow, SmartMoney, SmartRankings, Tags, Trade, WhaleRegistry, XFeed, XPost, now_ms,
 };
 
 const MIN: Millis = 60_000;
@@ -98,6 +98,8 @@ pub enum StreamEvent {
     PolyWhale(PolyTrade),
     PositionChange(PositionChange),
     HlpFlip(HlpFlip),
+    News(NewsItem),
+    XPost(XPost),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -184,6 +186,9 @@ pub struct Store {
     pub feeds: FeedStatusBoard,
     /// Newest Hyperliquid liquidation by `time`, kept apart so finding it never scans other venues.
     pub last_hl_liquidation: RwLock<Option<Liquidation>>,
+    pub price_buckets: RwLock<PriceBuckets>,
+    pub news: RwLock<NewsStore>,
+    pub x: RwLock<XFeed>,
     last_minute: RwLock<Millis>,
     events: broadcast::Sender<StreamEvent>,
     /// Interned coin symbols; never shrinks, so imports intern only kept records.
@@ -229,6 +234,9 @@ impl Store {
             labels: RwLock::new(HashMap::new()),
             feeds: FeedStatusBoard::default(),
             last_hl_liquidation: RwLock::new(None),
+            price_buckets: RwLock::new(PriceBuckets::new(PriceBucketLimits::default())),
+            news: RwLock::new(NewsStore::default()),
+            x: RwLock::new(XFeed::default()),
             last_minute: RwLock::new(0),
             events,
             symbols: RwLock::new(HashSet::new()),
@@ -254,6 +262,7 @@ impl Store {
         self.trades.write().push(t.clone());
         self.flow.write().record(&t);
         self.bars.write().record(&t);
+        self.price_buckets.write().record(&t);
         if is_large {
             self.large_trades.write().push(t.clone());
             self.publish(StreamEvent::LargeTrade(t.clone()));
@@ -290,6 +299,22 @@ impl Store {
     pub fn ingest_poly_trade(&self, p: PolyTrade) {
         self.poly_trades.write().push(p.clone());
         self.publish(StreamEvent::PolyWhale(p));
+    }
+    /// Publishes a `News` event when the item is new.
+    pub fn ingest_news(&self, item: NewsItem, now: Millis) -> bool {
+        let new = self.news.write().insert(item.clone(), now);
+        if new {
+            self.publish(StreamEvent::News(item));
+        }
+        new
+    }
+    /// Publishes an `XPost` event the first time a post is kept; later calls update its metrics.
+    pub fn ingest_x_post(&self, post: XPost, now: Millis) -> bool {
+        let new = self.x.write().upsert(post.clone(), now);
+        if new {
+            self.publish(StreamEvent::XPost(post));
+        }
+        new
     }
     /// Does not remove absent coins.
     pub fn set_mids<I: IntoIterator<Item = (Coin, f64)>>(&self, mids: I) {
@@ -417,6 +442,9 @@ impl Store {
         self.oi.write().prune(now);
         self.position_changes.write().prune(now);
         self.near_liq.write().prune(now);
+        self.price_buckets.write().prune(now);
+        self.news.write().prune(now);
+        self.x.write().prune(now);
         self.positions
             .write()
             .prune(now, self.cfg.position_max_age_ms);
@@ -941,6 +969,59 @@ mod tests {
         c.updated = 2 * MIN;
         s.set_asset_ctxs([c]);
         assert_eq!(s.oi.read().series("BTC", 0, 10 * MIN).len(), 1);
+    }
+
+    #[test]
+    fn trades_feed_price_buckets() {
+        let s = Store::new(cfg());
+        s.ingest_trade(trade(10.0, 5 * MIN));
+        let p = s.price_buckets.read().profile("BTC", 15 * MIN, 6 * MIN, 10);
+        assert_eq!(p.rows.len(), 10);
+        let buy: f64 = p.rows.iter().map(|r| r.buy_usd).sum();
+        assert!((buy - 10.0).abs() < 1e-9);
+        s.prune(30 * HOUR);
+        assert_eq!(s.price_buckets.read().cells(), 0);
+    }
+
+    #[test]
+    fn news_and_x_posts_publish_once() {
+        let s = Store::new(cfg());
+        let mut rx = s.subscribe();
+        let now = 100 * HOUR;
+        let item = crate::NewsItem {
+            id: "1".into(),
+            source: "CoinDesk".into(),
+            category: crate::NewsCategory::Crypto,
+            title: "BTC".into(),
+            url: "https://example.com/a".into(),
+            published: now,
+            summary: None,
+        };
+        assert!(s.ingest_news(item.clone(), now));
+        assert!(!s.ingest_news(item, now));
+        let json = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
+        assert_eq!(json["type"], "news");
+        assert_eq!(json["data"]["category"], "crypto");
+        assert!(rx.try_recv().is_err());
+        let post = XPost {
+            id: "9".into(),
+            author: "A".into(),
+            handle: "a".into(),
+            text: "t".into(),
+            url: "https://x.com/a/status/9".into(),
+            created: now,
+            likes: 1,
+            reposts: 0,
+            replies: 0,
+            quotes: 0,
+            views: None,
+            engagement: 1,
+        };
+        assert!(s.ingest_x_post(post.clone(), now));
+        assert!(!s.ingest_x_post(post, now));
+        let json = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
+        assert_eq!(json["type"], "x_post");
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod labels;
 pub mod limits;
 pub mod metrics;
 pub mod net;
+pub mod notify;
 pub mod persist;
 pub mod routes;
 pub mod server;

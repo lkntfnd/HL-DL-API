@@ -540,9 +540,22 @@ curl -s -H @<(printf 'X-API-Key: %s' "$HLDL_KEY") http://127.0.0.1:8080/api/aler
 | `channels[].dropped` | The queue was full, or messages were still queued at shutdown. Lower the rule volume, raise `cooldown_secs` or `queue_size`, or check `rate_per_min` |
 | `lagged` | Stream events skipped because the engine fell behind. Should stay 0 |
 
-`/api/alerts/rules.json` lists the loaded rules and channels (no secrets), and `/api/alerts/recent.json` the last alerts with their message text. All three answer `"enabled": false` when `HLDL_ALERTS_FILE` is not set.
+`/api/alerts/rules.json` lists the loaded rules and channels (no secrets), and `/api/alerts/recent.json` the last alerts with their message text. All three answer `"enabled": false` when neither `HLDL_ALERTS_FILE` nor `HLDL_DATA_DIR` is set.
 
 When the test is done, remove the test channel and rule and `HLDL_TEST_HOOK_URL`, then restart.
+
+#### Notifications from the terminal
+
+The terminal's Settings view can set up one Telegram bot and one Discord webhook, plus simple rule templates, without editing files or restarting. It needs two things:
+
+- `HLDL_DATA_DIR` must be set (section 4.3). The settings, including the bot token and webhook URL, are stored in `notify.json` in that directory, mode 0600. Without it the view is read-only and writes return `409 persistence_required`.
+- An admin key. Create a key as in section 4.2 and put its hash in `HLDL_ADMIN_KEY_HASHES` (comma-separated, same format as `HLDL_API_KEY_HASHES`). An admin key is also a normal key, so it need not be listed twice. Other keys can read the settings (without secrets) but get `403 admin_required` on changes. Give the admin key only to the person who manages alerts, not to dashboards or the monitor.
+
+```ini
+HLDL_ADMIN_KEY_HASHES=<hash-of-admin-key>
+```
+
+Restart after adding it. Rules from `HLDL_ALERTS_FILE` keep running next to the terminal's; the terminal's channels and rules are named `ui-...` and the TOML file may not use that prefix. If `notify.json` is unreadable or invalid at startup, the server starts without it, shows the reason under `notify` in `/api/status.json` and never overwrites the file; fix or remove it and restart. Details: [API.md](API.md#notification-settings-authenticated).
 
 ## 5. Caddy (HTTPS)
 
@@ -910,7 +923,7 @@ The Rust SDK is the `hldl-client` crate in the same repository. It is not publis
 
 ### Backup
 
-With persistence on, `state.json.gz` and `state.json.gz.prev` are the only state worth keeping. They hold history that the feeds rebuild only slowly, so a backup is optional. To keep history across a rebuilt server, copy `state.json.gz` to another disk or host. It is always a complete file because the writer replaces it by rename. Native: `/var/lib/private/hldl`. Compose: the `hldl-data` volume. The server never removes `state.json.gz.rejected-*` and `state.json.gz.corrupt-*` files; delete them once you have looked at them. Keys and alert settings are in `/etc/hldl` (compose: the files next to the compose file). Back those up separately and keep them private.
+With persistence on, `state.json.gz` and `state.json.gz.prev` are the only state worth keeping. They hold history that the feeds rebuild only slowly, so a backup is optional. To keep history across a rebuilt server, copy `state.json.gz` to another disk or host. It is always a complete file because the writer replaces it by rename. Native: `/var/lib/private/hldl`. Compose: the `hldl-data` volume. The server never removes `state.json.gz.rejected-*` and `state.json.gz.corrupt-*` files; delete them once you have looked at them. Keys and alert settings are in `/etc/hldl` (compose: the files next to the compose file). Back those up separately and keep them private. Notification settings made in the terminal are in `notify.json` in the same directory as the state file; it holds the Telegram bot token and Discord webhook URL, so a copy must stay private (mode 0600).
 
 ### Keys
 
@@ -978,6 +991,7 @@ To change a value, edit the env file and restart the service.
 - [ ] Alert channel secrets are only in `hldl.env`. `alerts.toml` holds no token, URL or key, and is not writable by the service user.
 - [ ] `HLDL_DATA_DIR` is `/var/lib/hldl` (native) or the `hldl-data` volume (compose); the state directory is mode 0700.
 - [ ] Only key hashes are in the server's configuration. Every client, and the monitor, has its own key.
+- [ ] `HLDL_ADMIN_KEY_HASHES` is unset or lists only the key of the person who manages notifications.
 - [ ] `HLDL_ALLOW_NO_AUTH` is unset or `false`; `HLDL_ALLOW_QUERY_KEY` is unset or `false`.
 - [ ] `HLDL_TRUST_PROXY=true` and `HLDL_TRUSTED_PROXIES` lists only the Caddy address.
 - [ ] `HLDL_TERMINAL_DIR` is unset, or points at a root-owned directory the service user cannot write (`/opt/hldl/terminal` native, `/srv/terminal` in the image).

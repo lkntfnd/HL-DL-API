@@ -3,7 +3,8 @@
 Alert rules for HL-DL-API. Rules live in a TOML file. The server evaluates them against live data and sends messages to Telegram, Discord or generic webhooks.
 
 The server reads the file path from `HLDL_ALERTS_FILE`. With the variable
-unset, alerts are off.
+unset and no `HLDL_DATA_DIR` (see "Channels managed from the terminal"),
+alerts are off.
 
 ## Example
 
@@ -267,6 +268,39 @@ def first_delivery(alert_id: str) -> bool:
   error with the URL removed. Tokens and URLs are never logged; `Debug`
   output of the config prints `Secret(***)`.
 - At shutdown, alerts still queued are counted as dropped.
+
+## Channels managed from the terminal
+
+`hldl_alerts::ui` holds the settings the web terminal edits through
+`/api/notify/*` (see `docs/API.md`, "Notification settings"): one Telegram
+bot and chat, one Discord webhook with an optional user to mention, and at most
+six rule templates, one per kind (`liquidation`, `whale_trade`,
+`position_change`, `near_liquidation`, `hlp_flip`, `funding`).
+
+- The server stores them in `$HLDL_DATA_DIR/notify.json` (schema version 1,
+  mode 0600). `UiSettings::from_json` validates every field and its errors
+  name the field, never the value.
+- `ui::merge` appends them to the TOML configuration: channels `ui-telegram`
+  and `ui-discord`, rules `ui-<kind>`. The `ui-` prefix is reserved, so a TOML
+  file that uses it fails to load. A rule whose channels are not configured is
+  left out. A terminal `funding` rule fires at an absolute hourly rate of
+  0.05 % or more.
+- `Alerts::reconfigure` applies a new merged configuration without a restart.
+  The engine keeps its rules and channels in one snapshot that is swapped
+  under a lock. A channel whose name and settings are unchanged keeps its
+  queue, worker and counters. A removed or changed channel's worker delivers
+  what it already holds, then stops. Cooldowns are keyed by rule name, so
+  they survive a reconfigure.
+- Only `api.telegram.org` and `discord.com` / `discordapp.com` webhook URLs are
+  accepted; generic webhooks stay TOML-only.
+- Discord: with a mention configured, messages start with `<@id>` and send
+  `allowed_mentions: {"users": [id]}` only, so nobody else is pinged.
+- `ui::discover` calls `getMe`, then `getUpdates` without an offset and without
+  `allowed_updates`, so it confirms no update and changes no bot setting. Each
+  call times out after 5 s, both together after 10 s. A bot with a webhook
+  cannot use `getUpdates`; that is reported, not fixed.
+- `ui::send_test` sends one message without retries and returns the HTTP
+  status plus the provider's short description on failure.
 
 ## Read-only views
 

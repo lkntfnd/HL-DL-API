@@ -66,12 +66,20 @@
       "description": "Polymarket whale fills and leaderboard."
     },
     {
+      "name": "news",
+      "description": "Crypto and stock-market headlines from RSS and Atom feeds (HLDL_NEWS, HLDL_NEWS_FEEDS) and X posts (HLDL_X_BEARER_TOKEN)."
+    },
+    {
       "name": "stream",
       "description": "Server-sent events."
     },
     {
       "name": "alerts",
       "description": "Alert rules, recently fired alerts and delivery counters (`HLDL_ALERTS_FILE`)."
+    },
+    {
+      "name": "notify",
+      "description": "Telegram and Discord channels and rule templates managed from the terminal. Writes need an admin key and `HLDL_DATA_DIR`; 10 writes or tests per minute per key."
     },
     {
       "name": "ops",
@@ -5736,6 +5744,9 @@
                     },
                     "persistence": {
                       "$ref": "#/components/schemas/Persistence"
+                    },
+                    "notify": {
+                      "$ref": "#/components/schemas/NotifyStatus"
                     }
                   },
                   "required": [
@@ -5746,7 +5757,8 @@
                     "hl_budget_remaining",
                     "hl_budget_per_min",
                     "open_streams",
-                    "persistence"
+                    "persistence",
+                    "notify"
                   ]
                 }
               }
@@ -5777,7 +5789,7 @@
           "stream"
         ],
         "summary": "Live event stream (SSE)",
-        "description": "Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `mids` (first a snapshot of every coin, then batches of changed coins) and `lagged` (`{\"skipped\": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.",
+        "description": "Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids, news, x; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `news` (NewsItem, each new headline), `x_post` (XPost, each newly kept post), `mids` (first a snapshot of every coin, then batches of changed coins) and `lagged` (`{\"skipped\": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.",
         "responses": {
           "200": {
             "description": "A `text/event-stream` body. Event names and data schemas are listed in `x-events` and in the operation description.",
@@ -5838,7 +5850,9 @@
                   "large_trades",
                   "positions",
                   "hlp",
-                  "mids"
+                  "mids",
+                  "news",
+                  "x"
                 ]
               },
               "default": [
@@ -5924,6 +5938,18 @@
               "required": [
                 "skipped"
               ]
+            }
+          },
+          "news": {
+            "topic": "news",
+            "data": {
+              "$ref": "#/components/schemas/NewsItem"
+            }
+          },
+          "x_post": {
+            "topic": "x",
+            "data": {
+              "$ref": "#/components/schemas/XPost"
             }
           }
         }
@@ -7052,6 +7078,533 @@
         }
       }
     },
+    "/api/notify/config": {
+      "get": {
+        "operationId": "getNotifyConfig",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Notification settings",
+        "description": "Readable with any key. editable is false with reason admin_required for a key not in `HLDL_ADMIN_KEY_HASHES`, or persistence_required without `HLDL_DATA_DIR` or with an unusable `notify.json`.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotifyConfig"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/notify/telegram/discover": {
+      "post": {
+        "operationId": "discoverTelegramChats",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Find chats that wrote to a Telegram bot",
+        "description": "Calls getMe, then getUpdates without an offset (no update is confirmed) and lists the chats seen, newest first. Send any message to the bot first. Stores nothing. Each Telegram call times out after 5 s, the whole request after 10 s. 409 telegram_webhook_active when the bot has a webhook; 400 invalid_param when Telegram rejects the token.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "bot_token": {
+                    "type": "string",
+                    "pattern": "^\\d{5,12}:[A-Za-z0-9_-]{30,64}$",
+                    "writeOnly": true
+                  }
+                },
+                "required": [
+                  "bot_token"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "bot_username": {
+                      "type": "string"
+                    },
+                    "chats": {
+                      "type": "array",
+                      "maxItems": 50,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "private",
+                              "group",
+                              "supergroup",
+                              "channel"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title",
+                          "type"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "bot_username",
+                    "chats"
+                  ]
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/notify/telegram": {
+      "put": {
+        "operationId": "setTelegram",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Set the Telegram bot and chat",
+        "description": "A new bot_token is checked with getMe, which also gives bot_username. Omit bot_token to keep the stored one.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "bot_token": {
+                    "type": "string",
+                    "pattern": "^\\d{5,12}:[A-Za-z0-9_-]{30,64}$",
+                    "writeOnly": true
+                  },
+                  "chat_id": {
+                    "type": "string",
+                    "pattern": "^-?\\d{1,20}$"
+                  }
+                },
+                "required": [
+                  "chat_id"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotifyConfig"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/BadGateway"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTelegram",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Remove the Telegram channel",
+        "description": "Rules that only used Telegram stop running.",
+        "responses": {
+          "200": {
+            "description": "The updated settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotifyConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/notify/discord": {
+      "put": {
+        "operationId": "setDiscord",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Set the Discord webhook",
+        "description": "Omit webhook_url to keep the stored one. mention_user_id: omit to keep, null to clear. Messages ping only that user (allowed_mentions.users).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "webhook_url": {
+                    "type": "string",
+                    "pattern": "^https://(discord\\.com|discordapp\\.com)/api/webhooks/\\d{5,25}/[A-Za-z0-9_-]{20,100}$",
+                    "writeOnly": true
+                  },
+                  "mention_user_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^\\d{15,22}$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotifyConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDiscord",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Remove the Discord channel",
+        "description": "Rules that only used Discord stop running.",
+        "responses": {
+          "200": {
+            "description": "The updated settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotifyConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/notify/rules": {
+      "put": {
+        "operationId": "setNotifyRules",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Replace the rule templates",
+        "description": "At most 6 rules, one per kind. The alerts engine applies them without a restart.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rules": {
+                    "type": "array",
+                    "maxItems": 6,
+                    "items": {
+                      "$ref": "#/components/schemas/NotifyRule"
+                    }
+                  }
+                },
+                "required": [
+                  "rules"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotifyConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/notify/test": {
+      "post": {
+        "operationId": "sendTestNotification",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Send a test message",
+        "description": "One attempt, no retry. A failed delivery is 200 with delivered false and the provider's reason; 409 not_configured when the channel is not set up.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "channel": {
+                    "$ref": "#/components/schemas/NotifyChannel"
+                  }
+                },
+                "required": [
+                  "channel"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "delivered": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "delivered",
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
     "/api/openapi.json": {
       "get": {
         "operationId": "getOpenApi",
@@ -7117,6 +7670,350 @@
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/news": {
+      "get": {
+        "operationId": "getNews",
+        "tags": [
+          "news"
+        ],
+        "summary": "News headlines",
+        "description": "Headlines from the configured RSS and Atom feeds, newest `published` first. Kept for 72 h, at most 2,000 items, deduplicated by URL. Each feed is polled about every 5 minutes with ETag and Last-Modified. Cached for 1 s.",
+        "parameters": [
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "crypto",
+                "markets",
+                "all"
+              ],
+              "default": "all"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Only items published at or after this time (epoch ms).",
+            "schema": {
+              "$ref": "#/components/schemas/Millis"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/NewsItem"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "Invalid input. `invalid_param`, `invalid_query`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/news/sources": {
+      "get": {
+        "operationId": "getNewsSources",
+        "tags": [
+          "news"
+        ],
+        "summary": "News feeds and their state",
+        "description": "Every configured feed in configuration order. Empty when HLDL_NEWS=false.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/NewsSource"
+                      }
+                    }
+                  },
+                  "required": [
+                    "sources"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/x/posts": {
+      "get": {
+        "operationId": "getXPosts",
+        "tags": [
+          "news"
+        ],
+        "summary": "High-engagement X posts",
+        "description": "Posts from the X API v2 recent search for HLDL_X_QUERY over the last 24 h, at most 500 kept. Without HLDL_X_BEARER_TOKEN: `enabled: false`, `reason: \"no_token\"` and no items. `reason: \"error\"` means the last search failed (items from earlier searches stay). Cached for 1 s.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "engagement",
+                "recent"
+              ],
+              "default": "engagement"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "no_token",
+                        "error",
+                        null
+                      ]
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/XPost"
+                      }
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "reason",
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "Invalid input. `invalid_param`, `invalid_query`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/volume_profile/{coin}": {
+      "get": {
+        "operationId": "getVolumeProfile",
+        "tags": [
+          "flow"
+        ],
+        "summary": "Price buckets (volume profile)",
+        "description": "Buy and sell USD of every Hyperliquid trade the server ingested, by price. Trades are kept in 5-minute slices of 1 bp price cells for 24 h; the window start is rounded down to a slice. The window's price range is split into `buckets` equal rows; a cell that spans rows is split by overlap. Rows are price ascending; empty with `bucket_size` 0 when the window has no trades. Not persisted across restarts. Cached for 1 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CoinPath"
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "15m",
+                "1h",
+                "4h",
+                "24h"
+              ],
+              "default": "1h"
+            }
+          },
+          {
+            "name": "buckets",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "coin": {
+                      "$ref": "#/components/schemas/Coin"
+                    },
+                    "window": {
+                      "type": "string",
+                      "enum": [
+                        "15m",
+                        "1h",
+                        "4h",
+                        "24h"
+                      ]
+                    },
+                    "mark": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Mark price, or mid when no mark is known."
+                    },
+                    "bucket_size": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ProfileRow"
+                      }
+                    }
+                  },
+                  "required": [
+                    "coin",
+                    "window",
+                    "mark",
+                    "bucket_size",
+                    "rows"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "Invalid input. `invalid_coin`, `invalid_window`, `window_not_allowed`, `invalid_param`, `invalid_query`, `invalid_path`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "Not found. `unknown_coin`."
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
           }
         }
       }
@@ -7333,6 +8230,26 @@
       },
       "GatewayTimeout": {
         "description": "code is upstream_timeout (upstream did not answer) or timeout (request took longer than 30 s).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "code admin_required: the endpoint needs a key listed in `HLDL_ADMIN_KEY_HASHES`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "code persistence_required (no `HLDL_DATA_DIR`, or `notify.json` could not be loaded at startup), not_configured (test of a channel that is not set up), telegram_webhook_active or telegram_conflict (discovery).",
         "content": {
           "application/json": {
             "schema": {
@@ -9635,6 +10552,405 @@
           "snapshots",
           "failures",
           "last_error"
+        ]
+      },
+      "NotifyRuleKind": {
+        "type": "string",
+        "enum": [
+          "liquidation",
+          "whale_trade",
+          "position_change",
+          "near_liquidation",
+          "hlp_flip",
+          "funding"
+        ],
+        "description": "Maps to the alert rule kind of the same name. A funding rule fires at an absolute hourly rate of 0.05 % or more."
+      },
+      "NotifyChannel": {
+        "type": "string",
+        "enum": [
+          "telegram",
+          "discord"
+        ]
+      },
+      "NotifyRule": {
+        "type": "object",
+        "description": "Rule template. Runs as rule `ui-<kind>`. Fields that do not apply to the kind must be null or empty: min_usd applies to liquidation, whale_trade, position_change and near_liquidation; coins to every kind but hlp_flip; max_distance_pct to near_liquidation only.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/NotifyRuleKind"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "min_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1000000000000.0
+          },
+          "coins": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9:_.@/-]{1,40}$"
+            },
+            "description": "Empty means every coin. Compared without case."
+          },
+          "max_distance_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0,
+            "maximum": 100,
+            "description": "Null means 5."
+          },
+          "cooldown_secs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 604800,
+            "default": 300
+          },
+          "channels": {
+            "type": "array",
+            "maxItems": 2,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/NotifyChannel"
+            },
+            "description": "A rule with no configured channel does not run."
+          }
+        },
+        "required": [
+          "kind",
+          "enabled"
+        ]
+      },
+      "NotifyConfig": {
+        "type": "object",
+        "description": "Secrets are never returned: token_hint and url_hint are the last 4 characters.",
+        "properties": {
+          "editable": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              null,
+              "admin_required",
+              "persistence_required"
+            ]
+          },
+          "telegram": {
+            "type": "object",
+            "properties": {
+              "configured": {
+                "type": "boolean"
+              },
+              "bot_username": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "chat_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "token_hint": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "configured",
+              "bot_username",
+              "chat_id",
+              "token_hint"
+            ]
+          },
+          "discord": {
+            "type": "object",
+            "properties": {
+              "configured": {
+                "type": "boolean"
+              },
+              "mention_user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "url_hint": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "configured",
+              "mention_user_id",
+              "url_hint"
+            ]
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotifyRule"
+            }
+          }
+        },
+        "required": [
+          "editable",
+          "reason",
+          "telegram",
+          "discord",
+          "rules"
+        ]
+      },
+      "NotifyStatus": {
+        "type": "object",
+        "description": "Notification settings managed from the terminal (`$HLDL_DATA_DIR/notify.json`).",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "True when `HLDL_DATA_DIR` is set."
+          },
+          "store": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              null,
+              "missing",
+              "ok",
+              "error"
+            ],
+            "description": "error: the file could not be loaded at startup; it is left untouched and writes return 409 until it is fixed or removed and the server restarts."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the file was not loaded; never holds a secret."
+          },
+          "telegram": {
+            "type": "boolean"
+          },
+          "discord": {
+            "type": "boolean"
+          },
+          "rules": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "enabled",
+          "store",
+          "error",
+          "telegram",
+          "discord",
+          "rules"
+        ]
+      },
+      "NewsItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable 16-hex-digit hash of `url`."
+          },
+          "source": {
+            "type": "string",
+            "description": "Feed name from HLDL_NEWS_FEEDS or the defaults."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "crypto",
+              "markets"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "Plain text: HTML stripped, entities decoded, control and format characters removed, at most 300 characters."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "http or https link to the article."
+          },
+          "published": {
+            "$ref": "#/components/schemas/Millis"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plain text, at most 400 characters; null when the feed has none or it repeats the title."
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "category",
+          "title",
+          "url",
+          "published",
+          "summary"
+        ],
+        "description": "One headline from an RSS 2.0 or Atom feed."
+      },
+      "NewsSource": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "crypto",
+              "markets"
+            ]
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "The last fetch succeeded (HTTP 200 with a valid feed, or 304)."
+          },
+          "last_fetch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Millis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time of the last successful fetch."
+          },
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Items from this source held now."
+          }
+        },
+        "required": [
+          "name",
+          "category",
+          "ok",
+          "last_fetch",
+          "items"
+        ]
+      },
+      "XPost": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9]{1,19}$"
+          },
+          "author": {
+            "type": "string",
+            "description": "Display name, plain text."
+          },
+          "handle": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_]{1,15}$"
+          },
+          "text": {
+            "type": "string",
+            "description": "Plain text on one line, at most 600 characters."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "created": {
+            "$ref": "#/components/schemas/Millis"
+          },
+          "likes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reposts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "replies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "quotes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "views": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Impressions when X reports them."
+          },
+          "engagement": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "likes + reposts + replies + quotes + floor(views / 100)."
+          }
+        },
+        "required": [
+          "id",
+          "author",
+          "handle",
+          "text",
+          "url",
+          "created",
+          "likes",
+          "reposts",
+          "replies",
+          "quotes",
+          "views",
+          "engagement"
+        ],
+        "description": "A post from the X API v2 recent search, with metrics as of the last poll."
+      },
+      "ProfileRow": {
+        "type": "object",
+        "properties": {
+          "price": {
+            "type": "number",
+            "description": "Low edge of the bucket."
+          },
+          "buy_usd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "sell_usd": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "price",
+          "buy_usd",
+          "sell_usd"
         ]
       }
     }

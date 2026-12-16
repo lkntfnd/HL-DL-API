@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     FiredAlert,
     config::{ChannelConfig, Target},
-    format::{Message, discord_text, telegram_html},
+    format::{Message, clean, discord_text, telegram_html},
 };
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -261,11 +261,19 @@ async fn attempt(client: &reqwest::Client, target: &Target, out: &Outgoing) -> A
                 .post(format!("{api_base}/bot{}/sendMessage", token.expose()))
                 .json(&body)
         }
-        Target::Discord { url } => {
-            let body = serde_json::json!({
-                "content": discord_text(&a.rule, &out.message),
-                "allowed_mentions": { "parse": [] },
-            });
+        Target::Discord { url, mention } => {
+            let text = discord_text(&a.rule, &out.message);
+            // `parse` and `users` are mutually exclusive; `users` alone pings exactly that user.
+            let body = match mention {
+                Some(id) => serde_json::json!({
+                    "content": format!("<@{id}> {text}"),
+                    "allowed_mentions": { "users": [id] },
+                }),
+                None => serde_json::json!({
+                    "content": text,
+                    "allowed_mentions": { "parse": [] },
+                }),
+            };
             client.post(url.expose()).json(&body)
         }
         Target::Webhook { url, secret } => {
@@ -333,7 +341,31 @@ async fn attempt(client: &reqwest::Client, target: &Target, out: &Outgoing) -> A
             reason,
         }
     } else {
-        Attempt::Fatal(reason)
+        match error_text(&read_capped(resp).await) {
+            Some(text) => Attempt::Fatal(format!("{reason}: {text}")),
+            None => Attempt::Fatal(reason),
+        }
+    }
+}
+
+/// Telegram's `description` or Discord's `message`, cleaned and capped; neither carries the token or URL.
+fn error_text(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let s = v
+        .get("description")
+        .or_else(|| v.get("message"))?
+        .as_str()?;
+    let s = clean(s);
+    let capped: String = s.chars().take(200).collect();
+    (!capped.is_empty()).then_some(capped)
+}
+
+/// One attempt, no retry: the result of a test message.
+pub(crate) async fn send_once(target: &Target, out: &Outgoing) -> Result<(), String> {
+    let client = http_client()?;
+    match attempt(&client, target, out).await {
+        Attempt::Done => Ok(()),
+        Attempt::Retry { reason, .. } | Attempt::Fatal(reason) => Err(reason),
     }
 }
 
@@ -671,6 +703,7 @@ pub(crate) mod tests {
         let (base, seen) = stub(vec![(400, vec![], "{}".to_owned())]);
         let target = Target::Discord {
             url: Secret::new(format!("{base}/api/webhooks/1/tok")),
+            mention: None,
         };
         let (outcome, _) = run_once(target, fast()).await;
         assert!(matches!(outcome, Outcome::Failed(ref r) if r == "HTTP 400"));
@@ -727,14 +760,56 @@ pub(crate) mod tests {
         let (base, seen) = stub(vec![(204, vec![], String::new())]);
         let target = Target::Discord {
             url: Secret::new(format!("{base}/api/webhooks/1/tok")),
+            mention: None,
         };
         let (outcome, _) = run_once(target, fast()).await;
         assert!(matches!(outcome, Outcome::Delivered));
         let seen = seen.lock().unwrap();
         let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
-        assert_eq!(body["allowed_mentions"]["parse"], serde_json::json!([]));
+        assert_eq!(body["allowed_mentions"], serde_json::json!({"parse": []}));
         let content = body["content"].as_str().unwrap();
         assert!(content.contains("@\u{200B}here") && !content.contains("@here"));
+    }
+
+    #[tokio::test]
+    async fn discord_mention_pings_only_the_configured_user() {
+        let (base, seen) = stub(vec![(204, vec![], String::new())]);
+        let target = Target::Discord {
+            url: Secret::new(format!("{base}/api/webhooks/1/tok")),
+            mention: Some("123456789012345678".to_owned()),
+        };
+        let (outcome, _) = run_once(target, fast()).await;
+        assert!(matches!(outcome, Outcome::Delivered));
+        let seen = seen.lock().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+        assert_eq!(
+            body["allowed_mentions"],
+            serde_json::json!({"users": ["123456789012345678"]})
+        );
+        let content = body["content"].as_str().unwrap();
+        assert!(
+            content.starts_with(
+                "<@123456789012345678> **Liquidation: BTC long $2,000,000 @\u{200B}here**"
+            ),
+            "{content}"
+        );
+    }
+
+    #[tokio::test]
+    async fn client_error_carries_the_provider_description() {
+        let (base, _) = stub(vec![(
+            400,
+            vec![],
+            r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found\n"}"#
+                .to_owned(),
+        )]);
+        let target = Target::Telegram {
+            token: Secret::new("123456789:AAH-token"),
+            chat_id: "-100".to_owned(),
+            api_base: base,
+        };
+        let r = send_once(&target, &outgoing()).await;
+        assert_eq!(r, Err("HTTP 400: Bad Request: chat not found".to_owned()));
     }
 
     #[tokio::test]

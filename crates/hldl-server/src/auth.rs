@@ -36,15 +36,25 @@ pub enum Identity {
     Anonymous(IpAddr),
 }
 
+/// What an authenticated request may do; inserted next to [`Identity`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    /// A key listed in `HLDL_ADMIN_KEY_HASHES`: may change notification settings.
+    Admin,
+}
+
 #[derive(Clone, Default)]
 pub struct KeySet {
     hashes: Vec<[u8; 32]>,
+    admin: Vec<[u8; 32]>,
 }
 
 impl fmt::Debug for KeySet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeySet")
             .field("len", &self.hashes.len())
+            .field("admin", &self.admin.len())
             .finish()
     }
 }
@@ -52,7 +62,38 @@ impl fmt::Debug for KeySet {
 impl KeySet {
     #[must_use]
     pub fn new(hashes: Vec<[u8; 32]>) -> Self {
-        Self { hashes }
+        Self {
+            hashes,
+            admin: Vec::new(),
+        }
+    }
+
+    /// Admin keys are normal keys too.
+    #[must_use]
+    pub fn with_admin(mut self, admin: Vec<[u8; 32]>) -> Self {
+        for h in &admin {
+            if !self.hashes.contains(h) {
+                self.hashes.push(*h);
+            }
+        }
+        self.admin = admin;
+        self
+    }
+
+    /// Like [`Self::verify`], and also whether the key is an admin key. Both lists are scanned in full.
+    #[must_use]
+    pub fn verify_role(&self, presented: &[u8]) -> Option<(KeyHash, Role)> {
+        let hash = self.verify(presented)?;
+        let mut admin = subtle::Choice::from(0u8);
+        for h in &self.admin {
+            admin |= h.ct_eq(&hash.0);
+        }
+        let role = if bool::from(admin) {
+            Role::Admin
+        } else {
+            Role::User
+        };
+        Some((hash, role))
     }
 
     #[must_use]
@@ -143,6 +184,7 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
     if state.cfg.no_auth() {
         req.extensions_mut()
             .insert(Identity::Anonymous(crate::net::limiter_ip(ip)));
+        req.extensions_mut().insert(Role::User);
         return next.run(req).await;
     }
     let presented = presented_key(req.headers(), req.uri(), state.cfg.allow_query_key);
@@ -166,9 +208,10 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
             return err.into_response();
         }
     };
-    match state.keys.verify(&key) {
-        Some(hash) => {
+    match state.keys.verify_role(&key) {
+        Some((hash, role)) => {
             req.extensions_mut().insert(Identity::Key(hash));
+            req.extensions_mut().insert(role);
             next.run(req).await
         }
         None => match state.limits.record_auth_failure(ip) {
@@ -202,6 +245,16 @@ mod tests {
         assert!(set.verify(b"").is_none());
         assert!(set.verify(&[b'a'; MAX_KEY_LEN + 1]).is_none());
         assert!(KeySet::default().verify(b"hldl_good").is_none());
+    }
+
+    #[test]
+    fn admin_keys_are_normal_keys_with_the_admin_role() {
+        let h = |k: &[u8]| parse_hash_hex(&hash_key_hex(k)).unwrap();
+        let set = KeySet::new(vec![h(b"hldl_user")]).with_admin(vec![h(b"hldl_admin")]);
+        assert_eq!(set.verify_role(b"hldl_user").unwrap().1, Role::User);
+        assert_eq!(set.verify_role(b"hldl_admin").unwrap().1, Role::Admin);
+        assert!(set.verify(b"hldl_admin").is_some());
+        assert!(set.verify_role(b"hldl_other").is_none());
     }
 
     #[test]

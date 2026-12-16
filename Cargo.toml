@@ -33,6 +33,7 @@ hmac = "0.12"
 moka = { version = "0.12", features = ["future"] }
 parking_lot = "0.12"
 percent-encoding = "2"
+quick-xml = "0.41"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "http2"] }
 serde = { version = "1", features = ["derive", "rc"] }

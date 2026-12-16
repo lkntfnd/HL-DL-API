@@ -751,7 +751,7 @@ fn write_tmp(tmp: &Path, state: &StateV1, created: Millis) -> io::Result<(u64, F
     Ok((meta.len(), FileStamp::of(&meta)))
 }
 
-fn ensure_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_dir(dir: &Path) -> io::Result<()> {
     match fs::metadata(dir) {
         Ok(m) if m.is_dir() => Ok(()),
         Ok(_) => Err(io::Error::new(
@@ -772,7 +772,7 @@ fn ensure_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-fn remove_if_present(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -780,7 +780,7 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
         tracing::debug!(error = %e, "could not sync the state directory");

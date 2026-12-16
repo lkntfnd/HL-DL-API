@@ -20,6 +20,7 @@ mod engine;
 mod format;
 mod rules;
 mod secret;
+pub mod ui;
 
 pub use config::{
     AlertsConfig, ChannelConfig, ChannelKind, ConfigError, DEFAULT_COOLDOWN_SECS, Filters,

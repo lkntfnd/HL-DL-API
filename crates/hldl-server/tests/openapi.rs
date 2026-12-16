@@ -141,24 +141,31 @@ fn every_operation_is_complete() {
     for (path, item) in doc["paths"].as_object().unwrap() {
         let item = item.as_object().unwrap();
         let methods: Vec<&String> = item.keys().collect();
-        assert_eq!(methods, ["get"], "{path}: only GET is served");
-        let op = &item["get"];
-        let id = op["operationId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{path}: operationId missing"));
-        assert!(ids.insert(id), "{path}: duplicate operationId {id}");
-        let tags = op["tags"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{path}: tags missing"));
-        assert!(!tags.is_empty(), "{path}: tags empty");
-        for t in tags {
-            let t = t.as_str().unwrap();
-            assert!(declared.contains(t), "{path}: undeclared tag {t}");
+        if !path.starts_with("/api/notify/") {
+            assert_eq!(methods, ["get"], "{path}: only GET is served");
         }
-        assert!(
-            op["responses"]["200"].is_object(),
-            "{path}: responses.200 missing"
-        );
+        for (method, op) in item {
+            assert!(
+                ["get", "post", "put", "delete"].contains(&method.as_str()),
+                "{path}: unexpected method {method}"
+            );
+            let id = op["operationId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{path} {method}: operationId missing"));
+            assert!(ids.insert(id), "{path}: duplicate operationId {id}");
+            let tags = op["tags"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{path} {method}: tags missing"));
+            assert!(!tags.is_empty(), "{path} {method}: tags empty");
+            for t in tags {
+                let t = t.as_str().unwrap();
+                assert!(declared.contains(t), "{path}: undeclared tag {t}");
+            }
+            assert!(
+                op["responses"]["200"].is_object(),
+                "{path} {method}: responses.200 missing"
+            );
+        }
     }
 }
 

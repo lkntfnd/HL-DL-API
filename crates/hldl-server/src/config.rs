@@ -27,6 +27,10 @@ pub const MAX_SMART_TOP_N: usize = 500;
 pub const MIN_SNAPSHOT_SECS: u64 = 10;
 pub const MAX_SNAPSHOT_SECS: u64 = 3_600;
 
+fn non_empty_str(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim).filter(|s| !s.is_empty())
+}
+
 /// An empty path (for example `HLDL_DATA_DIR=` in an env file) means unset.
 fn non_empty_path(p: Option<PathBuf>) -> Option<PathBuf> {
     p.filter(|p| !p.as_os_str().is_empty())
@@ -77,6 +81,9 @@ pub struct ServeArgs {
     pub api_key_hashes: Option<String>,
     #[arg(long, env = "HLDL_API_KEYS_FILE")]
     pub api_keys_file: Option<PathBuf>,
+    /// Keys that may change notification settings; each is also a normal API key.
+    #[arg(long, env = "HLDL_ADMIN_KEY_HASHES")]
+    pub admin_key_hashes: Option<String>,
     #[arg(long, env = "HLDL_ALLOW_NO_AUTH", default_value = "false", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub allow_no_auth: bool,
@@ -155,6 +162,21 @@ pub struct ServeArgs {
     #[arg(long, env = "HLDL_HIP3_POSITIONS", default_value = "true", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub hip3_positions: bool,
+    /// Poll RSS and Atom news feeds.
+    #[arg(long, env = "HLDL_NEWS", default_value = "true", action = ArgAction::Set,
+          num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub news: bool,
+    /// `name|crypto|url;name|markets|url`; replaces the default feeds.
+    #[arg(long, env = "HLDL_NEWS_FEEDS")]
+    pub news_feeds: Option<String>,
+    /// Enables the X feed; never logged.
+    #[arg(long, env = "HLDL_X_BEARER_TOKEN", hide_env_values = true)]
+    pub x_bearer_token: Option<String>,
+    #[arg(long, env = "HLDL_X_QUERY")]
+    pub x_query: Option<String>,
+    /// Minutes between X searches (5..=60); each search is billed per post returned.
+    #[arg(long, env = "HLDL_X_POLL_MINS", default_value_t = 30)]
+    pub x_poll_mins: u64,
     #[arg(long, env = "HLDL_LABELS_FILE")]
     pub labels_file: Option<PathBuf>,
     #[arg(long, env = "HLDL_METRICS", default_value = "false", action = ArgAction::Set,
@@ -216,6 +238,8 @@ pub enum CorsOrigins {
 pub struct ServerConfig {
     pub bind: SocketAddr,
     pub key_hashes: Vec<[u8; 32]>,
+    /// Also in `key_hashes`.
+    pub admin_key_hashes: Vec<[u8; 32]>,
     pub allow_no_auth: bool,
     pub allow_query_key: bool,
     pub rate: RateConfig,
@@ -249,6 +273,7 @@ impl fmt::Debug for ServerConfig {
         f.debug_struct("ServerConfig")
             .field("bind", &self.bind)
             .field("keys", &self.key_hashes.len())
+            .field("admin_keys", &self.admin_key_hashes.len())
             .field("allow_no_auth", &self.allow_no_auth)
             .field("allow_query_key", &self.allow_query_key)
             .field("rate", &self.rate)
@@ -283,6 +308,7 @@ impl Default for ServerConfig {
         Self {
             bind: SocketAddr::from(([127, 0, 0, 1], 8080)),
             key_hashes: Vec::new(),
+            admin_key_hashes: Vec::new(),
             allow_no_auth: false,
             allow_query_key: false,
             rate: RateConfig {
@@ -322,7 +348,7 @@ impl Default for ServerConfig {
 impl ServerConfig {
     #[must_use]
     pub fn no_auth(&self) -> bool {
-        self.allow_no_auth && self.key_hashes.is_empty()
+        self.allow_no_auth && self.key_hashes.is_empty() && self.admin_key_hashes.is_empty()
     }
 }
 
@@ -393,6 +419,22 @@ impl ServeArgs {
         if let Some(path) = &self.api_keys_file {
             hashes.extend(read_keys_file(path)?);
         }
+        let mut admin = Vec::new();
+        for (i, part) in split_list(self.admin_key_hashes.as_deref()).enumerate() {
+            match parse_hash_hex(part) {
+                Some(h) => admin.push(h),
+                None => {
+                    return err(format!(
+                        "HLDL_ADMIN_KEY_HASHES entry {} is not a 64-character SHA-256 hex digest \
+                         (configure hashes from `hldl-server hash-key`, never plaintext keys)",
+                        i + 1
+                    ));
+                }
+            }
+        }
+        admin.sort_unstable();
+        admin.dedup();
+        hashes.extend_from_slice(&admin);
         hashes.sort_unstable();
         hashes.dedup();
         if hashes.is_empty() && !self.allow_no_auth {
@@ -520,6 +562,19 @@ impl ServeArgs {
             large_trade_usd: large,
             ..StoreConfig::default()
         };
+        let news_feeds = match non_empty_str(self.news_feeds.as_deref()) {
+            Some(raw) => {
+                hldl_sources::parse_news_feeds(raw).map_err(|e| ConfigError(e.to_string()))?
+            }
+            None => hldl_sources::default_news_feeds(),
+        };
+        let x = match non_empty_str(self.x_bearer_token.as_deref()) {
+            Some(token) => Some(
+                hldl_sources::XConfig::new(token, self.x_query.as_deref(), self.x_poll_mins)
+                    .map_err(|e| ConfigError(e.to_string()))?,
+            ),
+            None => None,
+        };
         let sources = SourcesConfig {
             hl_weight_per_min: weight.get(),
             watchlist,
@@ -534,6 +589,9 @@ impl ServeArgs {
             smart_top_n: self.smart_top_n,
             funding: self.funding,
             hip3_positions: self.hip3_positions,
+            news: self.news,
+            news_feeds,
+            x,
             ..SourcesConfig::default()
         };
         if let Err(e) = sources.validate() {
@@ -543,6 +601,7 @@ impl ServeArgs {
         Ok(ServerConfig {
             bind: self.bind,
             key_hashes: hashes,
+            admin_key_hashes: admin,
             allow_no_auth: self.allow_no_auth,
             allow_query_key: self.allow_query_key,
             rate,

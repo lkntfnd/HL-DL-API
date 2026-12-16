@@ -38,6 +38,7 @@ use crate::{
     error::ApiError,
     limits::{self, Limits},
     metrics::{self, Metrics},
+    notify::Notify,
     persist::PersistStatus,
     routes::{self, terminal::Terminal},
 };
@@ -52,6 +53,7 @@ pub struct AppState(Arc<AppInner>);
 pub struct Services {
     pub persist: Option<PersistStatus>,
     pub alerts: Option<Alerts>,
+    pub notify: Option<Notify>,
 }
 
 #[derive(Debug)]
@@ -66,6 +68,7 @@ pub struct AppInner {
     pub mids: routes::stream::MidsHub,
     pub persist: Option<PersistStatus>,
     pub alerts: Option<Alerts>,
+    pub notify: Option<Notify>,
     shutdown: watch::Receiver<bool>,
 }
 
@@ -95,7 +98,7 @@ impl AppState {
         shutdown: watch::Receiver<bool>,
         services: Services,
     ) -> Self {
-        let keys = KeySet::new(cfg.key_hashes.clone());
+        let keys = KeySet::new(cfg.key_hashes.clone()).with_admin(cfg.admin_key_hashes.clone());
         let limits = Limits::new(&cfg, info.budget_per_min());
         Self(Arc::new(AppInner {
             cfg,
@@ -108,6 +111,7 @@ impl AppState {
             mids: routes::stream::MidsHub::new(),
             persist: services.persist,
             alerts: services.alerts,
+            notify: services.notify,
             shutdown,
         }))
     }
@@ -251,15 +255,34 @@ fn cors_layer(origins: &CorsOrigins) -> Option<CorsLayer> {
     Some(
         CorsLayer::new()
             .allow_origin(allow)
-            .allow_methods([Method::GET, Method::HEAD])
-            .allow_headers([header::AUTHORIZATION, X_API_KEY, header::ACCEPT])
+            .allow_methods([
+                Method::GET,
+                Method::HEAD,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+            ])
+            .allow_headers([
+                header::AUTHORIZATION,
+                X_API_KEY,
+                header::ACCEPT,
+                header::CONTENT_TYPE,
+            ])
             .expose_headers([header::RETRY_AFTER])
             .max_age(Duration::from_secs(600)),
     )
 }
 
+/// Writes are served only under `/api/notify/` (notification settings).
+const WRITE_PREFIX: &str = "/api/notify/";
+
 async fn method_guard(req: Request, next: Next) -> Response {
-    if req.method() == Method::GET || req.method() == Method::HEAD {
+    let m = req.method();
+    let write = m == Method::POST || m == Method::PUT || m == Method::DELETE;
+    if m == Method::GET
+        || m == Method::HEAD
+        || (write && req.uri().path().starts_with(WRITE_PREFIX))
+    {
         return next.run(req).await;
     }
     let mut resp = ApiError::new(

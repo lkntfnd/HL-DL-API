@@ -127,6 +127,8 @@ pub fn silent_after_ms(feed: &str) -> Option<Millis> {
     const MIN: Millis = 60_000;
     match feed {
         "binance_liquidations" | "bybit_liquidations" | "okx_liquidations" => None,
+        hldl_sources::X_FEED => Some(3 * 60 * MIN),
+        f if f.starts_with("news_") => Some(30 * MIN),
         "hyperliquid_leaderboard" => Some(45 * MIN),
         "hyperliquid_ctx"
         | "hyperliquid_whales"
@@ -174,8 +176,17 @@ struct Health {
     feeds: Vec<PublicFeed>,
 }
 
+/// News and X are supplementary: one broken outlet shows in its own feed row, not in the server status.
+fn counts_toward_status(feed: &str) -> bool {
+    !feed.starts_with("news_") && feed != hldl_sources::X_FEED
+}
+
 fn overall(feeds: &[PublicFeed], now: Millis, started: Millis) -> &'static str {
-    if feeds.iter().all(|f| feed_is_healthy(f, now, started)) {
+    if feeds
+        .iter()
+        .filter(|f| counts_toward_status(f.name))
+        .all(|f| feed_is_healthy(f, now, started))
+    {
         "ok"
     } else {
         "degraded"
@@ -235,6 +246,7 @@ struct Status {
     hl_budget_per_min: u32,
     open_streams: usize,
     persistence: Persistence,
+    notify: crate::notify::NotifyStatus,
 }
 
 /// `GET /api/status.json` (authenticated): build and budget details.
@@ -251,6 +263,7 @@ pub async fn status(State(s): State<AppState>) -> Response {
         hl_budget_per_min: s.info.budget_per_min(),
         open_streams: s.limits.streams.open(),
         persistence: Persistence::of(s.persist.as_ref()),
+        notify: crate::notify::NotifyStatus::of(s.notify.as_ref()),
     })
     .into_response()
 }
@@ -271,6 +284,28 @@ mod cadence_tests {
     }
 
     #[test]
+    fn news_and_x_do_not_degrade_the_server() {
+        let feed = |name: &'static str, connected: bool| PublicFeed {
+            name,
+            connected,
+            last_message: Some(0),
+            messages: 1,
+            reconnects: 0,
+            errors: 0,
+        };
+        let feeds = [
+            feed("hyperliquid_trades", true),
+            feed("news_coindesk", false),
+            feed(hldl_sources::X_FEED, false),
+        ];
+        assert_eq!(overall(&feeds, 1_000, 0), "ok");
+        assert_eq!(
+            overall(&[feed("hyperliquid_trades", false)], 1_000, 0),
+            "degraded"
+        );
+    }
+
+    #[test]
     fn silence_limit_follows_feed_cadence() {
         let now = 100 * 60_000;
         let ten_min_ago = Some(now - 10 * 60_000);
@@ -285,6 +320,22 @@ mod cadence_tests {
             0
         ));
         assert!(feed_is_healthy(&feed("okx_liquidations", Some(0)), now, 0));
+        assert!(feed_is_healthy(&feed("news_coindesk", ten_min_ago), now, 0));
+        assert!(!feed_is_healthy(
+            &feed("news_coindesk", Some(now - 31 * 60_000)),
+            now,
+            0
+        ));
+        assert!(feed_is_healthy(
+            &feed("x_search", Some(now - 2 * 60 * 60_000)),
+            now,
+            0
+        ));
+        assert!(!feed_is_healthy(
+            &feed("x_search", Some(now - 4 * 60 * 60_000)),
+            now,
+            0
+        ));
         assert!(!feed_is_healthy(
             &feed("hyperliquid_hlp", ten_min_ago),
             now,

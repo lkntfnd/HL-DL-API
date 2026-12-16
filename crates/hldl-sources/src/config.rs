@@ -56,6 +56,14 @@ pub enum ConfigError {
     PolyMinUsd,
     #[error("smart_top_n must be at most {MAX_SMART_TOP_N}")]
     SmartTopN,
+    #[error("HLDL_NEWS_FEEDS entry {0}: {1}")]
+    NewsFeed(usize, &'static str),
+    #[error("HLDL_X_BEARER_TOKEN must be 1-1024 printable characters without spaces")]
+    XToken,
+    #[error("HLDL_X_QUERY must be at most 512 characters without control characters")]
+    XQuery,
+    #[error("HLDL_X_POLL_MINS must be between 5 and 60")]
+    XPollMins,
 }
 
 /// Twice this many wallets are pinned and polled from the whale budget.
@@ -79,6 +87,12 @@ impl SourcesConfig {
         }
         if self.smart_top_n > MAX_SMART_TOP_N {
             return Err(ConfigError::SmartTopN);
+        }
+        if self.news_feeds.len() > crate::MAX_FEEDS {
+            return Err(ConfigError::NewsFeed(
+                crate::MAX_FEEDS + 1,
+                "at most 32 feeds",
+            ));
         }
         Ok(())
     }

@@ -45,7 +45,9 @@ Sign in with an API key from your server. The key stays in the browser and is se
 | Funding | Current Hyperliquid funding plus predicted funding on Hyperliquid, Binance and Bybit, normalised per hour, and funding history. |
 | Wallet lookups | Account state, open orders, fills (newest first) and net buy/sell flow for any address. |
 | Polymarket | Large fills (whale trades) and the profit leaderboard. |
-| Live stream | Server-sent events for liquidations, whale trades, large trades, position changes, HLP flips, mids and Polymarket whale fills. |
+| News and X | Crypto and stock-market headlines from RSS and Atom feeds (nine defaults, configurable), and high-engagement X posts when an X API token is set. Plain text only, deduplicated, live as stream events. |
+| Price buckets | Volume profile per coin: buy and sell USD by price over 15 minutes to 24 hours, built from every Hyperliquid trade, in a fixed memory budget. |
+| Live stream | Server-sent events for liquidations, whale trades, large trades, position changes, HLP flips, mids, Polymarket whale fills, news headlines and X posts. |
 | Labels | Your own names for wallets from a file, plus automatic tags (whale, watchlist, smart, dumb, HLP, liquidator) on every wallet listing. |
 | Persistence | With `HLDL_DATA_DIR` set, history is saved to a compressed snapshot every 60 seconds and at shutdown, and restored at startup. Writes are atomic and the previous snapshot is kept as a fallback. |
 | Alerts | Rules in a TOML file (liquidation size, whale and large trades, position changes, near-liquidation, funding, open-interest moves, HLP flips, Polymarket whales) send to Telegram, Discord or signed webhooks. Read-only views at `/api/alerts/*`. |

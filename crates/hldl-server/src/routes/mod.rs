@@ -8,8 +8,11 @@ pub mod health;
 pub mod hlp;
 pub mod liquidations;
 pub mod market;
+pub mod news;
+pub mod notify;
 pub mod poly;
 pub mod positions;
+pub mod profile;
 pub mod smart;
 pub mod stream;
 pub mod terminal;
@@ -110,6 +113,25 @@ pub fn api_routes() -> Router<AppState> {
         .route("/api/alerts/rules.json", get(alerts::rules))
         .route("/api/alerts/recent.json", get(alerts::recent))
         .route("/api/alerts/stats.json", get(alerts::stats))
+        .route("/api/notify/config", get(notify::config))
+        .route(
+            "/api/notify/telegram/discover",
+            axum::routing::post(notify::discover),
+        )
+        .route(
+            "/api/notify/telegram",
+            axum::routing::put(notify::put_telegram).delete(notify::delete_telegram),
+        )
+        .route(
+            "/api/notify/discord",
+            axum::routing::put(notify::put_discord).delete(notify::delete_discord),
+        )
+        .route("/api/notify/rules", axum::routing::put(notify::put_rules))
+        .route("/api/notify/test", axum::routing::post(notify::test))
+        .route("/api/news", get(news::news))
+        .route("/api/news/sources", get(news::sources))
+        .route("/api/x/posts", get(news::x_posts))
+        .route("/api/volume_profile/{coin}", get(profile::volume_profile))
         .route("/api/stream", get(stream::stream))
         .route("/api/status.json", get(health::status))
 }

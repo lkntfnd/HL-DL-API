@@ -44,9 +44,11 @@ pub struct Topics {
     pub positions: bool,
     pub hlp: bool,
     pub mids: bool,
+    pub news: bool,
+    pub x: bool,
 }
 
-const TOPIC_NAMES: &str = "liquidations, whales, poly, large_trades, positions, hlp, mids";
+const TOPIC_NAMES: &str = "liquidations, whales, poly, large_trades, positions, hlp, mids, news, x";
 
 pub fn parse_topics(raw: Option<&str>) -> ApiResult<Topics> {
     let raw = raw.map(str::trim).unwrap_or("");
@@ -73,6 +75,8 @@ pub fn parse_topics(raw: Option<&str>) -> ApiResult<Topics> {
             "positions" => t.positions = true,
             "hlp" => t.hlp = true,
             "mids" => t.mids = true,
+            "news" => t.news = true,
+            "x" => t.x = true,
             _ => {
                 return Err(ApiError::bad_request(
                     "invalid_topic",
@@ -98,6 +102,8 @@ fn to_event(e: &StreamEvent, t: Topics) -> Option<Event> {
             ("position_change", Event::default().json_data(c))
         }
         StreamEvent::HlpFlip(f) if t.hlp => ("hlp_flip", Event::default().json_data(f)),
+        StreamEvent::News(n) if t.news => ("news", Event::default().json_data(n)),
+        StreamEvent::XPost(p) if t.x => ("x_post", Event::default().json_data(p)),
         _ => return None,
     };
     match ev {
@@ -238,7 +244,7 @@ pub struct StreamQuery {
     topics: Option<String>,
 }
 
-/// `GET /api/stream?topics=liquidations,whales,poly,large_trades,positions,hlp,mids`.
+/// `GET /api/stream?topics=liquidations,whales,poly,large_trades,positions,hlp,mids,news,x`.
 pub async fn stream(
     State(s): State<AppState>,
     Extension(id): Extension<Identity>,
@@ -305,6 +311,9 @@ mod tests {
         let def = parse_topics(None).unwrap();
         assert!(def.liquidations && def.whales && def.poly);
         assert!(!def.large_trades && !def.positions && !def.hlp && !def.mids);
+        assert!(!def.news && !def.x);
+        let feeds = parse_topics(Some("news,x")).unwrap();
+        assert!(feeds.news && feeds.x && !feeds.liquidations);
         let one = parse_topics(Some("whales")).unwrap();
         assert!(!one.liquidations && one.whales && !one.poly);
         let new = parse_topics(Some("large_trades, positions,hlp,mids")).unwrap();

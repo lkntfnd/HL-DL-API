@@ -4,7 +4,9 @@ HL-DL-API by lkntfnd is a self-hosted Hyperliquid data layer. `hldl-server`
 serves the HTTP API described here.
 
 - Base URL: `http://<HLDL_BIND>` (default `http://127.0.0.1:8080`)
-- Methods: `GET` and `HEAD` only. Any other method returns `405`.
+- Methods: `GET` and `HEAD`, plus `POST`, `PUT` and `DELETE` under
+  `/api/notify/` ([Notification settings](#notification-settings-authenticated)).
+  Any other method returns `405`.
 - Responses are JSON (`application/json`) unless stated otherwise.
 - Times are epoch milliseconds (UTC). USD amounts are floating point.
 - Responses are gzip or brotli compressed when the client sends `Accept-Encoding`.
@@ -22,6 +24,7 @@ serves the HTTP API described here.
 - [Web terminal](#web-terminal)
 - [Endpoints](#endpoints)
 - [Alerts](#alerts-authenticated)
+- [Notification settings](#notification-settings-authenticated)
 - [Live stream (SSE)](#live-stream-sse)
 - [Metrics](#metrics)
 
@@ -63,6 +66,11 @@ hldl-server serve                       # `serve` is the default command
 | `HLDL_SMART_TOP_N` | `100` | Wallets per cohort (smart and dumb) taken from the leaderboard (1..=500) |
 | `HLDL_FUNDING` | `true` | Poll cross-venue predicted funding (`predicted` in `/api/funding*`) |
 | `HLDL_HIP3_POSITIONS` | `true` | Also poll HIP-3 dex positions of tracked wallets |
+| `HLDL_NEWS` | `true` | Poll RSS and Atom news feeds (`/api/news`) |
+| `HLDL_NEWS_FEEDS` | built-in list | `name\|category\|url` entries separated by `;`, replacing the defaults (see [News and X posts](#news-and-x-posts)). Category is `crypto` or `markets`; URLs must be https; at most 32 feeds |
+| `HLDL_X_BEARER_TOKEN` | none | X API v2 app bearer token. Unset or empty: the X feed is off and `/api/x/posts` reports `no_token`. Never logged |
+| `HLDL_X_QUERY` | crypto and stock-market terms | X recent-search query, at most 512 characters |
+| `HLDL_X_POLL_MINS` | `30` | Minutes between X searches (5..=60). Each search returns at most 25 posts, and X bills per post read |
 | `HLDL_LABELS_FILE` | none | File of `0xaddress,label` lines naming wallets (see [Wallet labels and tags](#wallet-labels-and-tags)) |
 | `HLDL_METRICS` | `false` | Serve Prometheus metrics on `/metrics` (authenticated, see [Metrics](#metrics)) |
 | `HLDL_DATA_DIR` | none | Directory for state snapshots (see [Persistence](#persistence)). Unset or empty: no persistence, history is in memory only |
@@ -106,6 +114,10 @@ curl -H "X-API-Key: $HLDL_KEY" http://127.0.0.1:8080/api/trades.json
 - A request to an authenticated route without any key counts against the public
   per-IP limit (see [Rate limits](#rate-limits)) and gets `429 rate_limited`
   beyond it.
+- Keys whose digests are listed in `HLDL_ADMIN_KEY_HASHES` (same format as
+  `HLDL_API_KEY_HASHES`) are admin keys. An admin key is also a normal key. Only
+  admin keys may change [notification settings](#notification-settings-authenticated);
+  the check uses the same constant-time comparison.
 - Query keys can leak into proxy and browser logs. The server never logs query
   strings: request logs carry the matched route only. `X-API-Key` and
   `Authorization` are marked sensitive and never logged.
@@ -195,17 +207,23 @@ Every error body has the same shape:
 | 401 | `missing_api_key` | No key presented |
 | 401 | `invalid_api_key` | Key not recognized |
 | 401 | `query_key_disabled` | Key sent in the query string while query keys are disabled |
+| 403 | `admin_required` | A notification write with a key that is not in `HLDL_ADMIN_KEY_HASHES` |
 | 404 | `not_found` | No such endpoint |
 | 404 | `unknown_coin` | Coin is well formed but unknown to the server |
 | 404 | `unknown_dex` | Dex is well formed but unknown to the server |
 | 404 | `no_price` | The coin is known but no mid or mark price is held yet |
-| 405 | `method_not_allowed` | Method other than GET or HEAD (`Allow: GET, HEAD`) |
+| 405 | `method_not_allowed` | Method other than GET or HEAD outside `/api/notify/` (`Allow: GET, HEAD`) |
+| 409 | `persistence_required` | A notification write without `HLDL_DATA_DIR`, or while `notify.json` could not be loaded at startup |
+| 409 | `not_configured` | A test message to a channel that is not set up |
+| 409 | `telegram_webhook_active` | Telegram discovery for a bot that has a webhook set |
+| 409 | `telegram_conflict` | Telegram discovery while another program reads the bot's updates |
 | 422 | `fills_window_too_large` | The window holds more fills than one request may read within the upstream budget; use a narrower window |
 | 429 | `rate_limited` | Per-key or per-IP limit reached |
 | 429 | `auth_rate_limited` | Too many failed authentications from this IP |
 | 429 | `too_many_streams` | Stream cap reached |
 | 429 | `key_upstream_quota` | This key has used its share of the upstream budget (`Retry-After`) |
 | 500 | `internal_error` | Server bug; details are only in the server log |
+| 500 | `store_write_failed` | `notify.json` could not be written; the settings are unchanged |
 | 502 | `upstream_error` | Upstream request failed |
 | 503 | `upstream_busy` | Shared Hyperliquid request budget is spent (`Retry-After`) |
 | 503 | `overloaded` | Too many requests in flight (`Retry-After`) |
@@ -456,6 +474,8 @@ gets the same limit as grace after startup):
 | `hyperliquid_trades`, `hyperliquid_mids` and any other feed | 60 s |
 | `hyperliquid_ctx`, `hyperliquid_whales`, `hyperliquid_hlp`, `hyperliquid_funding`, `polymarket` | 5 min |
 | `hyperliquid_leaderboard` | 45 min |
+| `news_<name>` (one per news feed, the name lower-cased with other characters as `_`) | 30 min |
+| `x_search` (only with `HLDL_X_BEARER_TOKEN`) | 3 h |
 | `binance_liquidations`, `bybit_liquidations`, `okx_liquidations` | none: quiet markets are normal, only the connection counts |
 
 Only these three fields are public. Feed error text, the version and the
@@ -523,6 +543,17 @@ curl -s http://127.0.0.1:8080/api/openapi.json
 
 With persistence off: `{"enabled": false, "last_snapshot": null, "snapshots": 0, "failures": 0, "last_error": null}`.
 
+`notify` reports the notification settings file (see
+[Notification settings](#notification-settings-authenticated)):
+
+| Field | Meaning |
+|---|---|
+| `enabled` | `true` when `HLDL_DATA_DIR` is set |
+| `store` | `missing` (no `notify.json` yet), `ok`, `error` (unreadable or invalid at startup; left untouched, writes refused), or `null` when disabled |
+| `error` | Why the file was not loaded, naming a field or position, never a value; otherwise `null` |
+| `telegram`, `discord` | Whether each channel is configured |
+| `rules` | Number of rule templates |
+
 ```json
 {
   "status": "ok",
@@ -542,7 +573,9 @@ With persistence off: `{"enabled": false, "last_snapshot": null, "snapshots": 0,
     "snapshots": 59,
     "failures": 0,
     "last_error": null
-  }
+  },
+  "notify": {"enabled": true, "store": "ok", "error": null,
+             "telegram": true, "discord": false, "rules": 2}
 }
 ```
 
@@ -760,6 +793,44 @@ Per-minute cumulative volume delta, oldest first. `window`: imbalance set, defau
   "updated": 1765890000500
 }
 ```
+
+#### `GET /api/volume_profile/{coin}?window=1h&buckets=50`
+
+Price buckets (volume profile): buy and sell USD of every Hyperliquid trade the
+server ingested, by price. `window`: `15m`, `1h` (default), `4h` or `24h`.
+`buckets`: 10..=200, default 50. Rows are price ascending, `price` is the low
+edge of the bucket, and there are exactly `buckets` rows when the window holds
+trades (none, with `bucket_size` 0, when it does not). `mark` is the mark price,
+or the mid when no mark is known.
+
+```json
+{
+  "coin": "BTC",
+  "window": "1h",
+  "mark": 100012.0,
+  "bucket_size": 12.5,
+  "rows": [
+    {"price": 99800.0, "buy_usd": 1250000.0, "sell_usd": 980000.0},
+    {"price": 99812.5, "buy_usd": 640000.0, "sell_usd": 1120000.0}
+  ]
+}
+```
+
+How it is built:
+
+- Each trade adds its notional to a 1 basis point price cell of a 5-minute
+  slice. Slices are kept for 24 h. The window start is rounded down to a slice,
+  so `15m` covers 15 to 20 minutes.
+- The window's price range is split into `buckets` equal rows. A cell that
+  spans rows is split between them by overlap, so a narrow range asked for in
+  many rows shows an even spread rather than gaps.
+- Memory is capped. A slice holds at most 64 cells; past that its cells merge
+  pairwise (2 bp, then 4 bp), which keeps every dollar but coarsens the prices.
+  At most 1,000,000 cells and 1,024 coins are held in all, about 34 MiB at full
+  load (24 MB of cells, 11.8 MB of slice headers). At the cell cap a new slice
+  replaces the oldest slice of the same coin; a coin beyond the coin cap is not
+  tracked.
+- Not saved in snapshots: after a restart the profile starts empty.
 
 ### Positions of tracked whales
 
@@ -1436,15 +1507,122 @@ Large Polymarket fills, newest first. Query: `min_usd` (default 1000), `limit`
  "updated": 1765890000000}
 ```
 
+### News and X posts
+
+Headlines from crypto and stock-market RSS 2.0 and Atom feeds, and posts from
+the X API v2 recent search ranked by engagement. All text is plain: HTML tags
+are stripped (with the content of `script` and `style`), entities decoded,
+control and Unicode format characters removed, whitespace collapsed and
+lengths capped (titles 300 characters, summaries 400, X text 600). Items whose
+link is not `http` or `https` are dropped.
+
+Default feeds (each served RSS 2.0 over https with HTTP 200 and no redirect on
+2026-12-16 UTC):
+
+| Name | Category | URL |
+|---|---|---|
+| CoinDesk | crypto | `https://www.coindesk.com/arc/outboundfeeds/rss/` |
+| Cointelegraph | crypto | `https://cointelegraph.com/rss` |
+| Decrypt | crypto | `https://decrypt.co/feed` |
+| The Block | crypto | `https://www.theblock.co/rss.xml` |
+| Bitcoin Magazine | crypto | `https://bitcoinmagazine.com/feed` |
+| MarketWatch | markets | `https://feeds.content.dowjones.io/public/rss/mw_topstories` |
+| WSJ Markets | markets | `https://feeds.content.dowjones.io/public/rss/RSSMarketsMain` |
+| Nasdaq | markets | `https://www.nasdaq.com/feed/rssoutbound?category=Markets` |
+| FT Markets | markets | `https://www.ft.com/markets?format=rss` |
+
+`HLDL_NEWS_FEEDS` replaces the list, for example
+`HLDL_NEWS_FEEDS="CoinDesk|crypto|https://www.coindesk.com/arc/outboundfeeds/rss/;Reuters|markets|https://example.com/rss"`.
+
+How feeds are polled:
+
+- Each feed has its own task, polled about every 5 minutes (first requests 5 s
+  apart). Requests send `If-None-Match` and `If-Modified-Since` from the last
+  response; a 304 counts as a successful fetch.
+- Responses are capped at 2 MiB and 20 s. Redirects are not followed. The body
+  must be UTF-8 XML with an `rss`, `feed` or `RDF` root; malformed XML fails the
+  whole fetch.
+- At most 100 entries are read per fetch. A failed feed retries after about 30 s,
+  then 1, 2, 4, 8 and 16 minutes, then every 30 minutes, and shows as
+  `news_<name>` in `/health`.
+- Items are deduplicated by URL and kept for 72 h, at most 2,000 in all (the
+  oldest go first). An entry without a parsable date gets the fetch time;
+  dates in the future are clamped to now.
+
+X posts:
+
+- Only with `HLDL_X_BEARER_TOKEN` (an app-only bearer token). The server calls
+  `GET https://api.x.com/2/tweets/search/recent` with `HLDL_X_QUERY`,
+  `max_results=25`, `sort_order=relevancy`, a `start_time` 24 h back,
+  `post.fields=created_at,public_metrics,author_id` and `expansions=author_id`,
+  every `HLDL_X_POLL_MINS` minutes.
+- X bills reads per post returned (pay-per-use, posts deduplicated per UTC
+  day). The defaults read at most 25 x 48 = 1,200 posts a day. The endpoint
+  allows 450 requests per 15 minutes per app, far above this cadence. A 429
+  waits for `retry-after` or `x-rate-limit-reset` (at most 1 h); a 401 or 403
+  marks the feed `error` and retries after 1 h.
+- `engagement` is `likes + reposts + replies + quotes + floor(views / 100)`.
+  Posts are kept for 24 h, at most 500; a post seen again has its metrics
+  updated.
+
+#### `GET /api/news?category=all&limit=50&since=`
+
+`category`: `crypto`, `markets` or `all` (default). `limit`: 1..=200, default
+50. `since`: only items published at or after this time (epoch ms). Newest
+first.
+
+```json
+{
+  "items": [
+    {"id": "9f3c1a0b5e7d2c48", "source": "CoinDesk", "category": "crypto",
+     "title": "Bitcoin slides as ETF outflows grow", "url": "https://www.coindesk.com/markets/2026/12/16/bitcoin-slides",
+     "published": 1797455638000, "summary": "Prices fell sharply."}
+  ]
+}
+```
+
+#### `GET /api/news/sources`
+
+Every configured feed, in configuration order. `ok` is whether the last fetch
+succeeded; `last_fetch` is the time of the last successful one; `items` is how
+many of its items are held.
+
+```json
+{
+  "sources": [
+    {"name": "CoinDesk", "category": "crypto", "ok": true, "last_fetch": 1797455700000, "items": 25}
+  ]
+}
+```
+
+#### `GET /api/x/posts?limit=50&sort=engagement`
+
+`limit`: 1..=100, default 50. `sort`: `engagement` (default) or `recent`.
+`enabled` is false and `reason` is `no_token` without a token. `reason` is
+`error` when the last search failed; posts from earlier searches stay.
+
+```json
+{
+  "enabled": true,
+  "reason": null,
+  "items": [
+    {"id": "1868000000000000001", "author": "Alice", "handle": "alice", "text": "BTC breaks out",
+     "url": "https://x.com/alice/status/1868000000000000001", "created": 1797451200000,
+     "likes": 900, "reposts": 120, "replies": 30, "quotes": 10, "views": 250000, "engagement": 3560}
+  ]
+}
+```
+
 ### Alerts (authenticated)
 
 Read-only views of the alert engine. Rules, channels and secrets are defined
-in the file named by `HLDL_ALERTS_FILE`; the rules format, filters, message
+in the file named by `HLDL_ALERTS_FILE` and, for `ui-` channels and rules, by
+the [notification settings](#notification-settings-authenticated); the rules format, filters, message
 formats and delivery behaviour are documented in
 [crates/hldl-alerts/README.md](../crates/hldl-alerts/README.md). The endpoints
 never return a secret or a URL.
 
-With alerts off (`HLDL_ALERTS_FILE` unset) every endpoint answers `200` with
+With alerts off (neither `HLDL_ALERTS_FILE` nor `HLDL_DATA_DIR` set) every endpoint answers `200` with
 `"enabled": false`, empty lists and zero counters, so a client can tell "off"
 from "no alerts yet":
 
@@ -1531,6 +1709,128 @@ Engine and per-channel delivery counters since start.
 When `failed` or `dropped` grows for a channel, alerts are not reaching its
 destination. The server log names the channel and the HTTP status.
 
+### Notification settings (authenticated)
+
+The terminal's Settings view sets up a Telegram bot and a Discord webhook and
+simple rule templates. The server stores them in `$HLDL_DATA_DIR/notify.json`
+(mode 0600, replaced atomically, schema version 1) and applies every change to
+the running alerts engine without a restart. Channels whose settings did not
+change keep their queues.
+
+- Reading needs any key. Writing, discovery and test messages need an admin key
+  (`403 admin_required`) and `HLDL_DATA_DIR` (`409 persistence_required`).
+- Writes, discovery and tests share a limit of 10 per minute per key
+  (`429 rate_limited`).
+- Bot tokens and webhook URLs are never returned or logged. Responses carry the
+  last 4 characters as `token_hint` and `url_hint`.
+- Only Telegram (`api.telegram.org`) and Discord (`discord.com`,
+  `discordapp.com`) are configurable here. Generic webhooks stay in
+  `HLDL_ALERTS_FILE`.
+- Rules from `HLDL_ALERTS_FILE` keep running. The terminal's channels are named
+  `ui-telegram` and `ui-discord` and its rules `ui-<kind>`; they appear in
+  `/api/alerts/*` next to the file's. The file may not use the `ui-` prefix.
+- If `notify.json` cannot be read or is invalid at startup, the server starts
+  without it, reports the reason under `notify` in `/api/status.json`, refuses
+  writes with `409 persistence_required` and never overwrites the file. Fix or
+  remove it and restart.
+
+Validation. A failed check is `400 invalid_param`; the message names the field
+and never repeats the value.
+
+| Field | Pattern |
+|---|---|
+| `bot_token` | `^\d{5,12}:[A-Za-z0-9_-]{30,64}$` |
+| `chat_id` | `^-?\d{1,20}$` |
+| `webhook_url` | `^https://(discord\.com\|discordapp\.com)/api/webhooks/\d{5,25}/[A-Za-z0-9_-]{20,100}$` |
+| `mention_user_id` | `^\d{15,22}$` |
+
+#### `GET /api/notify/config`
+
+```json
+{
+  "editable": true,
+  "reason": null,
+  "telegram": {"configured": true, "bot_username": "desk_alerts_bot",
+               "chat_id": "-1001234567890", "token_hint": "x9Qa"},
+  "discord": {"configured": true, "mention_user_id": "234567890123456789", "url_hint": "Kd_3"},
+  "rules": [
+    {"kind": "liquidation", "enabled": true, "min_usd": 1000000, "coins": ["BTC", "ETH"],
+     "max_distance_pct": null, "cooldown_secs": 300, "channels": ["telegram", "discord"]}
+  ]
+}
+```
+
+`editable` is `false` with `reason` `admin_required` for a key that is not an
+admin key, or `persistence_required` without `HLDL_DATA_DIR` or with an
+unusable `notify.json`.
+
+Rules. At most 6, one per `kind`. `coins` empty means every coin.
+
+| `kind` | `min_usd` | `coins` | `max_distance_pct` | Runs as |
+|---|---|---|---|---|
+| `liquidation` | yes | yes | no | `liquidation` |
+| `whale_trade` | yes | yes | no | `whale_trade` |
+| `position_change` | yes | yes | no | `position_change` (all change kinds) |
+| `near_liquidation` | yes | yes | yes, default 5 | `near_liquidation` |
+| `hlp_flip` | no | no | no | `hlp_flip` |
+| `funding` | no | yes | no | `funding` at an absolute hourly rate of 0.05 % or more |
+
+A field marked "no" must be `null` (or `[]` for `coins`). `cooldown_secs` is
+0..=604800 (default 300). `channels` lists `telegram` and/or `discord`; a rule
+whose channels are not configured does not run.
+
+#### `POST /api/notify/telegram/discover`
+
+Body `{"bot_token": "..."}`. Send any message to the bot first (or add it to a
+group or channel), then call this. The server calls `getMe`, then `getUpdates`
+without an offset, so no update is confirmed and the bot's settings are not
+changed. Nothing is stored. Each Telegram call times out after 5 s, the whole
+request after 10 s.
+
+```json
+{"bot_username": "desk_alerts_bot",
+ "chats": [{"id": "-1001234567890", "title": "Desk alerts", "type": "supergroup"}]}
+```
+
+Chats are newest first, at most 50. Errors: `400 invalid_param` when Telegram
+rejects the token, `409 telegram_webhook_active` when the bot has a webhook
+(`getUpdates` does not work then; enter the chat id by hand or remove the
+webhook), `409 telegram_conflict` when another program polls the bot,
+`502 upstream_error`, `504 upstream_timeout`.
+
+#### `PUT /api/notify/telegram`
+
+Body `{"bot_token": "...", "chat_id": "-1001234567890"}`. Omit `bot_token` to
+keep the stored one. A new token is checked with `getMe`, which also sets
+`bot_username`. Returns the config. `DELETE /api/notify/telegram` removes the
+channel and returns the config.
+
+#### `PUT /api/notify/discord`
+
+Body `{"webhook_url": "https://discord.com/api/webhooks/...", "mention_user_id": "234567890123456789"}`.
+Omit a field to keep the stored value; `"mention_user_id": null` clears it.
+With a mention, every message starts with `<@id>` and sets
+`allowed_mentions: {"users": [id]}`, so only that user is pinged. Without one,
+no mention is parsed. Returns the config. `DELETE /api/notify/discord` removes
+the channel and returns the config.
+
+#### `PUT /api/notify/rules`
+
+Body `{"rules": [ ... ]}` with the rule shape above. Replaces every rule
+template and returns the config.
+
+#### `POST /api/notify/test`
+
+Body `{"channel": "telegram"}` or `{"channel": "discord"}`. Sends one test
+message without retries.
+
+```json
+{"delivered": false, "error": "HTTP 400: Bad Request: chat not found"}
+```
+
+`error` is the HTTP status plus the provider's short description; it never
+holds a token or URL. `409 not_configured` when the channel is not set up.
+
 ## Live stream (SSE)
 
 #### `GET /api/stream?topics=liquidations,whales,poly`
@@ -1548,6 +1848,8 @@ only when named.
 | `positions` | `position_change` | a position change object (as in `/api/positions/changes.json`, without `label`/`tags`) |
 | `hlp` | `hlp_flip` | an HLP flip object (as in `/api/hlp/flips`) |
 | `mids` | `mids` | `{"time": <ms>, "mids": {"BTC": 100000.5, ...}}`: first a snapshot of every coin, then batches of the coins whose mid changed (see below) |
+| `news` | `news` | a news item (as in `/api/news`), once per new headline |
+| `x` | `x_post` | an X post (as in `/api/x/posts`), once when a post is first kept; metric updates are not sent |
 
 - `mids`: one server-wide ticker compares the mids with the previous second
   once and sends the changed coins to every subscribed stream; nothing is sent

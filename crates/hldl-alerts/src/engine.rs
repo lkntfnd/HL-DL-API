@@ -10,7 +10,7 @@ use std::{
 };
 
 use hldl_core::{Millis, Store, now_ms};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -18,7 +18,7 @@ use tokio::{
 };
 
 use crate::{
-    config::{AlertsConfig, ChannelKind, Filters, Rule, RuleKind},
+    config::{AlertsConfig, ChannelConfig, ChannelKind, Filters, Rule, RuleKind},
     deliver::{Counters, Outgoing, RetryPolicy, http_client, run_channel, shutdown_signal},
     rules::{Candidate, eval_event, eval_periodic},
 };
@@ -91,18 +91,18 @@ pub struct AlertStats {
 
 #[derive(Debug, Default)]
 pub(crate) struct Cooldown {
-    /// `(rule index, subject)` to the time the cooldown ends.
-    until: HashMap<(usize, String), Millis>,
+    /// `(rule name, subject)` to the time the cooldown ends; names survive a reconfigure, indexes do not.
+    until: HashMap<(String, String), Millis>,
     full_prunes: u64,
 }
 
 impl Cooldown {
     /// `true` (and start the cooldown) if `rule`/`subject` may fire at `now`.
-    pub fn allow(&mut self, rule: usize, subject: &str, now: Millis, cooldown_ms: Millis) -> bool {
+    pub fn allow(&mut self, rule: &str, subject: &str, now: Millis, cooldown_ms: Millis) -> bool {
         if cooldown_ms <= 0 {
             return true;
         }
-        let key = (rule, subject.to_owned());
+        let key = (rule.to_owned(), subject.to_owned());
         if self.until.get(&key).is_some_and(|u| now < *u) {
             return false;
         }
@@ -133,20 +133,84 @@ impl Cooldown {
     }
 }
 
+/// Dropping the last handle closes the queue; its worker delivers what is queued, then stops.
 #[derive(Debug)]
 struct ChannelHandle {
-    name: String,
-    kind: ChannelKind,
-    rate_per_min: u32,
-    queue_size: usize,
+    cfg: ChannelConfig,
     tx: mpsc::Sender<Arc<Outgoing>>,
     counters: Arc<Counters>,
 }
 
+/// A channel that needs a worker: its config, queue receiver and counters.
+pub(crate) type NewChannel = (ChannelConfig, mpsc::Receiver<Arc<Outgoing>>, Arc<Counters>);
+
+/// One configuration; `Rule::channel_idx` indexes `channels`.
+#[derive(Debug, Default)]
+struct Active {
+    rules: Vec<Rule>,
+    channels: Vec<Arc<ChannelHandle>>,
+}
+
+impl Active {
+    /// Reuses the handle (queue and worker) of every channel whose name and config are unchanged.
+    fn build(cfg: &AlertsConfig, old: &[Arc<ChannelHandle>]) -> (Self, Vec<NewChannel>) {
+        let mut fresh = Vec::new();
+        let channels = cfg
+            .channels
+            .iter()
+            .map(|c| {
+                if let Some(h) = old.iter().find(|h| h.cfg == *c) {
+                    return Arc::clone(h);
+                }
+                let (tx, rx) = mpsc::channel(c.queue_size);
+                let counters = Arc::new(Counters::default());
+                fresh.push((c.clone(), rx, Arc::clone(&counters)));
+                Arc::new(ChannelHandle {
+                    cfg: c.clone(),
+                    tx,
+                    counters,
+                })
+            })
+            .collect();
+        let active = Self {
+            rules: cfg.rules.clone(),
+            channels,
+        };
+        (active, fresh)
+    }
+
+    fn any_enabled(&self, periodic: bool) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.enabled && r.kind.is_periodic() == periodic)
+    }
+}
+
+/// What a reconfigure needs to start workers for new channels.
+#[derive(Debug)]
+struct Spawner {
+    client: Option<reqwest::Client>,
+    retry: RetryPolicy,
+    shutdown: watch::Receiver<bool>,
+}
+
+impl Spawner {
+    fn start(&self, (cfg, rx, counters): NewChannel) -> JoinHandle<()> {
+        tokio::spawn(run_channel(
+            cfg,
+            rx,
+            counters,
+            self.client.clone(),
+            self.retry,
+            self.shutdown.clone(),
+        ))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Engine {
-    rules: Vec<Rule>,
-    channels: Vec<ChannelHandle>,
+    active: RwLock<Arc<Active>>,
+    spawner: Option<Spawner>,
     cooldown: Mutex<Cooldown>,
     recent: Mutex<VecDeque<FiredAlert>>,
     next_id: AtomicU64,
@@ -167,28 +231,12 @@ fn add(c: &AtomicU64, n: u64) {
 }
 
 impl Engine {
-    /// One queue receiver per channel, same order as `cfg.channels`.
-    pub(crate) fn new(cfg: &AlertsConfig) -> (Self, Vec<mpsc::Receiver<Arc<Outgoing>>>) {
-        let mut receivers = Vec::with_capacity(cfg.channels.len());
-        let channels = cfg
-            .channels
-            .iter()
-            .map(|c| {
-                let (tx, rx) = mpsc::channel(c.queue_size);
-                receivers.push(rx);
-                ChannelHandle {
-                    name: c.name.clone(),
-                    kind: c.kind,
-                    rate_per_min: c.rate_per_min,
-                    queue_size: c.queue_size,
-                    tx,
-                    counters: Arc::new(Counters::default()),
-                }
-            })
-            .collect();
+    /// One new channel per entry of `cfg.channels`, same order.
+    pub(crate) fn new(cfg: &AlertsConfig) -> (Self, Vec<NewChannel>) {
+        let (active, fresh) = Active::build(cfg, &[]);
         let engine = Self {
-            rules: cfg.rules.clone(),
-            channels,
+            active: RwLock::new(Arc::new(active)),
+            spawner: None,
             cooldown: Mutex::new(Cooldown::default()),
             recent: Mutex::new(VecDeque::with_capacity(64)),
             next_id: AtomicU64::new(1),
@@ -199,26 +247,47 @@ impl Engine {
             periodic_runs: AtomicU64::new(0),
             handles: Mutex::new(Vec::new()),
         };
-        (engine, receivers)
+        (engine, fresh)
+    }
+
+    fn snapshot(&self) -> Arc<Active> {
+        Arc::clone(&self.active.read())
+    }
+
+    /// Swaps in `cfg`; returns the channels that need a worker.
+    pub(crate) fn reconfigure(&self, cfg: &AlertsConfig) -> Vec<NewChannel> {
+        let mut active = self.active.write();
+        let (next, fresh) = Active::build(cfg, &active.channels);
+        *active = Arc::new(next);
+        fresh
+    }
+
+    fn wants(&self, periodic: bool) -> bool {
+        self.active.read().any_enabled(periodic)
     }
 
     pub(crate) fn handle_event(&self, store: &Store, ev: &hldl_core::StreamEvent, now: Millis) {
+        let active = self.snapshot();
+        if !active.any_enabled(false) {
+            return;
+        }
         add(&self.events, 1);
-        let found = eval_event(&self.rules, ev, store);
-        self.fire(found, now);
+        let found = eval_event(&active.rules, ev, store);
+        self.fire(&active, found, now);
     }
 
     pub(crate) fn run_periodic(&self, store: &Store, now: Millis) {
+        let active = self.snapshot();
         add(&self.periodic_runs, 1);
-        let found = eval_periodic(&self.rules, store, now);
-        self.fire(found, now);
+        let found = eval_periodic(&active.rules, store, now);
+        self.fire(&active, found, now);
         self.cooldown.lock().prune(now);
     }
 
     /// Never blocks.
-    pub(crate) fn fire(&self, found: Vec<Candidate>, now: Millis) {
+    fn fire(&self, active: &Active, found: Vec<Candidate>, now: Millis) {
         for c in found {
-            let Some(rule) = self.rules.get(c.rule) else {
+            let Some(rule) = active.rules.get(c.rule) else {
                 continue;
             };
             let cooldown_ms = Millis::try_from(rule.cooldown_secs)
@@ -227,7 +296,7 @@ impl Engine {
             if !self
                 .cooldown
                 .lock()
-                .allow(c.rule, &c.subject, now, cooldown_ms)
+                .allow(&rule.name, &c.subject, now, cooldown_ms)
             {
                 add(&self.suppressed, 1);
                 continue;
@@ -253,14 +322,14 @@ impl Engine {
             }
             let out = Arc::new(Outgoing::new(alert, c.message));
             for &i in &rule.channel_idx {
-                let Some(ch) = self.channels.get(i) else {
+                let Some(ch) = active.channels.get(i) else {
                     continue;
                 };
                 match ch.tx.try_send(Arc::clone(&out)) {
                     Ok(()) => add(&ch.counters.enqueued, 1),
                     Err(_) => {
                         add(&ch.counters.dropped, 1);
-                        tracing::warn!(channel = %ch.name, rule = %out.alert.rule, "alert queue full or closed; alert dropped");
+                        tracing::warn!(channel = %ch.cfg.name, rule = %out.alert.rule, "alert queue full or closed; alert dropped");
                     }
                 }
             }
@@ -285,11 +354,12 @@ impl Engine {
             events: load(&self.events),
             periodic_runs: load(&self.periodic_runs),
             channels: self
+                .snapshot()
                 .channels
                 .iter()
                 .map(|c| ChannelStats {
-                    name: c.name.clone(),
-                    kind: c.kind,
+                    name: c.cfg.name.clone(),
+                    kind: c.cfg.kind,
                     enqueued: load(&c.counters.enqueued),
                     delivered: load(&c.counters.delivered),
                     failed: load(&c.counters.failed),
@@ -324,6 +394,7 @@ impl Alerts {
     #[must_use]
     pub fn rules(&self) -> Vec<RuleSummary> {
         self.engine
+            .snapshot()
             .rules
             .iter()
             .map(|r| RuleSummary {
@@ -341,15 +412,37 @@ impl Alerts {
     #[must_use]
     pub fn channels(&self) -> Vec<ChannelSummary> {
         self.engine
+            .snapshot()
             .channels
             .iter()
             .map(|c| ChannelSummary {
-                name: c.name.clone(),
-                kind: c.kind,
-                rate_per_min: c.rate_per_min,
-                queue_size: c.queue_size,
+                name: c.cfg.name.clone(),
+                kind: c.cfg.kind,
+                rate_per_min: c.cfg.rate_per_min,
+                queue_size: c.cfg.queue_size,
             })
             .collect()
+    }
+
+    /// Applies a new configuration without a restart. Channels whose name and settings are
+    /// unchanged keep their queue and worker; a removed or changed channel's worker delivers
+    /// what it already holds, then stops. Cooldowns are kept per rule name. Must be called
+    /// inside a Tokio runtime.
+    pub fn reconfigure(&self, cfg: &AlertsConfig) {
+        let fresh = self.engine.reconfigure(cfg);
+        if let Some(sp) = &self.engine.spawner {
+            for ch in fresh {
+                // Detached: the worker stops on the shutdown signal or when its queue closes.
+                drop(sp.start(ch));
+            }
+        }
+        let active = self.engine.snapshot();
+        tracing::info!(
+            rules = active.rules.len(),
+            enabled = active.rules.iter().filter(|r| r.enabled).count(),
+            channels = active.channels.len(),
+            "alerts reconfigured"
+        );
     }
 
     #[must_use]
@@ -385,8 +478,7 @@ pub(crate) fn spawn_with(
     shutdown: watch::Receiver<bool>,
     timing: Timing,
 ) -> Alerts {
-    let (engine, receivers) = Engine::new(cfg);
-    let engine = Arc::new(engine);
+    let (mut engine, fresh) = Engine::new(cfg);
     let client = match http_client() {
         Ok(c) => Some(c),
         Err(e) => {
@@ -394,42 +486,37 @@ pub(crate) fn spawn_with(
             None
         }
     };
-    let mut handles = Vec::new();
-    for (ch, rx) in cfg.channels.iter().zip(receivers) {
-        let counters = Arc::clone(&engine.channels[handles.len()].counters);
-        handles.push(tokio::spawn(run_channel(
-            ch.clone(),
-            rx,
-            counters,
-            client.clone(),
-            timing.retry,
-            shutdown.clone(),
-        )));
+    let spawner = Spawner {
+        client,
+        retry: timing.retry,
+        shutdown: shutdown.clone(),
+    };
+    let mut handles: Vec<JoinHandle<()>> = fresh.into_iter().map(|c| spawner.start(c)).collect();
+    engine.spawner = Some(spawner);
+    let engine = Arc::new(engine);
+    // Both loops always run so a reconfigure can add either kind of rule; each skips work while it has no rule.
+    let rx = store.subscribe();
+    handles.push(tokio::spawn(event_loop(
+        Arc::clone(&engine),
+        Arc::clone(&store),
+        rx,
+        shutdown.clone(),
+    )));
+    handles.push(tokio::spawn(periodic_loop(
+        Arc::clone(&engine),
+        Arc::clone(&store),
+        timing.periodic,
+        shutdown,
+    )));
+    {
+        let active = engine.snapshot();
+        tracing::info!(
+            rules = active.rules.len(),
+            enabled = active.rules.iter().filter(|r| r.enabled).count(),
+            channels = active.channels.len(),
+            "alerts engine started"
+        );
     }
-    let enabled = || engine.rules.iter().filter(|r| r.enabled);
-    if enabled().any(|r| !r.kind.is_periodic()) {
-        let rx = store.subscribe();
-        handles.push(tokio::spawn(event_loop(
-            Arc::clone(&engine),
-            Arc::clone(&store),
-            rx,
-            shutdown.clone(),
-        )));
-    }
-    if enabled().any(|r| r.kind.is_periodic()) {
-        handles.push(tokio::spawn(periodic_loop(
-            Arc::clone(&engine),
-            Arc::clone(&store),
-            timing.periodic,
-            shutdown,
-        )));
-    }
-    tracing::info!(
-        rules = engine.rules.len(),
-        enabled = enabled().count(),
-        channels = engine.channels.len(),
-        "alerts engine started"
-    );
     *engine.handles.lock() = handles;
     Alerts { engine }
 }
@@ -471,6 +558,9 @@ async fn periodic_loop(
             () = shutdown_signal(&mut shutdown) => return,
             _ = tick.tick() => {}
         }
+        if !engine.wants(true) {
+            continue;
+        }
         let (e, s) = (Arc::clone(&engine), Arc::clone(&store));
         if let Err(err) = tokio::task::spawn_blocking(move || e.run_periodic(&s, now_ms())).await {
             tracing::error!(error = %err, "alerts: periodic evaluation panicked");
@@ -493,7 +583,8 @@ mod tests {
     };
 
     fn engine(rules: &str) -> (Engine, Vec<mpsc::Receiver<Arc<Outgoing>>>) {
-        Engine::new(&parse(rules).unwrap())
+        let (e, fresh) = Engine::new(&parse(rules).unwrap());
+        (e, fresh.into_iter().map(|(_, rx, _)| rx).collect())
     }
 
     const LIQ_RULE: &str = "[[rule]]\nname = \"l\"\nkind = \"liquidation\"\nchannels = [\"tg\", \"hook\"]\ncooldown_secs = 60\n";
@@ -505,13 +596,13 @@ mod tests {
     #[test]
     fn cooldown_is_per_rule_and_subject() {
         let mut c = Cooldown::default();
-        assert!(c.allow(0, "BTC", 0, 1_000));
-        assert!(!c.allow(0, "BTC", 999, 1_000));
-        assert!(c.allow(0, "ETH", 999, 1_000), "other subject");
-        assert!(c.allow(1, "BTC", 999, 1_000), "other rule");
-        assert!(c.allow(0, "BTC", 1_000, 1_000), "cooldown over");
+        assert!(c.allow("a", "BTC", 0, 1_000));
+        assert!(!c.allow("a", "BTC", 999, 1_000));
+        assert!(c.allow("a", "ETH", 999, 1_000), "other subject");
+        assert!(c.allow("b", "BTC", 999, 1_000), "other rule");
+        assert!(c.allow("a", "BTC", 1_000, 1_000), "cooldown over");
         assert!(
-            c.allow(2, "X", 0, 0) && c.allow(2, "X", 0, 0),
+            c.allow("c", "X", 0, 0) && c.allow("c", "X", 0, 0),
             "zero cooldown"
         );
         assert_eq!(c.len(), 3, "zero-cooldown fires are not stored");
@@ -524,7 +615,7 @@ mod tests {
         let mut c = Cooldown::default();
         for i in 0..(COOLDOWN_MAX + 500) {
             let now = Millis::try_from(i).unwrap();
-            assert!(c.allow(0, &i.to_string(), now, 1_000_000));
+            assert!(c.allow("r", &i.to_string(), now, 1_000_000));
         }
         assert!(c.len() <= COOLDOWN_MAX, "{}", c.len());
     }
@@ -535,7 +626,7 @@ mod tests {
         let mut i: usize = 0;
         let mut insert = |c: &mut Cooldown| {
             let now = Millis::try_from(i).unwrap();
-            assert!(c.allow(0, &i.to_string(), now, 10_000_000));
+            assert!(c.allow("r", &i.to_string(), now, 10_000_000));
             i += 1;
         };
         for _ in 0..COOLDOWN_MAX {
@@ -554,8 +645,8 @@ mod tests {
         assert_eq!(c.full_prunes, 2);
         assert_eq!(c.len(), COOLDOWN_LOW);
         let last = (i - 1).to_string();
-        assert!(c.until.contains_key(&(0, last)));
-        assert!(!c.until.contains_key(&(0, "0".to_owned())));
+        assert!(c.until.contains_key(&("r".to_owned(), last)));
+        assert!(!c.until.contains_key(&("r".to_owned(), "0".to_owned())));
     }
 
     #[test]
@@ -694,7 +785,11 @@ mod tests {
         assert_eq!(alerts.recent(5).len(), 1);
 
         let handles = alerts.clone().handles();
-        assert_eq!(handles.len(), 2, "one channel worker and the event loop");
+        assert_eq!(
+            handles.len(),
+            3,
+            "one channel worker, the event loop and the periodic loop"
+        );
         assert!(alerts.clone().handles().is_empty(), "taken once");
         tx.send(true).unwrap();
         for h in handles {
@@ -703,6 +798,58 @@ mod tests {
                 .expect("task stops on shutdown")
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn reconfigure_adds_a_channel_and_keeps_unchanged_ones() {
+        let (a, seen_a) = stub(vec![(200, vec![], "{}".to_owned())]);
+        let (b, seen_b) = stub(vec![(200, vec![], "{}".to_owned())]);
+        let env = |k: &str| match k {
+            "A" => Some(format!("{a}/a")),
+            "B" => Some(format!("{b}/b")),
+            _ => None,
+        };
+        let one = "[[channel]]\nname = \"w\"\nkind = \"webhook\"\nurl_env = \"A\"\n\
+                   [[rule]]\nname = \"l\"\nkind = \"liquidation\"\nchannels = [\"w\"]\ncooldown_secs = 0\n";
+        let two = "[[channel]]\nname = \"w\"\nkind = \"webhook\"\nurl_env = \"A\"\n\
+                   [[channel]]\nname = \"w2\"\nkind = \"webhook\"\nurl_env = \"B\"\n\
+                   [[rule]]\nname = \"l\"\nkind = \"liquidation\"\nchannels = [\"w\", \"w2\"]\ncooldown_secs = 0\n";
+        let s = Arc::new(store());
+        let (tx, rx) = watch::channel(false);
+        let alerts = spawn_with(
+            Arc::clone(&s),
+            &AlertsConfig::parse_with_env(one, env).unwrap(),
+            rx,
+            fast_timing(),
+        );
+        s.ingest_liquidation(liq("BTC", Side::Long, 1e6, Exchange::Hyperliquid));
+        wait_for(|| alerts.stats().channels[0].delivered == 1).await;
+
+        alerts.reconfigure(&AlertsConfig::parse_with_env(two, env).unwrap());
+        let names: Vec<String> = alerts.channels().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["w", "w2"]);
+        assert_eq!(
+            alerts.stats().channels[0].enqueued,
+            1,
+            "the unchanged channel keeps its queue, worker and counters"
+        );
+        s.ingest_liquidation(liq("ETH", Side::Long, 1e6, Exchange::Hyperliquid));
+        wait_for(|| {
+            let st = alerts.stats();
+            st.channels[0].delivered == 2 && st.channels[1].delivered == 1
+        })
+        .await;
+        assert_eq!(seen_a.lock().unwrap().len(), 2);
+        let body: serde_json::Value =
+            serde_json::from_str(&seen_b.lock().unwrap()[0].body).unwrap();
+        assert_eq!(body["subject"], "hyperliquid:ETH:long");
+
+        alerts.reconfigure(&AlertsConfig::default());
+        assert!(alerts.rules().is_empty() && alerts.stats().channels.is_empty());
+        s.ingest_liquidation(liq("SOL", Side::Long, 1e6, Exchange::Hyperliquid));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(alerts.stats().fired, 2, "no rule left to fire");
+        tx.send(true).unwrap();
     }
 
     #[tokio::test]
@@ -718,8 +865,8 @@ mod tests {
         let handles = alerts.clone().handles();
         assert_eq!(
             handles.len(),
-            4,
-            "three channel workers and the periodic loop"
+            5,
+            "three channel workers, the event loop and the periodic loop"
         );
         drop(tx);
         for h in handles {
