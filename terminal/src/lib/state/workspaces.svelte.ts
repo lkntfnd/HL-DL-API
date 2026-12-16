@@ -2,7 +2,19 @@ import type { SettingValue } from '../panels/define';
 import type { PanelKind } from '../panels/registry';
 import type { Direction, SplitDir } from './layout';
 import type { LinkColor } from './links';
-import { defaultWorkspaces, findPreset, PRESETS, presetWorkspace } from './presets';
+import {
+  addImported,
+  buildExport,
+  createWorkspace,
+  MAX_WORKSPACES,
+  moveWorkspace,
+  parseImport,
+  removeWorkspace,
+  renameWorkspace,
+  restoreWorkspace,
+  type Removed,
+} from './manage';
+import { defaultWorkspaces, findPreset, type PresetName } from './presets';
 import {
   closePanel,
   focusPanel,
@@ -21,12 +33,15 @@ import {
 
 const STORAGE_KEY = 'hldl.workspaces';
 const SAVE_DELAY_MS = 300;
-export const MAX_WORKSPACES = 12;
+const UNDO_MS = 10_000;
 
 class WorkspaceStore {
   workspaces = $state.raw<Workspace[]>(defaultWorkspaces());
   activeId = $state('overview');
   notice = $state<string | null>(null);
+  undoable = $state(false);
+  #closed: Removed | null = null;
+  #undoTimer: ReturnType<typeof setTimeout> | null = null;
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   get active(): Workspace {
@@ -138,16 +153,128 @@ class WorkspaceStore {
       const names = this.workspaces.map((w) => w.name).join(', ');
       return `No workspace named ${name}. Open one of: ${names}.`;
     }
-    if (this.workspaces.length >= MAX_WORKSPACES) {
-      return `At most ${MAX_WORKSPACES} workspaces fit; close one first.`;
-    }
-    const id = `${preset}-${Date.now().toString(36)}`;
-    this.workspaces = [...this.workspaces, presetWorkspace(preset, id, PRESETS[preset].name)];
-    this.activate(id);
+    return this.create(preset);
+  }
+
+  /** Adds a workspace from a preset, or a blank one with a single quote monitor. */
+  create(preset: PresetName | null): string | null {
+    const made = createWorkspace(this.workspaces, preset, Date.now());
+    if (!made.ok) return made.error;
+    this.workspaces = made.workspaces;
+    this.activate(made.workspace.id);
+    this.#save();
     return null;
   }
 
+  rename(id: string, raw: string): string | null {
+    const renamed = renameWorkspace(this.workspaces, id, raw);
+    if (!renamed.ok) return renamed.error;
+    this.workspaces = renamed.workspaces;
+    this.#save();
+    return null;
+  }
+
+  closeWorkspace(id = this.activeId): string | null {
+    const removed = removeWorkspace(this.workspaces, this.activeId, id);
+    if (!removed.ok) return removed.error;
+    this.workspaces = removed.workspaces;
+    this.activeId = removed.activeId;
+    this.#closed = removed.removed;
+    this.undoable = true;
+    this.notice = `Closed workspace ${removed.removed.workspace.name}.`;
+    this.#armUndo();
+    this.#save();
+    return null;
+  }
+
+  /** Returns the id of the restored workspace, or null when there is nothing to restore. */
+  undoClose(): string | null {
+    const closed = this.#closed;
+    if (!closed) return null;
+    const restored = restoreWorkspace(this.workspaces, this.activeId, closed, Date.now());
+    if (!restored.ok) {
+      this.#clearUndo();
+      this.notice = restored.error;
+      return null;
+    }
+    const before = new Set(this.workspaces.map((w) => w.id));
+    this.workspaces = restored.workspaces;
+    this.activeId = restored.activeId;
+    this.#clearUndo();
+    this.notice = `Restored workspace ${closed.workspace.name}.`;
+    this.#save();
+    return restored.workspaces.find((w) => !before.has(w.id))?.id ?? null;
+  }
+
+  pauseUndo(): void {
+    if (this.#undoTimer !== null) clearTimeout(this.#undoTimer);
+    this.#undoTimer = null;
+  }
+
+  resumeUndo(): void {
+    if (this.undoable) this.#armUndo();
+  }
+
+  #armUndo(): void {
+    this.pauseUndo();
+    this.#undoTimer = setTimeout(() => {
+      this.#clearUndo();
+      this.notice = null;
+    }, UNDO_MS);
+  }
+
+  #clearUndo(): void {
+    this.pauseUndo();
+    this.#closed = null;
+    this.undoable = false;
+  }
+
+  /** Moves a workspace to `to`; returns its new index, or -1 when it does not exist. */
+  move(id: string, to: number): number {
+    const moved = moveWorkspace(this.workspaces, id, to);
+    if (moved.index >= 0 && moved.workspaces.some((w, i) => w !== this.workspaces[i])) {
+      this.workspaces = moved.workspaces;
+      this.#save();
+    }
+    return moved.index;
+  }
+
+  exportText(all: boolean): { text: string; name: string } {
+    const list = all ? this.workspaces : [this.active];
+    const slug = this.active.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    return {
+      text: `${JSON.stringify(buildExport(list), null, 2)}\n`,
+      name: all ? 'hldl-workspaces.json' : `hldl-workspace-${slug || 'export'}.json`,
+    };
+  }
+
+  importText(text: string): void {
+    const parsed = parseImport(text);
+    if (!parsed.ok) return this.say(parsed.error);
+    const merged = addImported(this.workspaces, parsed.workspaces, Date.now());
+    if (merged.added.length === 0) {
+      return this.say(`At most ${MAX_WORKSPACES} workspaces fit; close one first.`);
+    }
+    this.workspaces = merged.workspaces;
+    this.activate(merged.added[0]!.id);
+    this.#save();
+    const count = merged.added.length;
+    const rest = parsed.skipped + merged.left;
+    this.say(
+      `Imported ${count} ${count === 1 ? 'workspace' : 'workspaces'}${rest > 0 ? `; ${rest} not imported (invalid or no room)` : ''}.`,
+    );
+  }
+
+  say(message: string): void {
+    this.#clearUndo();
+    this.notice = message;
+  }
+
   dismissNotice(): void {
+    this.#clearUndo();
     this.notice = null;
   }
 }

@@ -1,12 +1,4 @@
-/**
- * Priority fitting for one-line rows (toolbars, title bars, readouts).
- *
- * Inside a row given `{@attach fit}`, an element with `data-fit="N"` is hidden whole from step N
- * on, and an element with `data-fit-alt="N"` (a compact stand-in) is shown only from step N on.
- * The row takes the lowest step at which neither it nor any `[data-fit-box]` inside it overflows,
- * so nothing is ever cut mid-glyph or drawn over a neighbour.
- */
-
+// Elements with data-fit="N" hide whole from step N on; data-fit-alt="N" stand-ins show from N on.
 export function fitStep(steps: readonly number[], overflowsAt: (step: number) => boolean): number {
   let chosen = 0;
   for (const step of [0, ...steps]) {

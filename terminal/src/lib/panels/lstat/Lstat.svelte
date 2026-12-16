@@ -132,6 +132,7 @@
         { value: 'short', label: 'SHORTS' },
       ]}
       onchange={(measure) => workspaces.updateSettings(panel.id, { measure })}
+      fit={2}
     />
   {/snippet}
   {#snippet children()}

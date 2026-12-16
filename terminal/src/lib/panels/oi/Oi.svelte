@@ -145,6 +145,7 @@
         { value: 'market', label: 'ALL', title: 'Open interest change of every coin' },
       ]}
       onchange={(v) => (marketPick = v === 'market')}
+      fit={3}
     />
     {#if market}
       <Seg
@@ -152,6 +153,7 @@
         value={settings.window}
         options={OI_WINDOWS.map((w) => ({ value: w, label: w.toUpperCase() }))}
         onchange={(window) => workspaces.updateSettings(panel.id, { window })}
+        fit={2}
       />
     {:else}
       <Seg
@@ -159,6 +161,7 @@
         value={settings.hours}
         options={OI_HOURS.map((h) => ({ value: h, label: `${h}H` }))}
         onchange={(hours) => workspaces.updateSettings(panel.id, { hours })}
+        fit={2}
       />
     {/if}
   {/snippet}

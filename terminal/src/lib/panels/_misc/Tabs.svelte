@@ -5,9 +5,11 @@
     tabs: readonly { id: string; label: string }[];
     value: string;
     onselect: (id: string) => void;
+    /** Fit step at which the tabs give way to a compact select (see lib/ui/fit.ts). */
+    fit?: number;
   }
 
-  let { label, idPrefix, tabs, value, onselect }: Props = $props();
+  let { label, idPrefix, tabs, value, onselect, fit }: Props = $props();
 
   function onKey(e: KeyboardEvent, index: number) {
     const last = tabs.length - 1;
@@ -26,7 +28,7 @@
   }
 </script>
 
-<div class="tabs" role="tablist" aria-label={label}>
+<div class="tabs" role="tablist" aria-label={label} data-fit={fit}>
   {#each tabs as tab, i (tab.id)}
     <button
       type="button"
@@ -42,6 +44,18 @@
     </button>
   {/each}
 </div>
+{#if fit !== undefined}
+  <select
+    aria-label={label}
+    data-fit-alt={fit}
+    {value}
+    onchange={(e) => onselect(e.currentTarget.value)}
+  >
+    {#each tabs as tab (tab.id)}
+      <option value={tab.id}>{tab.label}</option>
+    {/each}
+  </select>
+{/if}
 
 <style>
   .tabs {
@@ -71,5 +85,23 @@
   }
   button:hover {
     border-color: currentColor;
+  }
+  select {
+    height: calc(var(--bar-h) - 6px);
+    padding: 0 var(--space-1);
+    background: transparent;
+    border: 1px solid currentColor;
+    color: inherit;
+    font-size: var(--fs-2);
+    font-weight: 700;
+  }
+  select:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  option {
+    background: var(--panel);
+    color: var(--text);
+    font-weight: 400;
   }
 </style>

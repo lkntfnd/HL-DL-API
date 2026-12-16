@@ -28,11 +28,7 @@ export function collidingTicks(
   return ticks.filter((y) => Math.abs(y - label) < reach);
 }
 
-/**
- * Blanks every price-axis tick label that the series' last-value label would overlap, so a tick
- * shows whole or not at all. Lightweight-charts has no option for this, and paints this view after
- * the ticks and before the labels.
- */
+// Lightweight-charts has no tick collision handling; this blanks ticks the last-value label would cover.
 export class TickClearance implements ISeriesPrimitive<Time> {
   #prices: readonly number[] = [];
   #series: ISeriesApi<SeriesType> | null = null;

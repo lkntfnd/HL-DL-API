@@ -135,12 +135,14 @@
         { value: 'hourly', label: '1H', title: 'Percent an hour' },
       ]}
       onchange={(unit) => save({ unit })}
+      fit={3}
     />
     <Seg
       label="Sort"
       value={SORT_MODES.some((m) => m.value === sort.key) ? sort.key : ''}
       options={SORT_MODES}
       onchange={(key) => save({ sortKey: key, sortDir: 'desc' })}
+      fit={2}
     />
   {/snippet}
   {#snippet children()}

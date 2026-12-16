@@ -103,6 +103,7 @@
       tabs={TABS}
       value={tab}
       onselect={setTab}
+      fit={2}
     />
   {/snippet}
   {#snippet children()}

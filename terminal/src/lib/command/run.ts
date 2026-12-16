@@ -1,6 +1,7 @@
 import { panelDef } from '../panels/registry';
 import { ui } from '../shell/ui.svelte';
 import { auth } from '../state/auth.svelte';
+import { exportWorkspaces, pickWorkspaceFile } from '../state/transfer';
 import { workspaces } from '../state/workspaces.svelte';
 import type { Command } from './parse';
 
@@ -51,6 +52,26 @@ export function runCommand(command: Command): RunResult {
       return workspaces.close()
         ? done('CLOSE')
         : refuse('The last panel of a workspace stays open.');
+    case 'new': {
+      const problem = workspaces.create(command.preset);
+      return problem ? refuse(problem) : done(`NEW ${workspaces.active.name}`);
+    }
+    case 'rename': {
+      const problem = workspaces.rename(workspaces.activeId, command.name);
+      return problem ? refuse(problem) : done(`RENAME ${workspaces.active.name}`);
+    }
+    case 'close-workspace': {
+      const name = workspaces.active.name;
+      const problem = workspaces.closeWorkspace();
+      return problem ? refuse(problem) : done(`CLOSE WS ${name}. UNDO restores it for 10 seconds`);
+    }
+    case 'undo':
+      return workspaces.undoClose() ? done('UNDO') : refuse('No closed workspace to restore.');
+    case 'export':
+      return done(`EXPORT ${exportWorkspaces(command.all)}`);
+    case 'import':
+      pickWorkspaceFile();
+      return done('IMPORT: choose a file');
     case 'key':
       ui.keyPrompt = true;
       return done('KEY');

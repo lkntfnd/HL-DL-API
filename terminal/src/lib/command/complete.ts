@@ -1,5 +1,6 @@
 import { PANEL_KINDS, panelDef } from '../panels/registry';
 import { LINK_COLORS } from '../state/links';
+import { PRESET_NAMES, PRESETS } from '../state/presets';
 import { KEYWORDS, type Keyword, resolveCoin, type ParseContext } from './parse';
 
 export interface Completion {
@@ -51,6 +52,14 @@ function candidatesFor(previous: string[], ctx: CompleteContext): Candidate[] {
       detail: label === 'NONE' ? 'unlink' : 'link group',
     }));
   }
+  if (head === 'NEW') {
+    return [
+      { label: 'BLANK', detail: 'one quote monitor' },
+      ...PRESET_NAMES.map((p) => ({ label: PRESETS[p].name, detail: 'preset' })),
+    ];
+  }
+  if (head === 'CLOSE') return [{ label: 'WS', detail: 'close the workspace' }];
+  if (head === 'EXPORT') return [{ label: 'ALL', detail: 'every workspace' }];
   if (head === 'SPLIT') {
     return [
       { label: 'H', detail: 'new panel to the right' },

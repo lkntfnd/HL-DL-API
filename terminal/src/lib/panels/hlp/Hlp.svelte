@@ -130,6 +130,7 @@
       value={hours}
       options={HLP_HOURS.map((h) => ({ value: h, label: h < 72 ? `${h}H` : `${h / 24}D` }))}
       onchange={(h) => workspaces.updateSettings(panel.id, { hours: h })}
+      fit={2}
     />
   {/snippet}
   {#snippet children()}

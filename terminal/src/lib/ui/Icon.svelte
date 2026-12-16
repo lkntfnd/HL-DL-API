@@ -1,5 +1,6 @@
 <script lang="ts">
-  type Name = 'settings' | 'split-right' | 'split-below' | 'close' | 'sort-asc' | 'sort-desc';
+  type Name =
+    'settings' | 'split-right' | 'split-below' | 'close' | 'plus' | 'sort-asc' | 'sort-desc';
   let { name }: { name: Name } = $props();
 </script>
 
@@ -10,6 +11,8 @@
     <path d="M1.5 1.5h9v9h-9zM6 1.5v9" />
   {:else if name === 'split-below'}
     <path d="M1.5 1.5h9v9h-9zM1.5 6h9" />
+  {:else if name === 'plus'}
+    <path d="M6 1.5v9M1.5 6h9" />
   {:else if name === 'sort-asc'}
     <path class="solid" d="M2.5 8.5h7L6 3z" />
   {:else if name === 'sort-desc'}

@@ -176,6 +176,7 @@
         { value: 'rankings', label: 'WALLETS' },
       ]}
       onchange={(tab) => save({ tab })}
+      fit={3}
     />
     {#if onSignals}
       <Seg
@@ -183,6 +184,7 @@
         value={settings.window}
         options={SIGNAL_WINDOWS.map((w) => ({ value: w, label: w.toUpperCase() }))}
         onchange={(window) => save({ window })}
+        fit={2}
       />
     {:else}
       <Seg
@@ -193,6 +195,7 @@
           { value: 'dumb', label: 'DUMB', title: 'Bottom wallets by 30-day PnL' },
         ]}
         onchange={(cohort) => save({ cohort })}
+        fit={2}
       />
     {/if}
   {/snippet}

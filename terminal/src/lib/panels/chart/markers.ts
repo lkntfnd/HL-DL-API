@@ -81,10 +81,7 @@ export function markerPx(spacing: number, size: number): number {
   return Math.ceil(Math.min(Math.max(spacing, 12), 30) * size) + 2;
 }
 
-// One marker per bar and side. Markers on a side never overlap: the largest print in a crowd keeps
-// its marker and the rest stay in the readout. Each marker sits above the highest high (or below the
-// lowest low) of every bar it or its label spans, so no candle, the newest included, is covered.
-// Text goes on the largest prints first, `labelPx` apart and never on the newest bars it would span.
+// One marker per bar and side; crowded smaller prints stay in the readout, and markers clear every candle they span.
 export function buildMarkers(
   events: Iterable<ChartEvent>,
   intervalMs: number,

@@ -34,6 +34,15 @@
     ['?', 'Show or hide this sheet (single-key shortcut)'],
   ];
 
+  const tabKeys: [string, string][] = [
+    ['Left / Right', 'Switch workspace; Home and End jump to the first or last'],
+    ['F2', 'Rename the workspace. Enter saves, Esc cancels. Double-click does the same'],
+    ['Alt Shift + arrows', 'Move the focused tab left or right. Dragging a tab works too'],
+    ['+ button', 'New workspace from a preset or blank. NEW does the same'],
+    ['Close button', 'Close the workspace; Undo in the status line lasts 10 seconds'],
+    ['EXPORT, IMPORT', 'Save workspaces to a JSON file, or add them from one (up to 256 KiB)'],
+  ];
+
   const rowKeys: [string, string][] = [
     ['Up / Down', 'Move between rows'],
     ['Page Up / Down', 'Move ten rows'],
@@ -70,6 +79,15 @@
         />
         Single-key shortcuts. Off: use Ctrl K for the command line, HELP or the KEYS button for this sheet.
       </label>
+    </section>
+    <section aria-labelledby="help-tabs">
+      <h3 id="help-tabs">Keys on a workspace tab</h3>
+      <dl>
+        {#each tabKeys as [key, action] (key)}
+          <dt>{key}</dt>
+          <dd>{action}</dd>
+        {/each}
+      </dl>
     </section>
     <section aria-labelledby="help-rows">
       <h3 id="help-rows">Keys in a focused table row</h3>
@@ -162,7 +180,7 @@
   }
   dl {
     display: grid;
-    grid-template-columns: 14ch 1fr;
+    grid-template-columns: 19ch 1fr;
     gap: var(--space-2) var(--space-5);
     margin: 0;
   }

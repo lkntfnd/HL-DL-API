@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { stream } from '../api/stream.svelte';
   import { clock } from '../data/clock.svelte';
   import { useResource } from '../data/resource.svelte';
@@ -29,6 +30,13 @@
   const streamTone = $derived(
     stream.status.phase === 'open' ? 'ok' : stream.status.phase === 'idle' ? 'quiet' : 'warn',
   );
+  async function undo() {
+    const id = workspaces.undoClose();
+    if (id === null) return;
+    await tick();
+    document.getElementById(`tab-${id}`)?.focus();
+  }
+
   const budget = $derived.by(() => {
     const data = status.data;
     if (!data) return status.error ? 'HL BUDGET unknown' : 'HL BUDGET --';
@@ -52,9 +60,20 @@
   {#if status.data}
     <span class="item">SERVER {status.data.status.toUpperCase()} v{status.data.version}</span>
   {/if}
-  <span class="item notice" data-tone="warn" role="status">
+  <span
+    class="item notice"
+    data-tone="warn"
+    role="status"
+    onmouseenter={() => workspaces.pauseUndo()}
+    onmouseleave={() => workspaces.resumeUndo()}
+    onfocusin={() => workspaces.pauseUndo()}
+    onfocusout={() => workspaces.resumeUndo()}
+  >
     {#if workspaces.notice}
       {workspaces.notice}
+      {#if workspaces.undoable}
+        <button type="button" onclick={undo}>Undo</button>
+      {/if}
       <button type="button" onclick={() => workspaces.dismissNotice()}>Dismiss</button>
     {/if}
   </span>

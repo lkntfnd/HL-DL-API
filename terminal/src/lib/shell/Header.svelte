@@ -2,11 +2,9 @@
   import { clock } from '../data/clock.svelte';
   import { useResource } from '../data/resource.svelte';
   import { utcTime } from '../format';
-  import { shortName } from '../state/presets';
-  import { workspaces } from '../state/workspaces.svelte';
-  import { fit } from '../ui/fit';
   import CommandLine from './CommandLine.svelte';
   import { feedStatuses } from './health';
+  import WorkspaceTabs from './WorkspaceTabs.svelte';
 
   const health = useResource(() => ({ endpoint: '/health' }), { everyMs: 10_000 });
   const feeds = $derived(feedStatuses(health.data?.feeds ?? [], clock.now));
@@ -19,57 +17,13 @@
       .map((f) => `${f.label} ${f.state === 'down' ? 'disconnected' : 'silent'}`)
       .join(', ')}.`;
   });
-
-  let tabRow = $state<HTMLElement>();
-  $effect(() => {
-    const id = workspaces.activeId;
-    const row = tabRow;
-    if (!row) return;
-    requestAnimationFrame(() =>
-      row
-        .querySelector(`#tab-${CSS.escape(id)}`)
-        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-    );
-  });
-
-  function onTabKey(e: KeyboardEvent, index: number) {
-    const list = workspaces.workspaces;
-    let next: number | null = null;
-    if (e.key === 'ArrowRight') next = (index + 1) % list.length;
-    else if (e.key === 'ArrowLeft') next = (index - 1 + list.length) % list.length;
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = list.length - 1;
-    if (next === null) return;
-    e.preventDefault();
-    const target = list[next];
-    if (!target) return;
-    workspaces.activate(target.id);
-    document.getElementById(`tab-${target.id}`)?.focus();
-  }
 </script>
 
 <header class="header">
   <div class="command-slot">
     <CommandLine />
   </div>
-  <div class="tabs" role="tablist" aria-label="Workspaces" bind:this={tabRow} {@attach fit}>
-    {#each workspaces.workspaces as ws, i (ws.id)}
-      <button
-        type="button"
-        role="tab"
-        id="tab-{ws.id}"
-        aria-selected={ws.id === workspaces.activeId}
-        aria-controls="workspace"
-        aria-label={ws.name}
-        title={ws.name}
-        tabindex={ws.id === workspaces.activeId ? 0 : -1}
-        onclick={() => workspaces.activate(ws.id)}
-        onkeydown={(e) => onTabKey(e, i)}
-      >
-        <span data-fit="1">{ws.name}</span><span data-fit-alt="1">{shortName(ws.name)}</span>
-      </button>
-    {/each}
-  </div>
+  <WorkspaceTabs />
   <time class="clock" datetime={new Date(clock.now).toISOString()}>
     {utcTime(clock.now)} UTC
   </time>
@@ -95,7 +49,7 @@
 <style>
   .header {
     display: grid;
-    grid-template-columns: minmax(20rem, 2fr) minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(20rem, 1fr) minmax(0, 1fr) auto auto;
     align-items: stretch;
     gap: var(--space-5);
     height: calc(var(--bar-h) + 6px);
@@ -105,34 +59,6 @@
   }
   .command-slot {
     min-width: 0;
-  }
-  .tabs {
-    display: flex;
-    align-items: stretch;
-    gap: var(--space-1);
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  [role='tab'] {
-    flex: 0 0 auto;
-    padding: 0 var(--space-4);
-    background: transparent;
-    border: 1px solid var(--rule);
-    color: var(--text-2);
-  }
-  [role='tab']:hover {
-    color: var(--amber);
-    border-color: var(--amber-dim);
-  }
-  [role='tab'][aria-selected='true'] {
-    background: var(--amber);
-    border-color: var(--amber);
-    color: var(--on-amber);
-    font-weight: 700;
-  }
-  [role='tab'][aria-selected='true']:focus-visible {
-    outline-color: var(--on-amber);
   }
   .clock {
     display: flex;

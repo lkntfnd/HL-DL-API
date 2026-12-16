@@ -30,6 +30,16 @@ describe('parseCommand', () => {
     ['SPLIT H', { type: 'split', dir: 'row' }],
     ['split v', { type: 'split', dir: 'col' }],
     ['CLOSE', { type: 'close' }],
+    ['close ws', { type: 'close-workspace' }],
+    ['CLOSE WORKSPACE', { type: 'close-workspace' }],
+    ['NEW', { type: 'new', preset: null }],
+    ['new blank', { type: 'new', preset: null }],
+    ['new whales', { type: 'new', preset: 'whales' }],
+    ['RENAME  My   Desk ', { type: 'rename', name: 'My Desk' }],
+    ['UNDO', { type: 'undo' }],
+    ['EXPORT', { type: 'export', all: false }],
+    ['export all', { type: 'export', all: true }],
+    ['IMPORT', { type: 'import' }],
     ['KEY', { type: 'key' }],
     ['LOGOUT', { type: 'logout' }],
     [
@@ -49,7 +59,11 @@ describe('parseCommand', () => {
     ['SPLIT X', 'Use SPLIT H for a panel to the right or SPLIT V for one below.'],
     ['LINK teal', 'teal is not a link colour. Use AMBER, CYAN, MAGENTA, LIME or NONE.'],
     ['WALLET 0x123', 'A wallet address is 0x followed by 40 hex characters.'],
-    ['CLOSE now', 'CLOSE takes no arguments.'],
+    ['CLOSE now', 'Use CLOSE for the panel or CLOSE WS for the workspace.'],
+    ['NEW nope', 'Use NEW BLANK or NEW with a preset: Overview, Liquidations, Whales or Scalper.'],
+    ['RENAME', 'Name the workspace: RENAME <name>.'],
+    ['EXPORT some', 'Use EXPORT for this workspace or EXPORT ALL.'],
+    ['IMPORT now', 'IMPORT takes no arguments.'],
     ['LAYOUT', 'Name a workspace: LAYOUT <name>.'],
     ['BTC-PERP', 'BTC-PERP is not a known coin or function. Type HELP for the list.'],
   ])('rejects %j', (input, error) => {
@@ -103,6 +117,10 @@ describe('complete', () => {
     expect(labels('LINK ')).toEqual(['AMBER', 'CYAN', 'MAGENTA', 'LIME', 'NONE']);
     expect(labels('split ')).toEqual(['H', 'V']);
     expect(labels('LAYOUT wh')).toEqual(['Whales']);
+    expect(labels('NEW ')).toEqual(['BLANK', 'Overview', 'Liquidations', 'Whales', 'Scalper']);
+    expect(labels('new sc')).toEqual(['Scalper']);
+    expect(labels('CLOSE ')).toEqual(['WS']);
+    expect(labels('export ')).toEqual(['ALL']);
   });
 
   it('builds the full input for the chosen completion', () => {

@@ -1,5 +1,7 @@
 import { kindForMnemonic, panelDef, type PanelKind } from '../panels/registry';
 import type { SplitDir } from '../state/layout';
+import { presetFromWord } from '../state/manage';
+import type { PresetName } from '../state/presets';
 import { isCoin, LINK_COLORS, type LinkColor, normalizeCoin } from '../state/links';
 
 export type Command =
@@ -11,6 +13,12 @@ export type Command =
   | { type: 'wallet'; address: string }
   | { type: 'split'; dir: SplitDir }
   | { type: 'close' }
+  | { type: 'new'; preset: PresetName | null }
+  | { type: 'rename'; name: string }
+  | { type: 'close-workspace' }
+  | { type: 'undo' }
+  | { type: 'export'; all: boolean }
+  | { type: 'import' }
   | { type: 'key' }
   | { type: 'logout' };
 
@@ -26,7 +34,12 @@ export const KEYWORDS = {
   LINK: 'Link group of the focused panel: LINK AMBER|CYAN|MAGENTA|LIME|NONE',
   WALLET: 'Inspect a wallet: WALLET 0x...',
   SPLIT: 'Split the focused panel: SPLIT H (right) or SPLIT V (below)',
-  CLOSE: 'Close the focused panel',
+  CLOSE: 'Close the focused panel; CLOSE WS closes the workspace',
+  NEW: 'New workspace: NEW <preset> or NEW BLANK',
+  RENAME: 'Rename the workspace: RENAME <name>',
+  UNDO: 'Reopen the workspace closed in the last 10 seconds',
+  EXPORT: 'Download the workspace as JSON; EXPORT ALL for every workspace',
+  IMPORT: 'Add workspaces from an exported JSON file',
   KEY: 'Enter a different API key',
   LOGOUT: 'Forget the API key on this device',
 } as const;
@@ -67,8 +80,35 @@ function parseKeyword(word: Keyword, rest: string[]): ParseResult {
   switch (word) {
     case 'HELP':
       return noArgs({ type: 'help' });
-    case 'CLOSE':
-      return noArgs({ type: 'close' });
+    case 'CLOSE': {
+      const target = arg?.toUpperCase();
+      if (arg === undefined) return ok({ type: 'close' });
+      if (extra.length === 0 && (target === 'WS' || target === 'WORKSPACE')) {
+        return ok({ type: 'close-workspace' });
+      }
+      return fail('Use CLOSE for the panel or CLOSE WS for the workspace.');
+    }
+    case 'UNDO':
+      return noArgs({ type: 'undo' });
+    case 'IMPORT':
+      return noArgs({ type: 'import' });
+    case 'EXPORT': {
+      if (arg === undefined) return ok({ type: 'export', all: false });
+      if (extra.length === 0 && arg.toUpperCase() === 'ALL')
+        return ok({ type: 'export', all: true });
+      return fail('Use EXPORT for this workspace or EXPORT ALL.');
+    }
+    case 'NEW': {
+      if (arg === undefined) return ok({ type: 'new', preset: null });
+      const preset = extra.length === 0 ? presetFromWord(arg) : undefined;
+      return preset === undefined
+        ? fail('Use NEW BLANK or NEW with a preset: Overview, Liquidations, Whales or Scalper.')
+        : ok({ type: 'new', preset });
+    }
+    case 'RENAME':
+      return rest.length === 0
+        ? fail('Name the workspace: RENAME <name>.')
+        : ok({ type: 'rename', name: rest.join(' ') });
     case 'KEY':
       return noArgs({ type: 'key' });
     case 'LOGOUT':

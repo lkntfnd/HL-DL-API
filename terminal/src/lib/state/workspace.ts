@@ -190,22 +190,26 @@ function parseNode(raw: unknown, seen: Set<string>, depth = 0): LayoutNode | nul
   return { type: 'split', dir, children: parsed, sizes: (sizes as number[]).map((s) => s / total) };
 }
 
-function parsePanel(id: string, raw: unknown): PanelInstance | null {
-  if (!isRecord(raw) || !isPanelKind(raw['kind'])) return null;
+function parsePanel(id: string, raw: unknown, fallbackKind?: PanelKind): PanelInstance | null {
+  if (!isRecord(raw)) return null;
+  const rawKind = raw['kind'];
+  const known = isPanelKind(rawKind);
+  const kind = isPanelKind(rawKind) ? rawKind : fallbackKind;
+  if (kind === undefined) return null;
   const link = raw['link'] === null || raw['link'] === undefined ? null : raw['link'];
   if (link !== null && !isLinkColor(link)) return null;
   const symbol = isCoin(raw['symbol']) ? raw['symbol'] : null;
-  const kind = raw['kind'];
   return {
     id,
     kind,
     link,
     symbol,
-    settings: parseSettings(kind, raw['settings']),
+    settings: parseSettings(kind, known ? raw['settings'] : undefined),
   } as PanelInstance;
 }
 
-export function parseWorkspace(raw: unknown): Workspace | null {
+/** With `fallbackKind`, a panel of an unknown kind becomes that kind with default settings instead of failing the workspace. */
+export function parseWorkspace(raw: unknown, fallbackKind?: PanelKind): Workspace | null {
   if (!isRecord(raw)) return null;
   const { id, name } = raw;
   if (typeof id !== 'string' || id === '' || typeof name !== 'string' || name.trim() === '') {
@@ -217,7 +221,7 @@ export function parseWorkspace(raw: unknown): Workspace | null {
   const rawPanels = raw['panels'];
   const panels: Record<string, PanelInstance> = {};
   for (const panelId of seen) {
-    const panel = parsePanel(panelId, rawPanels[panelId]);
+    const panel = parsePanel(panelId, rawPanels[panelId], fallbackKind);
     if (!panel) return null;
     panels[panelId] = panel;
   }

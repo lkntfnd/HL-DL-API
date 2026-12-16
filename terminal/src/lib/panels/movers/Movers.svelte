@@ -91,6 +91,7 @@
       value={settings.by}
       options={MOVER_BY.map((by) => ({ value: by, label: MEASURES[by].label }))}
       onchange={(by) => save({ by })}
+      fit={2}
     />
     <Seg
       label="Window"
@@ -102,6 +103,7 @@
         title: usesWindow(settings.by) ? undefined : 'Funding is the current rate; no window',
       }))}
       onchange={(window) => save({ window })}
+      fit={3}
     />
   {/snippet}
   {#snippet children()}
