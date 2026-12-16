@@ -2,17 +2,20 @@
 name = "hldl-sources"
 description = "Upstream ingestion for HL-DL-API: Hyperliquid REST/WS, CEX liquidation streams, Polymarket"
 version.workspace = true
+publish = false
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 hldl-core.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
-governor.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

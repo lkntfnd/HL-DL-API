@@ -9,7 +9,6 @@ rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 authors = ["lkntfnd"]
 repository = "https://github.com/lkntfnd/HL-DL-API"
-homepage = "https://github.com/lkntfnd/HL-DL-API"
 readme = "README.md"
 keywords = ["hyperliquid", "liquidations", "whales", "orderflow", "api"]
 categories = ["web-programming::http-server", "finance"]

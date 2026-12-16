@@ -2,14 +2,37 @@
 //! backoff plus jitter, reports health to `Store::feeds`, and exits when
 //! the shutdown signal flips to `true`.
 
+mod backoff;
+mod budget;
+mod cex;
+mod config;
+mod hl_poll;
+mod hl_ws;
 pub mod info;
+mod parse;
+mod polymarket;
+mod shutdown;
+mod ws;
 
 use std::sync::Arc;
 
 use hldl_core::{Address, Store};
 use tokio::{sync::watch, task::JoinHandle};
 
+pub use config::{BudgetSplit, ConfigError, HL_WEIGHT_LIMIT_PER_MIN, MARKET_CTX_SHARE};
 pub use info::{InfoClient, UserFill};
+
+/// Stable feed names reported to `Store::feeds`.
+pub const FEED_NAMES: [&str; 8] = [
+    hl_ws::FEED_TRADES,
+    hl_ws::FEED_MIDS,
+    hl_poll::FEED_CTX,
+    hl_poll::FEED_WHALES,
+    cex::binance::FEED,
+    cex::bybit::FEED,
+    cex::okx::FEED,
+    polymarket::FEED,
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
@@ -69,12 +92,81 @@ impl Default for SourcesConfig {
 }
 
 /// Start every enabled source. Returns their handles; each ends after
-/// `shutdown` becomes `true`.
+/// `shutdown` becomes `true` (or its sender is dropped).
+///
+/// Background Hyperliquid polling uses its own budgets (see [`BudgetSplit`]),
+/// sharing `info`'s connection pool; `info`'s own budget is left to the
+/// server's proxy calls. An invalid configuration starts nothing.
 pub fn spawn_all(
-    _store: Arc<Store>,
-    _info: Arc<InfoClient>,
-    _cfg: SourcesConfig,
-    _shutdown: watch::Receiver<bool>,
+    store: Arc<Store>,
+    info: Arc<InfoClient>,
+    cfg: SourcesConfig,
+    shutdown: watch::Receiver<bool>,
 ) -> Vec<JoinHandle<()>> {
-    todo!()
+    if let Err(e) = cfg.validate() {
+        tracing::error!(error = %e, "sources not started: invalid configuration");
+        return Vec::new();
+    }
+    let split = BudgetSplit::from_config(&cfg);
+    tracing::info!(
+        whale_poll = split.whale_poll,
+        market_ctx = split.market_ctx,
+        proxy = split.proxy,
+        "hyperliquid weight budget per minute"
+    );
+    let ctx_client = Arc::new(info.sibling(split.market_ctx));
+    let whale_client = Arc::new(info.sibling(split.whale_poll));
+    let http = info.http().clone();
+    let (universe_tx, universe_rx) = watch::channel(Arc::new(hl_ws::Universe::default()));
+    let mut handles = Vec::new();
+
+    handles.push(tokio::spawn(hl_poll::run_market_ctx(
+        store.clone(),
+        ctx_client,
+        universe_tx,
+        shutdown.clone(),
+    )));
+    handles.push(tokio::spawn(hl_poll::run_whales(
+        store.clone(),
+        whale_client,
+        cfg.watchlist.clone(),
+        cfg.whale_poll_min_interval_ms,
+        shutdown.clone(),
+    )));
+    for shard in 0..hl_ws::TRADE_SHARDS {
+        let h = hl_ws::TradesShard::new(
+            store.clone(),
+            cfg.hl_ws_url.clone(),
+            universe_rx.clone(),
+            shard,
+        );
+        handles.push(tokio::spawn(ws::run(store.clone(), h, shutdown.clone())));
+    }
+    let mids = hl_ws::MidsFeed::new(store.clone(), cfg.hl_ws_url.clone(), universe_rx);
+    handles.push(tokio::spawn(ws::run(store.clone(), mids, shutdown.clone())));
+
+    if cfg.binance {
+        let h = cex::binance::BinanceFeed::new(store.clone(), cex::binance::URL.into());
+        handles.push(tokio::spawn(ws::run(store.clone(), h, shutdown.clone())));
+    }
+    if cfg.bybit {
+        for shard in 0..cex::bybit::SHARDS {
+            let h = cex::bybit::BybitShard::new(store.clone(), http.clone(), shard);
+            handles.push(tokio::spawn(ws::run(store.clone(), h, shutdown.clone())));
+        }
+    }
+    if cfg.okx {
+        let h = cex::okx::OkxFeed::new(store.clone(), http.clone());
+        handles.push(tokio::spawn(ws::run(store.clone(), h, shutdown.clone())));
+    }
+    if cfg.polymarket {
+        handles.push(tokio::spawn(polymarket::run(
+            store,
+            http,
+            polymarket::BASE.into(),
+            cfg.poly_min_usd,
+            shutdown,
+        )));
+    }
+    handles
 }

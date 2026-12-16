@@ -2,11 +2,15 @@
 name = "hldl-core"
 description = "Domain types, bounded time-series stores and aggregations for HL-DL-API"
 version.workspace = true
+publish = false
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 hex.workspace = true

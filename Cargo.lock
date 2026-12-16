@@ -740,6 +740,8 @@ dependencies = [
  "hldl-core",
  "hldl-sources",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "moka",
  "parking_lot",
  "rand 0.9.5",
@@ -761,7 +763,6 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "futures-util",
- "governor",
  "hldl-core",
  "reqwest",
  "serde",
