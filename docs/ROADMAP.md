@@ -28,15 +28,10 @@ HL-DL-API is two projects:
 | Security: hashed keys, rate limits, per-key upstream quota, proxy trust, connection caps, bounded caches | |
 | Operations: monitor with Telegram alerts, Prometheus metrics, deploy guide, systemd, Caddy, Compose, release builds | `docs/DEPLOY.md` |
 | CI: fmt, clippy, tests, cargo-deny | |
-
-### Next
-
-| Item | Why |
-|---|---|
-| Persistence (snapshots to disk, restore on start) | History survives restarts and deploys |
-| Alert rules (liquidation size, whale position change, near-liquidation, funding, OI moves) delivered to Telegram, Discord or webhooks | Traders get notified without watching a screen |
-| Rust client SDK and `hldl` CLI | Replaces the old example scripts; typed access for bots |
-| OpenAPI description | Generated clients for the terminal and other languages |
+| Persistence: state snapshots to disk, atomic writes, previous-snapshot fallback, restore at start | `HLDL_DATA_DIR`, `persistence` in `/api/status.json` |
+| Alert rules (liquidations, whale and large trades, position changes, near-liquidation, funding, OI moves, HLP, Polymarket) delivered to Telegram, Discord or signed webhooks | `HLDL_ALERTS_FILE`, `/api/alerts/*`, `crates/hldl-alerts/README.md` |
+| Rust client SDK and `hldl` CLI | `crates/hldl-client`, `crates/hldl-cli` |
+| OpenAPI 3.1 description, checked against the router in tests | `/api/openapi.json`, `docs/openapi.json` |
 
 ### Out of scope
 

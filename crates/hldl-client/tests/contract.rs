@@ -475,6 +475,21 @@ async fn health_status_and_errors() {
     assert!(st.hl_budget_per_min > 0);
     assert_eq!(st.open_streams, 0);
 
+    // Alerts are off in this setup; the spec is public and parses.
+    let rules = c.alert_rules().await.unwrap();
+    assert_eq!(rules["enabled"], false);
+    assert_eq!(c.alerts_recent(10).await.unwrap()["enabled"], false);
+    assert_eq!(c.alert_stats().await.unwrap()["enabled"], false);
+    assert!(
+        c.alerts_recent(0)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("limit")
+    );
+    let spec = anon.openapi().await.unwrap();
+    assert_eq!(spec["openapi"], "3.1.0");
+
     // Wrong key, no key, unknown coin, metrics off.
     let bad = Client::new(format!("http://{}", s.addr), "hldl_wrong_key_value").unwrap();
     let e = bad.status().await.unwrap_err();

@@ -49,7 +49,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          cargo build --release --locked --target "$TARGET" -p hldl-server -p hldl-monitor
+          cargo build --release --locked --target "$TARGET" -p hldl-server -p hldl-monitor -p hldl-cli
       - name: Package
         env:
           TAG: ${{ github.ref_name }}
@@ -57,7 +57,7 @@ jobs:
         run: |
           name="hldl-${TAG}-${TARGET}"
           mkdir -p "dist/${name}"
-          cp "target/${TARGET}/release/hldl-server" "target/${TARGET}/release/hldl-monitor" "dist/${name}/"
+          cp "target/${TARGET}/release/hldl-server" "target/${TARGET}/release/hldl-monitor" "target/${TARGET}/release/hldl" "dist/${name}/"
           cp LICENSE-MIT LICENSE-APACHE README.md "dist/${name}/"
           tar --owner=0 --group=0 -C dist -czf "dist/${name}.tar.gz" "${name}"
           rm -r "dist/${name}"

@@ -79,6 +79,9 @@ pub struct Status {
     pub hl_budget_per_min: u32,
     /// Open SSE streams.
     pub open_streams: usize,
+    /// Snapshot status when `HLDL_DATA_DIR` is set (`enabled`, `last_snapshot`, `failures`, ...).
+    #[serde(default)]
+    pub persistence: Option<serde_json::Value>,
 }
 
 /// `GET /api/poly/health`.

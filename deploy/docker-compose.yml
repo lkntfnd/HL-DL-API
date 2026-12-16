@@ -4,6 +4,7 @@
 # Files next to this one (never commit them):
 #   .env          HLDL_DOMAIN=api.example.com   (compose variable, read by this file)
 #   hldl.env      server settings (see ../.env.example): HLDL_API_KEY_HASHES, ...
+#                 Alert channel secrets (ALERTS_*) also go here.
 #   monitor.env   HLDL_MONITOR_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 #
 # Docker publishes ports through its own firewall rules, which bypass ufw.
@@ -26,6 +27,20 @@ services:
       HLDL_TRUST_PROXY: "true"
       HLDL_TRUSTED_PROXIES: 172.28.0.2/32
       HLDL_LOG_FORMAT: json
+      # State snapshots live in the hldl-data volume. They sit under
+      # /home/nonroot because that directory exists in the distroless image
+      # and belongs to the container user, so a new volume is writable. The
+      # server creates the "state" directory itself.
+      HLDL_DATA_DIR: /home/nonroot/state
+      # Alerts: uncomment the volume line below, create alerts.toml next to
+      # this file, and uncomment the next line.
+      # HLDL_ALERTS_FILE: /etc/hldl/alerts.toml
+    volumes:
+      - hldl-data:/home/nonroot
+      # Needs the file to exist: if it is missing, Docker creates a directory
+      # named alerts.toml and the server fails to start. Create it first
+      # (see docs/DEPLOY.md, "Alerts").
+      # - ./alerts.toml:/etc/hldl/alerts.toml:ro
     networks:
       hldl:
         ipv4_address: 172.28.0.3
@@ -39,7 +54,8 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    stop_grace_period: 30s
+    # Drain (10 s) plus the final state snapshot (up to 25 s).
+    stop_grace_period: 45s
 
   caddy:
     image: caddy:2
@@ -100,3 +116,4 @@ networks:
 volumes:
   caddy_data:
   caddy_config:
+  hldl-data:

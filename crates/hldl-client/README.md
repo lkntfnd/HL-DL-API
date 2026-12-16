@@ -1,7 +1,7 @@
 # hldl-client
 
 Typed async Rust client for the HL-DL-API HTTP API and its live stream.
-Every endpoint in `docs/API.md` has one method; responses decode into
+Every endpoint in `docs/API.md`, including alerts and `/api/openapi.json`, has one method; responses decode into
 structs that match the server's JSON, so a changed server shows up as a
 decode error, not as a silently missing field.
 

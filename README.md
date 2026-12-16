@@ -4,7 +4,7 @@ A self-hosted Hyperliquid data layer written in Rust.
 
 HL-DL-API connects to Hyperliquid's public REST and WebSocket APIs, plus the
 liquidation streams of Binance, Bybit and OKX and Polymarket's public data,
-keeps a bounded in-memory view of the market, and serves it over an
+keeps a bounded view of the market in memory (optionally saved to disk), and serves it over an
 authenticated HTTP API with live server-sent events.
 
 Whales can see your positions on Hyperliquid. With HL-DL-API you see theirs:
@@ -30,6 +30,10 @@ Maintained by [lkntfnd](https://github.com/lkntfnd).
 | Polymarket | Large fills (whale trades) and the profit leaderboard. |
 | Live stream | Server-sent events for liquidations, whale trades, large trades, position changes, HLP flips, mids and Polymarket whale fills. |
 | Labels | Your own names for wallets from a file, plus automatic tags (whale, watchlist, smart, dumb, HLP, liquidator) on every wallet listing. |
+| Persistence | With `HLDL_DATA_DIR` set, history is saved to a compressed snapshot every 60 seconds and at shutdown, and restored at startup. Writes are atomic and the previous snapshot is kept as a fallback. |
+| Alerts | Rules in a TOML file (liquidation size, whale and large trades, position changes, near-liquidation, funding, open-interest moves, HLP flips, Polymarket whales) send to Telegram, Discord or signed webhooks. Read-only views at `/api/alerts/*`. |
+| Client SDK and CLI | `hldl-client`, a typed async Rust client with live-stream reconnect, and `hldl`, a command line client built on it. |
+| OpenAPI | An OpenAPI 3.1 description at `/api/openapi.json` (no key needed) and in `docs/openapi.json`, for generated clients. |
 | Monitoring | `hldl-monitor` checks every endpoint and alerts a Telegram chat on failure and recovery. Optional Prometheus `/metrics`. |
 
 ## Design
@@ -45,7 +49,10 @@ upstreams ──► hldl-sources ──► hldl-core::Store ──► hldl-serve
 |---|---|
 | `hldl-core` | Domain types and bounded stores. No IO. Every collection is capped by age and count. |
 | `hldl-sources` | Upstream clients and ingest tasks. Hyperliquid REST calls go through a local request-weight budget so the server stays inside Hyperliquid's per-IP limit. |
-| `hldl-server` | HTTP API binary. |
+| `hldl-alerts` | Alert rules file, rule engine and delivery to Telegram, Discord and webhooks. |
+| `hldl-server` | HTTP API binary. Also saves and restores state snapshots. |
+| `hldl-client` | Typed async Rust client for the HTTP API and the live stream. |
+| `hldl-cli` | The `hldl` command line client. |
 | `hldl-monitor` | Health monitor binary with Telegram alerts. |
 
 Engineering choices:
@@ -108,6 +115,20 @@ Stream liquidations and whale trades:
 curl -N -H "X-API-Key: $HLDL_KEY" "http://127.0.0.1:8080/api/stream?topics=liquidations,whales"
 ```
 
+Or use the `hldl` command line client (it reads `HLDL_URL` and `HLDL_KEY`):
+
+```bash
+cargo install --path crates/hldl-cli --locked
+```
+
+```bash
+hldl liq --window 1h --min-usd 100000
+```
+
+```bash
+hldl watch --topics liquidations,whales
+```
+
 ### Docker
 
 ```bash
@@ -150,6 +171,9 @@ All settings are environment variables (a `.env` file is loaded if present). See
 | `HLDL_SMART_TOP_N` | `100` | Wallets per leaderboard cohort |
 | `HLDL_LABELS_FILE` | none | `0xaddress,label` per line; reloaded when it changes |
 | `HLDL_METRICS` | `false` | Serve Prometheus `/metrics` (authenticated) |
+| `HLDL_DATA_DIR` | none | Directory for state snapshots. Unset: history is in memory only |
+| `HLDL_SNAPSHOT_SECS` | `60` | Seconds between snapshots (10 to 3600) |
+| `HLDL_ALERTS_FILE` | none | TOML file of alert rules and channels. Unset: no alerts. See [crates/hldl-alerts/README.md](crates/hldl-alerts/README.md) |
 
 ## API
 
@@ -157,7 +181,7 @@ Full reference with parameters and example responses: [docs/API.md](docs/API.md)
 
 | Group | Endpoints |
 |---|---|
-| Health | `/health`, `/api/poly/health` (no key), `/api/status.json` (version, budget, feed errors) |
+| Health | `/health`, `/api/poly/health`, `/api/openapi.json` (no key), `/api/status.json` (version, budget, feed errors, persistence) |
 | Liquidations | `/api/liquidations/{window}.json`, `/api/liquidations/stats.json`, `/api/all_liquidations/{window}.json`, `/api/all_liquidations/stats.json`, `/api/all_liquidations/totals.json`, `/api/{binance,bybit,okx}_liquidations/{window}.json` |
 | Trades and whales | `/api/trades.json`, `/api/large_trades.json`, `/api/buyers.json`, `/api/whales.json`, `/api/whale_addresses.txt`, `/api/whales/wallets.json` |
 | Order flow | `/api/orderflow.json`, `/api/imbalance/{window}.json`, `/api/cvd/{coin}` |
@@ -168,6 +192,7 @@ Full reference with parameters and example responses: [docs/API.md](docs/API.md)
 | Funding and OI | `/api/funding.json`, `/api/funding/{coin}`, `/api/funding/history/{coin}`, `/api/open_interest/{coin}`, `/api/open_interest/changes.json` |
 | Wallets | `/api/account/{address}`, `/api/hl/clearinghouse/{address}`, `/api/hl/open_orders/{address}`, `/api/user/{address}/positions`, `/api/user/{address}/fills`, `/api/user/{address}/flow` |
 | Polymarket | `/api/poly/whales`, `/api/poly/profitable-traders` |
+| Alerts | `/api/alerts/rules.json`, `/api/alerts/recent.json`, `/api/alerts/stats.json` (answer `"enabled": false` when alerts are off) |
 | Stream | `/api/stream?topics=liquidations,whales,large_trades,positions,hlp,mids,poly` (server-sent events) |
 | Ops | `/metrics` (when enabled) |
 
@@ -184,7 +209,7 @@ Windows: liquidations `10m 1h 4h 12h 24h 2d 7d`; imbalance `5m 15m 1h 4h 24h`; t
 
 ## Limitations
 
-- Data is held in memory. A restart starts from empty history; retention is capped (liquidations 7 days, whale trades 24 hours, order flow 24 hours).
+- History persists across restarts when `HLDL_DATA_DIR` is set. Without it, data is held in memory only and a restart starts from empty history. Retention is capped either way (liquidations 7 days, whale trades 24 hours, order flow 24 hours), and raw recent trades, mids and current positions are not saved; they are rebuilt within minutes. See [docs/API.md](docs/API.md#persistence).
 - Whale positions cover the wallets the server has discovered or that you list, not every Hyperliquid account. Refresh rate depends on the REST weight budget.
 - A wallet with more than 2,000 fills in the requested window returns `422 fills_window_too_large` at the default upstream budget; narrow the window or raise `HLDL_HL_WEIGHT_PER_MIN`.
 - Not included: data that needs a full Hyperliquid node or indexer, such as positions of all wallets, HyperEVM events and contracts, and bridge depositors. See [docs/ROADMAP.md](docs/ROADMAP.md).

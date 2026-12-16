@@ -18,7 +18,9 @@ describes the HTTP API served by `hldl-server`.
 - [Caching](#caching)
 - [Common parameters](#common-parameters)
 - [Wallet labels and tags](#wallet-labels-and-tags)
+- [Persistence](#persistence)
 - [Endpoints](#endpoints)
+- [Alerts](#alerts-authenticated)
 - [Live stream (SSE)](#live-stream-sse)
 - [Metrics](#metrics)
 
@@ -62,6 +64,9 @@ hldl-server serve                       # `serve` is the default command
 | `HLDL_HIP3_POSITIONS` | `true` | Also poll HIP-3 dex positions of tracked wallets |
 | `HLDL_LABELS_FILE` | none | File of `0xaddress,label` lines naming wallets (see [Wallet labels and tags](#wallet-labels-and-tags)) |
 | `HLDL_METRICS` | `false` | Serve Prometheus metrics on `/metrics` (authenticated, see [Metrics](#metrics)) |
+| `HLDL_DATA_DIR` | none | Directory for state snapshots (see [Persistence](#persistence)). Unset or empty: no persistence, history is in memory only |
+| `HLDL_SNAPSHOT_SECS` | `60` | Seconds between snapshots (10..=3600). Used only with `HLDL_DATA_DIR` |
+| `HLDL_ALERTS_FILE` | none | TOML file of alert rules and channels (see [Alerts](#alerts-authenticated)). Unset or empty: alerts are off. An invalid file stops the server at startup |
 | `HLDL_HL_WEIGHT_PER_MIN` | `800` | Hyperliquid REST weight this server may spend per minute (1..=1200) |
 | `HLDL_MAX_STREAMS_PER_KEY` / `HLDL_MAX_STREAMS` | `4` / `512` | SSE stream caps |
 | `HLDL_MAX_CONCURRENCY` | `1024` | Requests in flight before `503 overloaded` |
@@ -311,6 +316,55 @@ treatment: control and format characters are removed.
 0x89abcdef0123456789abcdef0123456789abcdef, Market Maker B
 ```
 
+## Persistence
+
+With `HLDL_DATA_DIR` set, the server writes its history to disk and reads it
+back at startup, so a restart or a deploy keeps it. Without it nothing is
+written and every start begins with empty history.
+
+| Item | Behaviour |
+|---|---|
+| File | `<HLDL_DATA_DIR>/state.json.gz`: gzip (level 1) of one JSON document `{"format": "hldl-state", "version": 1, "created": <epoch ms>, "state": {...}}` |
+| Directory | Created with mode 0700 when missing. Files are written with mode 0600 |
+| Schedule | One snapshot every `HLDL_SNAPSHOT_SECS` (default 60), and a final one at shutdown (bounded to 20 s) |
+| Write | The snapshot goes to `state.json.gz.tmp`, is synced, the current file is renamed to `state.json.gz.prev`, the temporary file is renamed to `state.json.gz`, and the directory is synced. A crash at any point leaves a complete file |
+| Restore | At startup, before any feed writes. Records past their retention window, stamped in the future (more than 5 minutes after start) or invalid are skipped |
+| Fallback | If `state.json.gz` is missing, unreadable or rejected, `state.json.gz.prev` is restored |
+| Size | About 100 MiB gzipped when every store is at its default cap, and about 1.5 s per snapshot on a fast machine. A snapshot copies the store while it writes, so memory rises briefly |
+
+Saved: liquidations (and the newest Hyperliquid liquidation), whale and large
+trades, order-flow buckets, 1-minute bars, open-interest history, the whale
+registry, position changes, near-liquidation snapshots, HLP delta history and
+flips, smart-money rankings and history, Polymarket whale fills and leaders.
+
+Not saved, because it is re-polled or rebuilt within minutes: raw recent
+trades, mids, asset contexts, current positions, HLP strategies, predicted
+funding, wallet labels, feed health, and the alert engine's cooldowns and
+recent alerts.
+
+Limits and rejected files:
+
+| Condition | Result |
+|---|---|
+| File over 512 MiB compressed, or over 2 GiB decompressed | Rejected unread or mid-read; renamed to `state.json.gz.rejected-<epoch ms>` |
+| `format` not `hldl-state`, or `version` newer than 1 | Rejected; renamed to `state.json.gz.rejected-<epoch ms>` |
+| Not valid gzip or JSON | Renamed to `state.json.gz.corrupt-<epoch ms>` |
+| Directory or file cannot be read | Left in place; the server starts empty and logs the error |
+
+After a rejected or corrupt file the server restores `.prev` if it is usable,
+otherwise it starts empty. A problem with the state file never stops the
+server. Renamed files are kept for you to inspect or delete; the server does
+not remove them. A failed snapshot is logged, counted in
+`persistence.failures` on [`/api/status.json`](#get-apistatusjson) and retried
+at the next interval.
+
+Shutdown: on SIGTERM or Ctrl-C the server stops accepting requests and gives
+connections and tasks up to 10 s to finish. The final snapshot starts at the
+same moment and is bounded to 20 s; the process then waits up to 25 s for it.
+The worst case is about 36 s, so set the service stop timeout above that. The
+shipped unit uses `TimeoutStopSec=45` and the Compose file
+`stop_grace_period: 45s`.
+
 ## Endpoints
 
 ### Health (public)
@@ -349,6 +403,19 @@ Polymarket feeds only. `status` is `ok`, `degraded` or `disabled`.
 {"status": "ok", "feeds": [...], "whale_trades": 1204, "leaders": 100}
 ```
 
+### OpenAPI (public)
+
+#### `GET /api/openapi.json`
+
+The OpenAPI 3.1 description of this API (`docs/openapi.json` in the
+repository, compiled into the binary). No key is needed; the route is under
+the public per-IP rate limit. Use it to generate clients or to browse the API
+in any OpenAPI tool.
+
+```bash
+curl -s http://127.0.0.1:8080/api/openapi.json
+```
+
 ### Status (authenticated)
 
 #### `GET /api/status.json`
@@ -356,6 +423,18 @@ Polymarket feeds only. `status` is `ok`, `degraded` or `disabled`.
 `/health` plus build and budget details. `feeds` includes each feed's sanitized
 `last_error`. `hl_budget_remaining` is the proxy budget left now;
 `hl_budget_per_min` its refill rate.
+
+`persistence` reports the state snapshots (see [Persistence](#persistence)):
+
+| Field | Meaning |
+|---|---|
+| `enabled` | `true` when `HLDL_DATA_DIR` is set |
+| `last_snapshot` | `null` until the first snapshot of this run, then `time` (the `created` stamp, epoch ms), `bytes` (compressed size), `duration_ms` (export, serialization, compression and write), `export_ms` (time spent copying the store) and `items` (records written) |
+| `snapshots` | Snapshots completed in this run |
+| `failures` | Snapshots that failed in this run |
+| `last_error` | Text of the latest failure, or `null` |
+
+With persistence off: `{"enabled": false, "last_snapshot": null, "snapshots": 0, "failures": 0, "last_error": null}`.
 
 ```json
 {
@@ -368,7 +447,15 @@ Polymarket feeds only. `status` is `ok`, `degraded` or `disabled`.
   ],
   "hl_budget_remaining": 96,
   "hl_budget_per_min": 200,
-  "open_streams": 2
+  "open_streams": 2,
+  "persistence": {
+    "enabled": true,
+    "last_snapshot": {"time": 1765889990000, "bytes": 48213344, "duration_ms": 1310,
+                      "export_ms": 240, "items": 2914007},
+    "snapshots": 59,
+    "failures": 0,
+    "last_error": null
+  }
 }
 ```
 
@@ -1261,6 +1348,101 @@ Large Polymarket fills, newest first. Query: `min_usd` (default 1000), `limit`
 {"count": 1, "data": [{"wallet": "0x...", "name": "trader", "pnl": 1000000.0, "volume": 5000000.0, "rank": 1}],
  "updated": 1765890000000}
 ```
+
+### Alerts (authenticated)
+
+Read-only views of the alert engine. Rules, channels and secrets are defined
+in the file named by `HLDL_ALERTS_FILE`; the rules format, filters, message
+formats and delivery behaviour are documented in
+[crates/hldl-alerts/README.md](../crates/hldl-alerts/README.md). The endpoints
+never return a secret or a URL.
+
+With alerts off (`HLDL_ALERTS_FILE` unset) every endpoint answers `200` with
+`"enabled": false`, empty lists and zero counters, so a client can tell "off"
+from "no alerts yet":
+
+```json
+{"enabled": false, "rules": [], "channels": []}
+```
+
+#### `GET /api/alerts/rules.json`
+
+Rules in file order, and channels by name and kind. `periodic` is `true` for
+rules evaluated every 60 s from stored state. `filters` holds only the keys
+the rule sets.
+
+```json
+{
+  "enabled": true,
+  "rules": [
+    {"name": "big-liquidations", "kind": "liquidation", "enabled": true, "periodic": false,
+     "channels": ["tg-desk"], "cooldown_secs": 60,
+     "filters": {"min_usd": 1000000.0, "coins": ["BTC", "ETH"], "side": "long"}}
+  ],
+  "channels": [
+    {"name": "tg-desk", "kind": "telegram", "rate_per_min": 20, "queue_size": 256}
+  ]
+}
+```
+
+#### `GET /api/alerts/recent.json?limit=100`
+
+Alerts fired since the server started, newest first. The server keeps the last
+1000; `limit` is 1..=1000 (default 100). `channels` lists where the alert was
+queued. `data` is the matched event or state plus wallet label and tags. `id`
+increases within one run and restarts from 1 after a restart. Alerts held back
+by a cooldown are not listed (see `suppressed` in stats).
+
+```json
+{
+  "enabled": true,
+  "count": 1,
+  "data": [
+    {"id": 41, "rule": "big-liquidations", "kind": "liquidation", "time": 1765889999000,
+     "subject": "hyperliquid:BTC:long",
+     "text": "Liquidation: BTC long $2,000,000\nHyperliquid · 20 BTC @ $100,000\nrule: big-liquidations",
+     "data": {"coin": "BTC"},
+     "channels": ["tg-desk"]}
+  ],
+  "updated": 1765890000000
+}
+```
+
+#### `GET /api/alerts/stats.json`
+
+Engine and per-channel delivery counters since start.
+
+| Field | Meaning |
+|---|---|
+| `fired` | Alerts that passed their rule and cooldown |
+| `suppressed` | Matches held back by a cooldown |
+| `lagged` | Stream events skipped because the engine fell behind |
+| `events` | Stream events evaluated |
+| `periodic_runs` | Evaluations of periodic rules |
+| `channels[].enqueued` | Alerts accepted into the channel queue |
+| `channels[].delivered` | Alerts the destination accepted |
+| `channels[].failed` | Gave up after retries, or got a non-retryable response |
+| `channels[].dropped` | Queue full, or still queued at shutdown |
+| `channels[].retries` | Retry attempts (HTTP 429, 5xx, transport errors) |
+
+```json
+{
+  "enabled": true,
+  "fired": 41,
+  "suppressed": 7,
+  "lagged": 0,
+  "events": 182734,
+  "periodic_runs": 60,
+  "channels": [
+    {"name": "tg-desk", "kind": "telegram", "enqueued": 41, "delivered": 40,
+     "failed": 1, "dropped": 0, "retries": 3}
+  ],
+  "updated": 1765890000000
+}
+```
+
+A channel whose `failed` or `dropped` grows is not reaching its destination:
+check the server log for the channel name and HTTP status.
 
 ## Live stream (SSE)
 

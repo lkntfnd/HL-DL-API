@@ -47,7 +47,7 @@ Notes that apply to both options:
 
 - The server must never be exposed directly. It binds `127.0.0.1:8080` (native) or a private Docker network (compose). Only Caddy faces the internet.
 - Behind Caddy set `HLDL_TRUST_PROXY=true` and `HLDL_TRUSTED_PROXIES` to the proxy address only. Without it every client shares Caddy's IP in the per-IP rate limits.
-- Data is held in memory. A restart starts from empty history (liquidations 7 days, whale trades and order flow 24 hours are rebuilt as data arrives). Persistence is planned; the native unit already declares `StateDirectory=hldl` (`/var/lib/hldl`) so it is ready, but nothing is written there today.
+- History lives in memory and is saved to disk only when `HLDL_DATA_DIR` is set. Without it a restart starts from empty history (liquidations 7 days, whale trades and order flow 24 hours are rebuilt as data arrives). With it, the server writes a snapshot every `HLDL_SNAPSHOT_SECS` (default 60) and at shutdown, and restores it at startup. Native: `HLDL_DATA_DIR=/var/lib/hldl` (section 4.3). Compose: the `hldl-data` volume, already wired (section 6). A snapshot is about 100 MiB gzipped when every store is full, so keep a few hundred MiB free for the file, its `.prev` copy and the temporary file. Details: [API.md](API.md#persistence).
 
 ## 2. Provision the VPS and check upstream reachability
 
@@ -341,7 +341,13 @@ RUST_LOG=info
 
 # Wallets that are always tracked.
 # HLDL_WATCHLIST=0x...,0x...
+
+# Keep history across restarts. The unit's StateDirectory (section 4.4)
+# creates and owns this directory.
+HLDL_DATA_DIR=/var/lib/hldl
 ```
+
+`HLDL_DATA_DIR` must point at `/var/lib/hldl`: it is the only path the sandboxed service can write. `HLDL_SNAPSHOT_SECS` (default 60, range 10 to 3600) sets the snapshot interval. Leave `HLDL_DATA_DIR` out to run without persistence. Alerts are optional and have their own file (section 4.5).
 
 All other settings keep their defaults; see section 8 for the ones worth tuning. An invalid value stops the server at startup with a message naming the variable.
 
@@ -381,7 +387,7 @@ sudo curl -fsSL -o /etc/systemd/system/hldl-monitor.service "$BASE/systemd/hldl-
 
 If you built from source, copy them from the clone instead: `sudo install -m 0644 deploy/systemd/hldl-*.service /etc/systemd/system/`.
 
-The units use `DynamicUser=yes`: systemd creates a transient, unprivileged user for each service at start and removes it at stop, so there is no account to create or manage. The state directory `/var/lib/hldl` is created and owned for that user automatically. The units also apply the sandbox options listed in the files (no capabilities, read-only system, private `/tmp` and `/dev`, a syscall filter, no writable-executable memory).
+The units use `DynamicUser=yes`: systemd creates a transient, unprivileged user for each service at start and removes it at stop, so there is no account to create or manage. `StateDirectory=hldl` makes systemd create `/var/lib/hldl` before the server starts, give it to that user and keep it between restarts (the real data lives in `/var/lib/private/hldl`, which `/var/lib/hldl` links to). `StateDirectoryMode=0700` keeps the snapshots unreadable to other users. It is the only path the sandbox leaves writable, which is why `HLDL_DATA_DIR` is `/var/lib/hldl`. `ReadOnlyPaths=/etc/hldl` makes the settings directory read-only for the service, which only reads there. `TimeoutStopSec=45` gives the server time to drain connections and write the final snapshot before systemd kills it. The units also apply the sandbox options listed in the files (no capabilities, read-only system, private `/tmp` and `/dev`, a syscall filter, no writable-executable memory).
 
 Start the server.
 
@@ -419,11 +425,99 @@ curl -s -H @<(printf 'X-API-Key: %s' "$HLDL_KEY") http://127.0.0.1:8080/api/stat
 
 Every feed must show `"connected": true`. If one does not, read its `last_error` and go back to section 2.
 
+With `HLDL_DATA_DIR` set, the same response has a `persistence` object with `"enabled": true`. After the first interval (60 s by default) `last_snapshot` is filled in and `failures` is 0.
+
+The file appears in the state directory. The unit's private directory is not visible to your user, so list it as root.
+
+```bash
+sudo ls -l /var/lib/private/hldl
+```
+
 Review the sandbox score. The target is `OK` or better; the output lists what is still exposed.
 
 ```bash
 systemd-analyze security hldl-server.service --no-pager
 ```
+
+### 4.5 Alerts (optional)
+
+Alert rules send a message to Telegram, Discord or a webhook when live data matches: large liquidations, whale trades, position changes, near-liquidation wallets, extreme funding, open-interest moves, HLP flips and Polymarket whales. Alerts are off until `HLDL_ALERTS_FILE` is set. The rules format, every filter and the message formats are in [crates/hldl-alerts/README.md](../crates/hldl-alerts/README.md).
+
+Split the configuration in two:
+
+| What | Where | Mode |
+|---|---|---|
+| Rules and channels (no secrets) | `/etc/hldl/alerts.toml` | `root:root` 0644. The service user must be able to read it, and it holds nothing secret: channels name environment variables instead of holding tokens or URLs |
+| Bot tokens, webhook URLs, signing keys | `/etc/hldl/hldl.env` | `root:root` 0600, as in 4.3 |
+
+Create the rules file. Start from the example in the crate README and keep only the channels and rules you want.
+
+```bash
+sudo install -m 0644 -o root -g root /dev/null /etc/hldl/alerts.toml
+```
+
+```bash
+sudoedit /etc/hldl/alerts.toml
+```
+
+Add the variables the file refers to, and the file path, to `/etc/hldl/hldl.env`. The names below match the example in the crate README; use the names your file lists in `bot_token_env`, `chat_id_env`, `url_env` and `secret_env`.
+
+```ini
+HLDL_ALERTS_FILE=/etc/hldl/alerts.toml
+HLDL_TG_TOKEN=<telegram-bot-token>
+HLDL_TG_CHAT=<telegram-chat-id>
+HLDL_DISCORD_WEBHOOK_URL=<discord-webhook-url>
+HLDL_HOOK_URL=<webhook-url>
+HLDL_HOOK_SECRET=<signing-key-of-at-least-16-bytes>
+```
+
+Rules:
+
+- A missing or blank variable, an unknown key, an unknown channel name in a rule or a bad value stops the server at startup. The error names the file, the variable or the line, never a secret value. Read it with `journalctl -u hldl-server -n 20 --no-pager`.
+- The file is read once at startup. After an edit, restart the server (`sudo systemctl restart hldl-server`). Cooldowns and the list of recent alerts start empty after a restart.
+- URLs must be `https`. Plain `http` is accepted only for `localhost`, `127.0.0.0/8` and `::1`, which is what the test below uses.
+- Telegram needs a bot (section 7 shows how to create one and read the chat id). Use a separate bot or chat from the monitor's if you want alerts and health messages apart.
+
+Test with a webhook. On the server, start a one-shot receiver that answers `200` and prints what it receives.
+
+```bash
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' | nc -l 127.0.0.1 9000
+```
+
+In a second terminal, add a temporary channel and a rule that matches often, restart, and wait for a match. Use `cooldown_secs = 0` and a low `min_usd`, and remove both when the test is done.
+
+```toml
+[[channel]]
+name = "test-hook"
+kind = "webhook"
+url_env = "HLDL_TEST_HOOK_URL"
+
+[[rule]]
+name = "test-liquidation"
+kind = "liquidation"
+channels = ["test-hook"]
+min_usd = 1000
+cooldown_secs = 0
+```
+
+Set `HLDL_TEST_HOOK_URL=http://127.0.0.1:9000/hook` in `/etc/hldl/hldl.env`, restart the server and watch the receiver's terminal. A request arrives as a `POST` with a JSON body (`rule`, `kind`, `time`, `subject`, `text`, `data`). With `secret_env` set it also carries `X-HLDL-Timestamp` and `X-HLDL-Signature`; the crate README shows how to verify them. `nc` takes one request and exits; for a longer test use a receiver you run yourself, for example a small HTTP server that logs requests.
+
+Read the counters. This works with the real channels too.
+
+```bash
+curl -s -H @<(printf 'X-API-Key: %s' "$HLDL_KEY") http://127.0.0.1:8080/api/alerts/stats.json
+```
+
+| Field | What to look for |
+|---|---|
+| `fired` | Grows when rules match. Stays 0: the filters are too strict, or the data has not arrived yet |
+| `suppressed` | Matches held back by `cooldown_secs`. High is normal for busy rules |
+| `channels[].delivered` | Should follow `enqueued`. This is the count of messages the destination accepted |
+| `channels[].failed` | The destination refused or never answered after retries. Check the token, URL and network; the journal has the channel name and HTTP status (never the URL) |
+| `channels[].dropped` | The queue was full, or messages were still queued at shutdown. Lower the rule volume, raise `cooldown_secs` or `queue_size`, or check `rate_per_min` |
+| `lagged` | Stream events skipped because the engine fell behind. Should stay 0 |
+
+`/api/alerts/rules.json` lists the loaded rules and channels (no secrets), and `/api/alerts/recent.json` the last alerts with their message text. All three answer `"enabled": false` when `HLDL_ALERTS_FILE` is not set. Remove the test channel and rule, remove `HLDL_TEST_HOOK_URL`, and restart.
 
 ## 5. Caddy (HTTPS)
 
@@ -523,7 +617,9 @@ If a second proxy or a CDN sits in front of Caddy, it must not buffer `text/even
 
 The server's `HLDL_TRUSTED_PROXIES` is set in the compose file to Caddy's address `172.28.0.2/32`. If that range collides with a network on your host, change the subnet and all three addresses together.
 
-All containers have a read-only root file system, `no-new-privileges` and no capabilities (Caddy keeps only `NET_BIND_SERVICE`).
+All containers have a read-only root file system, `no-new-privileges` and no capabilities (Caddy keeps only `NET_BIND_SERVICE`). The only writable mounts are `/tmp` (memory), Caddy's two volumes and the server's `hldl-data` volume.
+
+The compose file sets `HLDL_DATA_DIR=/home/nonroot/state` for the server and mounts the named volume `hldl-data` at `/home/nonroot`, so history survives `docker compose restart`, `down` and image updates. The path is under `/home/nonroot` because that directory exists in the image and belongs to the container user, so a new volume is writable by it; the server creates the `state` directory with mode 0700. `stop_grace_period: 45s` gives the server time to write the final snapshot. Do not set `HLDL_DATA_DIR` in `hldl.env`; the compose value wins.
 
 Docker publishes ports through its own firewall rules, which bypass `ufw`. This setup publishes only 80 and 443, which are meant to be public, and never publishes the server.
 
@@ -562,7 +658,9 @@ HLDL_API_KEY_HASHES=<hash-of-client-key>,<hash-of-monitor-key>
 # HLDL_WATCHLIST=0x...
 ```
 
-Do not set `HLDL_BIND`, `HLDL_TRUST_PROXY` or `HLDL_TRUSTED_PROXIES` there; the compose file sets them (and `HLDL_LOG_FORMAT=json`) and overrides the file.
+Do not set `HLDL_BIND`, `HLDL_TRUST_PROXY`, `HLDL_TRUSTED_PROXIES` or `HLDL_DATA_DIR` there; the compose file sets them (and `HLDL_LOG_FORMAT=json`) and overrides the file. `HLDL_SNAPSHOT_SECS` can be set there.
+
+To enable alerts, create `alerts.toml` next to the compose file (rules only, no secrets; see section 4.5 and the [crate README](../crates/hldl-alerts/README.md)). Put the channel secrets in `hldl.env` under the variable names the file lists. Then, in `docker-compose.yml`, uncomment the `HLDL_ALERTS_FILE` line and the `./alerts.toml:/etc/hldl/alerts.toml:ro` volume line. The mount is read-only. Create the file before the first `docker compose up` that uses the mount: if it does not exist, Docker creates a directory with that name and the server fails to start. The mount is commented out so that a default `docker compose up` does not need the file. The file is read at startup: after an edit run `docker compose restart hldl-server`. The webhook test in 4.5 needs a receiver the container can reach over `https`, because plain `http` is accepted only for loopback and the container's loopback is not the host's. A Telegram or Discord channel needs nothing extra.
 
 `monitor.env` is the monitor's settings (section 7). `HLDL_MONITOR_BASE_URL` is set by the compose file.
 
@@ -597,7 +695,7 @@ The server container has no shell or `curl`, and its port is not published, so t
 curl -s https://api.example.com/health
 ```
 
-Operations in compose: logs `docker compose logs -f hldl-server`; restart `docker compose restart hldl-server`; stop `docker compose down` (the Caddy certificate lives in the `caddy_data` volume and survives this).
+Operations in compose: logs `docker compose logs -f hldl-server`; restart `docker compose restart hldl-server`; stop `docker compose down` (the Caddy certificate lives in the `caddy_data` volume and the server's history in `hldl-data`; both survive this, while `docker compose down -v` deletes them). Check snapshots with `/api/status.json` (`persistence`) and alerts with `/api/alerts/stats.json`, through Caddy.
 
 ## 7. Monitoring
 
@@ -676,7 +774,7 @@ The server logs JSON (`HLDL_LOG_FORMAT=json`). Request logs carry the matched ro
 
 ### Update
 
-Updates restart the server and clear in-memory history. Pick a quiet moment.
+An update restarts the server. With `HLDL_DATA_DIR` set the server writes a final snapshot at shutdown and restores it at startup, so history survives; the feeds still need up to a minute to reconnect, and data that is not saved (raw recent trades, mids, current positions) is rebuilt as it arrives. Without `HLDL_DATA_DIR` history is cleared. A build reads state files up to the format version it writes. If it finds a newer one (written by a later release) it moves the file aside (`state.json.gz.rejected-<time>`) and starts from `state.json.gz.prev` or empty, so a rollback to an older release can lose history. Pick a quiet moment.
 
 1. Read the release notes of the new tag.
 2. On your workstation, download the new tarball and `SHA256SUMS`, run `gh attestation verify` (4.1), and copy them to the server.
@@ -728,6 +826,38 @@ If the new release changed the units or the Caddyfile, fetch them from the new t
 
 Compose update: `git fetch --tags && git checkout <new-tag>` in the clone, then `docker compose up -d --build`. To roll back, check out the previous tag and run the same command. Pull a newer Caddy image with `docker compose pull caddy && docker compose up -d caddy`. For a reproducible deployment, pin `caddy:2` to a digest in the compose file.
 
+### Client tools
+
+The release tarballs contain `hldl-server`, `hldl-monitor` and the `hldl` command-line client. To use `hldl` on a workstation, copy it from the tarball into your `PATH`, or build it from a clone with Rust 1.85 or newer (it installs to `~/.cargo/bin`):
+
+```bash
+git clone --branch v0.1.0 https://github.com/lkntfnd/HL-DL-API.git && cd HL-DL-API
+```
+
+```bash
+cargo install --path crates/hldl-cli --locked
+```
+
+`hldl` reads `HLDL_URL` (default `http://127.0.0.1:8080`) and `HLDL_KEY`, or `--url` and `--key`. Read the key without echoing it, then run a command. `--json` prints raw JSON.
+
+```bash
+read -rs HLDL_KEY && export HLDL_KEY
+```
+
+```bash
+hldl --url https://api.example.com status
+```
+
+```bash
+hldl --url https://api.example.com liq --window 1h --min-usd 100000
+```
+
+The Rust SDK is the `hldl-client` crate in the same repository (not published to crates.io); use it as a path or git dependency, see [crates/hldl-client/README.md](../crates/hldl-client/README.md). Neither the CLI nor the SDK has alerts or OpenAPI methods; read `/api/alerts/*` and `/api/openapi.json` with `curl`.
+
+### Backup
+
+With persistence on, `state.json.gz` and `state.json.gz.prev` are the only state worth keeping, and they are history that the feeds rebuild only slowly. A backup is optional. Copy `state.json.gz` (it is always a complete file, because it is replaced by rename) to another disk or host if you want to keep history across a rebuilt server. Native: `/var/lib/private/hldl`. Compose: the `hldl-data` volume. Delete `state.json.gz.rejected-*` and `state.json.gz.corrupt-*` files once you have looked at them; the server never removes them. Keys and alert settings are in `/etc/hldl` (compose: the files next to the compose file); back those up separately and keep them private.
+
 ### Keys
 
 Keys are read at startup only; adding or removing one needs a restart.
@@ -777,7 +907,10 @@ Change a value in the env file and restart the service.
 | `502 Bad Gateway` from Caddy | The server is down or restarting. `systemctl status hldl-server` (compose: `docker compose ps`) |
 | Certificate not issued | DNS does not point at this host yet, or ports 80 and 443 are blocked at `ufw` or the provider firewall. Read `journalctl -u caddy`. Avoid repeated restarts: Let's Encrypt rate-limits failures |
 | Stream delivers nothing, then everything at once | Something between client and server buffers the stream. With Caddy alone this does not happen; look for a CDN or another proxy |
-| History is empty after a restart | Expected. Data is in memory only |
+| History is empty after a restart | `HLDL_DATA_DIR` is unset (check `persistence.enabled` in `/api/status.json`), or the state file was moved aside. Read the startup log: it says "no state file", "restored", "restored from the previous snapshot", or "rejected" or "corrupt" and names the renamed file (`state.json.gz.rejected-<time>` or `.corrupt-<time>`) |
+| `persistence.failures` grows, `last_error` is set | The snapshot could not be written: disk full, or the directory is not writable. Native: `HLDL_DATA_DIR` must be `/var/lib/hldl`. Compose: the volume is mounted at `/home/nonroot` and `HLDL_DATA_DIR` is `/home/nonroot/state`. Free space for about three times the snapshot size (`last_snapshot.bytes`) |
+| Service fails to start, journal says "HLDL_ALERTS_FILE is invalid" | The message names the file problem, line or variable. Fix `alerts.toml` or add the missing variable to `hldl.env` (section 4.5) |
+| `channels[].failed` or `dropped` grows in `/api/alerts/stats.json` | The destination rejects or is not reached. See the table in 4.5 |
 | Monitor reports `FAILED` on authenticated endpoints | Monitor key missing, or its hash is not in `HLDL_API_KEY_HASHES` |
 | Compose: `caddy` exits with "set HLDL_DOMAIN" | `deploy/.env` is missing or empty |
 
@@ -788,6 +921,8 @@ Change a value in the env file and restart the service.
 - [ ] `unattended-upgrades` is enabled; the clock is synchronized.
 - [ ] `hldl-server` listens on `127.0.0.1:8080` (native) or publishes no port (compose). From outside, `curl http://SERVER_IP:8080` fails.
 - [ ] `/etc/hldl/hldl.env` and `monitor.env` (or the compose `.env`, `hldl.env`, `monitor.env`) are mode 0600, owned by root, and not in git.
+- [ ] Alert channel secrets are only in `hldl.env`. `alerts.toml` holds no token, URL or key, and is not writable by the service user.
+- [ ] `HLDL_DATA_DIR` is `/var/lib/hldl` (native) or the `hldl-data` volume (compose); the state directory is mode 0700.
 - [ ] Only key hashes are in the server's configuration. Every client, and the monitor, has its own key.
 - [ ] `HLDL_ALLOW_NO_AUTH` is unset or `false`; `HLDL_ALLOW_QUERY_KEY` is unset or `false`.
 - [ ] `HLDL_TRUST_PROXY=true` and `HLDL_TRUSTED_PROXIES` lists only the Caddy address.

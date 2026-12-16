@@ -12,13 +12,17 @@ EnvironmentFile=/etc/hldl/hldl.env
 ExecStart=/usr/local/bin/hldl-server serve
 Restart=on-failure
 RestartSec=5
-# The server finishes requests in flight for up to 10 s on SIGTERM.
-TimeoutStopSec=30
+# On SIGTERM the server drains requests for up to 10 s and writes a final
+# state snapshot (up to 20 s, waited for up to 25 s). 45 s covers the worst
+# case of about 36 s.
+TimeoutStopSec=45
 LimitNOFILE=65536
 
 # A transient user and group, created on start and removed on stop.
 DynamicUser=yes
-# /var/lib/hldl. Unused today (data is in memory); ready for persistence.
+# /var/lib/hldl, owned by the service user and the only writable path.
+# Set HLDL_DATA_DIR=/var/lib/hldl in /etc/hldl/hldl.env to keep history across
+# restarts. Mode 0700 keeps the snapshots private to the service user.
 StateDirectory=hldl
 StateDirectoryMode=0700
 WorkingDirectory=%S/hldl
@@ -30,6 +34,8 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
+# The server only reads its settings and the alerts file from here.
+ReadOnlyPaths=/etc/hldl
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateUsers=yes

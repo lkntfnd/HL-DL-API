@@ -66,6 +66,47 @@ impl Client {
         self.get(&["api", "status.json"], &Query::new()).await
     }
 
+    /// `GET /api/alerts/rules.json`: configured rules and channels, without
+    /// secrets (`{"enabled": false, ...}` when alerts are off).
+    ///
+    /// # Errors
+    /// Any [`Error`].
+    pub async fn alert_rules(&self) -> Result<serde_json::Value> {
+        self.get(&["api", "alerts", "rules.json"], &Query::new())
+            .await
+    }
+
+    /// `GET /api/alerts/recent.json?limit=`: newest fired alerts first (1..=1000).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for a limit outside 1..=1000, or any other [`Error`].
+    pub async fn alerts_recent(&self, limit: u32) -> Result<serde_json::Value> {
+        if !(1..=1000).contains(&limit) {
+            return Err(Error::InvalidInput(
+                "limit must be between 1 and 1000".into(),
+            ));
+        }
+        let q: Query = vec![("limit", limit.to_string())];
+        self.get(&["api", "alerts", "recent.json"], &q).await
+    }
+
+    /// `GET /api/alerts/stats.json`: fired, suppressed and per-channel delivery counters.
+    ///
+    /// # Errors
+    /// Any [`Error`].
+    pub async fn alert_stats(&self) -> Result<serde_json::Value> {
+        self.get(&["api", "alerts", "stats.json"], &Query::new())
+            .await
+    }
+
+    /// `GET /api/openapi.json`: the OpenAPI 3.1 description of this server.
+    ///
+    /// # Errors
+    /// Any [`Error`].
+    pub async fn openapi(&self) -> Result<serde_json::Value> {
+        self.get(&["api", "openapi.json"], &Query::new()).await
+    }
+
     /// `GET /metrics`: Prometheus text. The server serves it only with
     /// `HLDL_METRICS=true`; otherwise the error code is `not_found`.
     ///
