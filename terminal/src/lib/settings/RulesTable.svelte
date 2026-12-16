@@ -3,35 +3,55 @@
   import ActionNote from './ActionNote.svelte';
   import { attempt, IDLE, notifySettings, type ActionState } from './notify.svelte';
   import { checkRows, RULE_LABEL, ruleRows, usesDistance, type RowErrors } from './rules';
+  import { tick } from 'svelte';
   import './settings.css';
 
   let { config }: { config: NotifyConfig } = $props();
 
   let rows = $state(ruleRows([]));
   let seenRules: unknown = null;
-  let errors = $state(new Map<RuleKind, RowErrors>());
+  let tried = $state(false);
   let action = $state<ActionState>(IDLE);
 
   $effect.pre(() => {
     if (config.rules === seenRules) return;
     seenRules = config.rules;
     rows = ruleRows(config.rules);
-    errors = new Map();
+    tried = false;
   });
+
+  /** After a failed save the marks follow the cells as they are corrected. */
+  const errors = $derived.by(() => {
+    if (!tried) return new Map<RuleKind, RowErrors>();
+    const checked = checkRows(rows);
+    return checked.ok ? new Map<RuleKind, RowErrors>() : checked.errors;
+  });
+  const FIELDS = ['minUsd', 'coins', 'distance', 'cooldown'] as const;
+  const cellId = (kind: RuleKind, field: keyof RowErrors) => `rule-${kind}-${field}`;
 
   const CHANNEL_NAME = { telegram: 'Telegram', discord: 'Discord' } as const;
   const errorId = (kind: RuleKind, field: keyof RowErrors) => `rule-${kind}-${field}-error`;
+  const locked = $derived(!config.editable);
+  const holdWhenLocked = (e: MouseEvent) => {
+    if (locked) e.preventDefault();
+  };
   const noChannel = $derived(!config.telegram.configured && !config.discord.configured);
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
+    if (locked || action.phase === 'busy') return;
     const checked = checkRows(rows);
     if (!checked.ok) {
-      errors = checked.errors;
+      tried = true;
       action = { phase: 'failed', message: 'Fix the marked cells, then save again.' };
+      await tick();
+      const first = rows.flatMap((r) =>
+        FIELDS.filter((f) => checked.errors.get(r.kind)?.[f]).map((f) => cellId(r.kind, f)),
+      )[0];
+      if (first) document.getElementById(first)?.focus();
       return;
     }
-    errors = new Map();
+    tried = false;
     const saved = await attempt(
       'Saving rules',
       (s) => (action = s),
@@ -46,7 +66,7 @@
 </script>
 
 <form class="rules" aria-labelledby="rules-title" onsubmit={save} novalidate>
-  <h3 id="rules-title" class="title">Alert rules</h3>
+  <h4 id="rules-title" class="title">Alert rules</h4>
   <p class="settings-help">
     Each kind of alert can go to Telegram, Discord or both. An empty minimum means any size; empty
     coins means every coin. The cooldown is the quiet time after an alert of that kind.
@@ -78,7 +98,13 @@
           <tr data-on={row.enabled ? '' : undefined}>
             <th scope="row">{label}</th>
             <td>
-              <input type="checkbox" aria-label="{label} on" bind:checked={row.enabled} />
+              <input
+                type="checkbox"
+                aria-label="{label} on"
+                aria-disabled={locked}
+                onclick={holdWhenLocked}
+                bind:checked={row.enabled}
+              />
             </td>
             <td>
               <input
@@ -86,9 +112,11 @@
                 type="text"
                 inputmode="decimal"
                 placeholder="any"
-                aria-label="{label} minimum USD"
+                id={cellId(row.kind, 'minUsd')}
+                aria-label="{label} min USD"
                 aria-invalid={e.minUsd !== undefined}
                 aria-describedby={e.minUsd ? errorId(row.kind, 'minUsd') : undefined}
+                readonly={locked}
                 bind:value={row.minUsd}
               />
             </td>
@@ -99,9 +127,11 @@
                 placeholder="all"
                 autocapitalize="characters"
                 spellcheck="false"
+                id={cellId(row.kind, 'coins')}
                 aria-label="{label} coins"
                 aria-invalid={e.coins !== undefined}
                 aria-describedby={e.coins ? errorId(row.kind, 'coins') : undefined}
+                readonly={locked}
                 bind:value={row.coins}
               />
             </td>
@@ -111,9 +141,11 @@
                   class="cell num short"
                   type="text"
                   inputmode="decimal"
-                  aria-label="{label} within percent of the liquidation price"
+                  id={cellId(row.kind, 'distance')}
+                  aria-label="{label} within % of the liquidation price"
                   aria-invalid={e.distance !== undefined}
                   aria-describedby={e.distance ? errorId(row.kind, 'distance') : undefined}
+                  readonly={locked}
                   bind:value={row.distance}
                 />
               {:else}
@@ -125,9 +157,11 @@
                 class="cell num short"
                 type="text"
                 inputmode="numeric"
-                aria-label="{label} cooldown in seconds"
+                id={cellId(row.kind, 'cooldown')}
+                aria-label="{label} cooldown s (seconds)"
                 aria-invalid={e.cooldown !== undefined}
                 aria-describedby={e.cooldown ? errorId(row.kind, 'cooldown') : undefined}
+                readonly={locked}
                 bind:value={row.cooldown}
               />
             </td>
@@ -136,6 +170,8 @@
                 <input
                   type="checkbox"
                   aria-label="{label} to {CHANNEL_NAME[channel]}"
+                  aria-disabled={locked}
+                  onclick={holdWhenLocked}
                   bind:checked={row.channels[channel]}
                 />
               </td>
@@ -155,7 +191,11 @@
     </table>
   </div>
   <div class="settings-actions">
-    <button type="submit" class="settings-btn primary" disabled={action.phase === 'busy'}>
+    <button
+      type="submit"
+      class="settings-btn primary"
+      aria-disabled={locked || action.phase === 'busy'}
+    >
       Save rules
     </button>
   </div>
@@ -222,7 +262,8 @@
     border-color: var(--amber);
     border-style: dashed;
   }
-  .cell:disabled {
+  .cell:disabled,
+  .cell:read-only {
     color: var(--text-3);
     border-style: dotted;
   }

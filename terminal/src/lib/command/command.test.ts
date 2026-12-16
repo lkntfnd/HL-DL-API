@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { complete, inputForEnter, matchScore } from './complete';
+import { complete, enterAction, matchScore } from './complete';
 import { coinIndex, parseCommand, tokenize } from './parse';
 
-const coins = ['BTC', 'ETH', 'SOL', 'kPEPE', 'xyz:TSLA', 'BLUR'];
+const coins = ['BTC', 'ETH', 'SOL', 'kPEPE', 'xyz:TSLA', 'BLUR', 'LINK', 'NEAR'];
 const ctx = { coins: coinIndex(coins) };
 const noUniverse = { coins: null };
 
@@ -15,12 +15,11 @@ describe('tokenize', () => {
 
 describe('parseCommand', () => {
   it.each([
-    ['BTC LIQ', { type: 'function', kind: 'LIQ', symbol: 'BTC', args: [] }],
-    ['btc liq', { type: 'function', kind: 'LIQ', symbol: 'BTC', args: [] }],
-    ['kpepe chart 1h', { type: 'function', kind: 'CHART', symbol: 'kPEPE', args: ['1h'] }],
-    ['XYZ:tsla CHART', { type: 'function', kind: 'CHART', symbol: 'xyz:TSLA', args: [] }],
-    ['WATCH', { type: 'function', kind: 'WATCH', symbol: null, args: [] }],
-    ['whales', { type: 'function', kind: 'WHALES', symbol: null, args: [] }],
+    ['BTC LIQ', { type: 'function', kind: 'LIQ', symbol: 'BTC' }],
+    ['btc liq', { type: 'function', kind: 'LIQ', symbol: 'BTC' }],
+    ['XYZ:tsla CHART', { type: 'function', kind: 'CHART', symbol: 'xyz:TSLA' }],
+    ['WATCH', { type: 'function', kind: 'WATCH', symbol: null }],
+    ['whales', { type: 'function', kind: 'WHALES', symbol: null }],
     ['eth', { type: 'symbol', symbol: 'ETH' }],
     ['HELP', { type: 'help' }],
     ['layout My Desk', { type: 'layout', name: 'My Desk' }],
@@ -51,7 +50,11 @@ describe('parseCommand', () => {
       'WALLET 0xABCDEF0123456789abcdef0123456789ABCDEF01',
       { type: 'wallet', address: '0xabcdef0123456789abcdef0123456789abcdef01' },
     ],
-    ['WALLET', { type: 'function', kind: 'WALLET', symbol: null, args: [] }],
+    ['WALLET', { type: 'function', kind: 'WALLET', symbol: null }],
+    ['LINK LIQ', { type: 'function', kind: 'LIQ', symbol: 'LINK' }],
+    ['near chart', { type: 'function', kind: 'CHART', symbol: 'NEAR' }],
+    ['NEAR', { type: 'function', kind: 'NEAR', symbol: null }],
+    ['LINK lime', { type: 'link', color: 'lime' }],
   ])('%s', (input, command) => {
     expect(parseCommand(input, ctx)).toEqual({ ok: true, command });
   });
@@ -75,14 +78,27 @@ describe('parseCommand', () => {
     ['IMPORT now', 'IMPORT takes no arguments.'],
     ['LAYOUT', 'Name a workspace: LAYOUT <name>.'],
     ['BTC-PERP', 'BTC-PERP is not a known coin or function. Type HELP for the list.'],
+    ['FOO', 'FOO is not a known coin or function. Type HELP for the list.'],
+    ['log', 'log is not a known coin or function. Type HELP for the list.'],
+    ['LIQ BTC', 'Put the coin first: BTC LIQ.'],
+    ['ETH LIQ X', 'ETH LIQ takes nothing after it; remove X.'],
+    ['WATCH now', 'WATCH takes nothing after it; remove now.'],
+    ['LINK', 'Use LINK AMBER, CYAN, MAGENTA, LIME or NONE.'],
   ])('rejects %j', (input, error) => {
     expect(parseCommand(input, ctx)).toEqual({ ok: false, error });
+  });
+
+  it('keeps keyword meaning for a keyword-shaped coin before the universe has loaded', () => {
+    expect(parseCommand('LINK LIQ', noUniverse)).toEqual({
+      ok: false,
+      error: 'LIQ is not a link colour. Use AMBER, CYAN, MAGENTA, LIME or NONE.',
+    });
   });
 
   it('accepts any well-formed coin before the universe has loaded', () => {
     expect(parseCommand('doge liq', noUniverse)).toEqual({
       ok: true,
-      command: { type: 'function', kind: 'LIQ', symbol: 'DOGE', args: [] },
+      command: { type: 'function', kind: 'LIQ', symbol: 'DOGE' },
     });
   });
 });
@@ -123,7 +139,16 @@ describe('complete', () => {
   });
 
   it('completes keyword arguments', () => {
-    expect(labels('LINK ')).toEqual(['AMBER', 'CYAN', 'MAGENTA', 'LIME', 'NONE']);
+    expect(labels('LINK ')).toEqual([
+      'AMBER',
+      'CYAN',
+      'MAGENTA',
+      'LIME',
+      'NONE',
+      'LIQ',
+      'CHART',
+      'LMAP',
+    ]);
     expect(labels('split ')).toEqual(['H', 'V']);
     expect(labels('LAYOUT wh')).toEqual(['Whales']);
     expect(labels('NEW ')).toEqual([
@@ -142,10 +167,19 @@ describe('complete', () => {
 
   it('builds the full input for the chosen completion', () => {
     expect(complete('btc li', full)[0]).toEqual({
+      kind: 'function',
       value: 'btc LIQ ',
       label: 'LIQ',
       detail: 'Liquidation tape',
     });
+  });
+
+  it('lists a coin that shares a keyword or function name once per kind', () => {
+    const keyed = (input: string) => complete(input, full).map((c) => `${c.kind}:${c.label}`);
+    expect(keyed('link')).toEqual(['keyword:LINK', 'coin:LINK']);
+    expect(keyed('near')).toEqual(['function:NEAR', 'coin:NEAR']);
+    expect(keyed('LINK li')).toEqual(['function:LIQ', 'argument:LIME']);
+    expect(keyed('NEAR ch')).toEqual(['function:CHG', 'function:CHART']);
   });
 
   it('offers nothing for an empty line', () => {
@@ -153,26 +187,24 @@ describe('complete', () => {
   });
 });
 
-describe('inputForEnter', () => {
+describe('enterAction', () => {
   const full = { ...ctx, coinList: coins, layouts: ['Overview', 'Liquidations'] };
-  const run = (input: string, active = -1) => inputForEnter(input, complete(input, full), active);
+  const press = (input: string, active = -1) =>
+    enterAction(input, complete(input, full), active, ctx);
 
-  it('completes a partial last word to the top completion', () => {
-    expect(run('eth li')).toBe('eth LIQ ');
-    expect(run('layout liq')).toBe('layout Liquidations ');
+  it('runs the typed input as is when no completion is highlighted', () => {
+    expect(press('eth li')).toEqual({ run: 'eth li' });
+    expect(press('FOO')).toEqual({ run: 'FOO' });
+    expect(press('BTC LIQ')).toEqual({ run: 'BTC LIQ' });
   });
 
-  it('keeps the typed input when its last word is already exact', () => {
-    expect(run('btc')).toBe('btc');
-    expect(run('BTC LIQ')).toBe('BTC LIQ');
-    expect(run('split h ')).toBe('split h ');
+  it('runs the completion the user moved to', () => {
+    expect(press('eth l', 1)).toEqual({ run: 'eth LMAP ' });
   });
 
-  it('uses the completion the user moved to', () => {
-    expect(run('eth l', 1)).toBe('eth LMAP ');
-  });
-
-  it('leaves input without completions alone', () => {
-    expect(run('qqqq')).toBe('qqqq');
+  it('only fills a highlighted destructive command', () => {
+    expect(press('log', 0)).toEqual({ fill: 'LOGOUT ' });
+    expect(press('close w', 0)).toEqual({ fill: 'close WS ' });
+    expect(press('LOGOUT')).toEqual({ run: 'LOGOUT' });
   });
 });

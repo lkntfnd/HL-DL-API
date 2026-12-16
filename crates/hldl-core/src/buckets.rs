@@ -62,6 +62,8 @@ struct Cell {
 #[derive(Debug)]
 struct Slice {
     start: Millis,
+    /// Milliseconds after `start` of the earliest trade recorded; fits the header's padding.
+    first: u32,
     shift: u8,
     /// Sorted by key; capacity is kept equal to length.
     cells: Vec<Cell>,
@@ -152,6 +154,8 @@ pub struct Profile {
     pub bucket_size: f64,
     /// Price ascending; empty when the window holds no trades.
     pub rows: Vec<ProfileRow>,
+    /// Time of the oldest trade the window holds, at least the window start; `None` when empty.
+    pub covered_from: Option<Millis>,
 }
 
 #[derive(Debug)]
@@ -184,6 +188,7 @@ impl PriceBuckets {
         #[allow(clippy::cast_possible_truncation)]
         let key0 = key0 as i32;
         let start = t.time - t.time.rem_euclid(SLICE_MS);
+        let offset = u32::try_from(t.time - start).unwrap_or(0);
         let limits = self.limits;
         if !self.by_coin.contains_key(&t.coin) && self.by_coin.len() >= limits.max_coins {
             self.dropped += 1;
@@ -229,6 +234,7 @@ impl PriceBuckets {
                 idx,
                 Slice {
                     start,
+                    first: offset,
                     shift: 0,
                     cells: Vec::new(),
                 },
@@ -236,6 +242,7 @@ impl PriceBuckets {
             idx
         };
         if let Some(slice) = slices.get_mut(idx) {
+            slice.first = slice.first.min(offset);
             slice.add(
                 key0,
                 t.side,
@@ -267,6 +274,7 @@ impl PriceBuckets {
         let empty = Profile {
             bucket_size: 0.0,
             rows: Vec::new(),
+            covered_from: None,
         };
         let Some(slices) = self.by_coin.get(coin) else {
             return empty;
@@ -275,9 +283,16 @@ impl PriceBuckets {
             return empty;
         }
         let from = now - window_ms;
-        let cells: Vec<(f64, f64, f64, f64)> = slices
-            .iter()
-            .filter(|s| s.start + SLICE_MS > from && s.start <= now)
+        let in_window = || {
+            slices
+                .iter()
+                .filter(move |s| s.start + SLICE_MS > from && s.start <= now && !s.cells.is_empty())
+        };
+        let covered_from = in_window()
+            .map(|s| s.start + Millis::from(s.first))
+            .min()
+            .map(|t| t.max(from));
+        let cells: Vec<(f64, f64, f64, f64)> = in_window()
             .flat_map(|s| {
                 s.cells.iter().map(move |c| {
                     let (lo, hi) = s.range(c);
@@ -320,6 +335,7 @@ impl PriceBuckets {
         Profile {
             bucket_size: size,
             rows,
+            covered_from,
         }
     }
 
@@ -443,6 +459,35 @@ mod tests {
                 .rows
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn covered_from_is_the_oldest_trade_in_the_window() {
+        const MIN: Millis = 60_000;
+        let c: Coin = Arc::from("BTC");
+        let mut b = PriceBuckets::new(PriceBucketLimits::default());
+        let covered =
+            |b: &PriceBuckets, w: Millis, now: Millis| b.profile("BTC", w, now, 10).covered_from;
+        assert_eq!(covered(&b, 240 * MIN, NOW), None);
+        b.record(&trade(&c, 100.0, 1.0, TradeSide::Buy, NOW - MIN));
+        b.record(&trade(
+            &c,
+            101.0,
+            1.0,
+            TradeSide::Sell,
+            NOW - 7 * MIN - 1_234,
+        ));
+        b.record(&trade(&c, 102.0, 1.0, TradeSide::Buy, NOW - 6 * MIN));
+        assert_eq!(covered(&b, 240 * MIN, NOW), Some(NOW - 7 * MIN - 1_234));
+        b.record(&trade(&c, 100.0, 1.0, TradeSide::Buy, NOW - 180 * MIN));
+        assert_eq!(covered(&b, 240 * MIN, NOW), Some(NOW - 180 * MIN));
+        assert_eq!(covered(&b, 60 * MIN, NOW), Some(NOW - 7 * MIN - 1_234));
+        assert_eq!(
+            covered(&b, 5 * MIN, NOW - 90_000),
+            Some(NOW - 390_000),
+            "a slice that starts before the window counts from the window start"
+        );
+        assert_eq!(covered(&b, 60 * MIN, NOW + 300 * MIN), None);
     }
 
     #[test]

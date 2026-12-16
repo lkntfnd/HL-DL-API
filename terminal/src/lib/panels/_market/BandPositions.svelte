@@ -72,7 +72,7 @@
               tabbable
             />
           </td>
-          <td class={p.side === 'long' ? 'up' : 'down'}>{p.side === 'long' ? 'LONG' : 'SHORT'}</td>
+          <td class={p.side === 'long' ? 'down' : 'up'}>{p.side === 'long' ? 'LONG' : 'SHORT'}</td>
           <td class="num">{usd(p.notional)}</td>
           <td class="num">{price(p.liquidation_px)}</td>
           <td class="num">{p.leverage === undefined ? '--' : `${p.leverage.toFixed(1)}x`}</td>

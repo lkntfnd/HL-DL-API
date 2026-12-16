@@ -801,7 +801,11 @@ server ingested, by price. `window`: `15m`, `1h` (default), `4h` or `24h`.
 `buckets`: 10..=200, default 50. Rows are price ascending, `price` is the low
 edge of the bucket, and there are exactly `buckets` rows when the window holds
 trades (none, with `bucket_size` 0, when it does not). `mark` is the mark price,
-or the mid when no mark is known.
+or the mid when no mark is known. `covered_from` is the time (ms) of the oldest
+trade in the window, never before the window start, or `null` when the window
+holds no trades. The profile starts empty when the server starts, so a
+`covered_from` later than the window start means the window is only partly
+covered: a `4h` window 7 minutes after a restart holds 7 minutes of trades.
 
 ```json
 {
@@ -809,6 +813,7 @@ or the mid when no mark is known.
   "window": "1h",
   "mark": 100012.0,
   "bucket_size": 12.5,
+  "covered_from": 1765886400000,
   "rows": [
     {"price": 99800.0, "buy_usd": 1250000.0, "sell_usd": 980000.0},
     {"price": 99812.5, "buy_usd": 640000.0, "sell_usd": 1120000.0}
@@ -1734,8 +1739,10 @@ change keep their queues.
   writes with `409 persistence_required` and never overwrites the file. Fix or
   remove it and restart.
 
-Validation. A failed check is `400 invalid_param`; the message names the field
-and never repeats the value.
+Validation. A failed check is `400 invalid_param`. The message is a sentence for
+the Settings view: it names the field as the form does ("The bot token does not
+look like a Telegram bot token", "The Funding rule: Coin 2 must be ...") and
+never repeats the value.
 
 | Field | Pattern |
 |---|---|
@@ -1792,8 +1799,8 @@ request after 10 s.
  "chats": [{"id": "-1001234567890", "title": "Desk alerts", "type": "supergroup"}]}
 ```
 
-Chats are newest first, at most 50. Errors: `400 invalid_param` when Telegram
-rejects the token, `409 telegram_webhook_active` when the bot has a webhook
+Chats are newest first, at most 50. Errors: `400 invalid_param` ("Telegram
+rejected the bot token") when Telegram rejects the token, `409 telegram_webhook_active` when the bot has a webhook
 (`getUpdates` does not work then; enter the chat id by hand or remove the
 webhook), `409 telegram_conflict` when another program polls the bot,
 `502 upstream_error`, `504 upstream_timeout`.
@@ -1809,7 +1816,12 @@ channel and returns the config.
 
 Body `{"webhook_url": "https://discord.com/api/webhooks/...", "mention_user_id": "234567890123456789"}`.
 Omit a field to keep the stored value; `"mention_user_id": null` clears it.
-With a mention, every message starts with `<@id>` and sets
+A new `webhook_url` is checked before it is saved with a GET to the URL, which
+Discord answers with the webhook's details; nothing is posted to the channel.
+An unknown webhook or a wrong token (Discord answers 401, 403 or 404) is
+`400 invalid_param` ("Discord does not recognise this webhook URL ..."); other
+answers are `502 upstream_error`, and no answer within 10 s is
+`504 upstream_timeout`. Nothing is saved after a failed check. With a mention, every message starts with `<@id>` and sets
 `allowed_mentions: {"users": [id]}`, so only that user is pinged. Without one,
 no mention is parsed. Returns the config. `DELETE /api/notify/discord` removes
 the channel and returns the config.
@@ -1833,11 +1845,18 @@ holds a token or URL. `409 not_configured` when the channel is not set up.
 
 ## Live stream (SSE)
 
-#### `GET /api/stream?topics=liquidations,whales,poly`
+#### `GET /api/stream?topics=liquidations,whales,poly&client=<id>`
 
 Server-sent events. `topics` is a comma-separated subset of the topics below.
 Absent or empty means `liquidations,whales,poly`; the other topics are sent
 only when named.
+
+`client` is optional: an id the client chooses, 8 to 64 characters of `A-Z`,
+`a-z`, `0-9`, `_` and `-` (else `400 invalid_param`). A new stream with the
+same key and `client` as an open stream replaces it: the open stream ends at
+once and the new one takes its slot, so changing topics never meets the
+per-key cap. Use one id per browser tab and keep it while the tab is open.
+Without `client`, every stream takes its own slot.
 
 | Topic | Event name | Data |
 |---|---|---|
@@ -1862,6 +1881,7 @@ only when named.
 - A client that falls behind receives `event: lagged` with
   `data: {"skipped": <n>}` and the stream continues with newer events.
 - At most 4 open streams per key and 512 in total; beyond that `429 too_many_streams`.
+  A stream that replaces its own `client`'s stream reuses that slot and is never refused.
 - Streams end when the server shuts down; reconnect after a short delay.
 
 ```sh

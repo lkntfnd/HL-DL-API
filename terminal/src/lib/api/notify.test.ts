@@ -150,8 +150,8 @@ describe('notify client', () => {
     ],
     [
       400,
-      { error: 'chat_id is not a Telegram chat id', code: 'invalid_param' },
-      'The server rejected the value: chat_id is not a Telegram chat id',
+      { error: 'Telegram rejected the bot token.', code: 'invalid_param' },
+      'Telegram rejected the bot token.',
     ],
     [
       404,

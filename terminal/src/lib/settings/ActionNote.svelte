@@ -7,7 +7,7 @@
 <p class="note" {id} role="status" data-phase={state.phase}>
   {#if state.phase === 'busy'}
     {state.what}...
-  {:else if state.phase === 'done'}
+  {:else if state.phase === 'done' || state.phase === 'ask'}
     {state.message}
   {:else if state.phase === 'failed'}
     <strong>Failed.</strong> {state.message}

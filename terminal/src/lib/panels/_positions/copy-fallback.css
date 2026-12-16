@@ -1,0 +1,22 @@
+.copy-fallback {
+  position: fixed;
+  right: var(--space-5);
+  bottom: var(--space-5);
+  z-index: 50;
+  display: grid;
+  gap: var(--space-2);
+  width: min(32rem, calc(100vw - 2 * var(--space-5)));
+  padding: var(--space-3);
+  background: var(--panel);
+  border: 1px solid var(--rule-strong);
+  color: var(--text-2);
+  font-size: var(--fs-2);
+}
+.copy-fallback input {
+  min-width: 0;
+  height: var(--bar-h);
+  padding: 0 var(--space-3);
+  background: var(--ground);
+  border: 1px solid var(--amber);
+  color: var(--text);
+}

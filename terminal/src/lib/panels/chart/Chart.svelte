@@ -17,13 +17,17 @@
   import BucketReadout from '../_market/BucketReadout.svelte';
   import { CURSOR_KEYS } from '../_market/cursor';
   import { bandAlpha, HEAT_STEPS } from '../_market/heat';
+  import { EMPTY_BAND, Notice } from '../_market/notice.svelte';
+  import NoticeLine from '../_market/NoticeLine.svelte';
   import type { Palette } from '../_market/palette';
   import Popover from '../_market/Popover.svelte';
   import {
     bucketIndexAt,
     bucketReadout,
+    coveredMinutes,
     describeBucket,
     parseProfile,
+    PROFILE_WINDOW_MS,
     PROFILE_WINDOWS,
     profileStats,
     type ProfileWindow,
@@ -363,19 +367,25 @@
   const shownProfile = $derived(settings.buckets ? profile.data : null);
   $effect(() => chart?.setProfile(shownProfile));
   const profileTotal = $derived(shownProfile ? profileStats(shownProfile.rows).total : 0);
-  const hoverBucketIndex = $derived(
-    shownProfile && hoverPrice !== null ? bucketIndexAt(shownProfile, hoverPrice) : -1,
-  );
-  const hoverBucket = $derived(
-    shownProfile ? bucketReadout(shownProfile, hoverBucketIndex, profileTotal) : null,
-  );
-  $effect(() => chart?.setActiveBucket(hoverBucketIndex));
+  const hoverBucket = $derived.by(() => {
+    if (!chart || !shownProfile || hoverPrice === null) return null;
+    const drawn = chart.displayProfile(shownProfile);
+    return bucketReadout(drawn, bucketIndexAt(drawn, hoverPrice), profileTotal);
+  });
+  $effect(() => chart?.setActiveBucketPrice(hoverBucket ? hoverPrice : null));
+
+  const span = (minutes: number) =>
+    minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 
   const bucketNote = $derived.by(() => {
     if (!settings.buckets) return null;
     if (profile.error) return `Price buckets: ${errorMessage(profile.error)}`;
     if (!profile.data) return 'Loading price buckets.';
     if (profileTotal === 0) return `No ${symbol} trades in the last ${bucketWindow} yet.`;
+    const minutes = coveredMinutes(profile.data, PROFILE_WINDOW_MS[bucketWindow], Date.now());
+    if (minutes !== null) {
+      return `Buckets hold ${span(minutes)} of ${bucketWindow} so far; the server is still filling the window.`;
+    }
     return null;
   });
 
@@ -408,20 +418,26 @@
     return keys.some((k) => totals[k] > 0) ? c.time : null;
   }
 
-  function openBand(at: number | null, x: number, y: number): boolean {
+  const notice = new Notice();
+  $effect(() => () => notice.clear());
+
+  function openBand(at: number | null, x: number, y: number): 'opened' | 'empty' | 'none' {
     const band = ladder && at !== null ? bandAt(ladder, at) : null;
-    if (!band || band.positions === 0 || symbol === null) return false;
+    if (!band || symbol === null) return 'none';
+    if (band.positions === 0) return 'empty';
+    notice.clear();
     pop = { kind: 'band', band, coin: symbol, x, y };
-    return true;
+    return 'opened';
   }
 
   function onChartClick(c: ChartClick) {
     const time = markerTimeAt(c);
     if (time !== null) {
+      notice.clear();
       pop = { kind: 'prints', time, x: c.x, y: c.y };
       return;
     }
-    openBand(c.price, c.x, c.y);
+    if (openBand(c.price, c.x, c.y) === 'empty') notice.show(EMPTY_BAND);
   }
 
   function openFromCursor(prefer: 'prints' | 'band') {
@@ -430,11 +446,17 @@
     const at = chart.pointOf(cursor.time, cursor.price) ?? { x: 0, y: 0 };
     const hasPrints = printsInBar(events, cursor.time, spec.ms).length > 0;
     if (prefer === 'prints' && hasPrints) {
+      notice.clear();
       pop = { kind: 'prints', time: cursor.time, ...at };
       return;
     }
-    if (!openBand(cursor.price, at.x, at.y) && hasPrints) {
+    const band = openBand(cursor.price, at.x, at.y);
+    if (band === 'opened') return;
+    if (hasPrints) {
+      notice.clear();
       pop = { kind: 'prints', time: cursor.time, ...at };
+    } else if (band === 'empty') {
+      notice.show(EMPTY_BAND);
     }
   }
 
@@ -446,7 +468,7 @@
   function priceStep(from: number): number {
     const band = ladder?.bands[0];
     if (band) return band.high - band.low;
-    if (shownProfile) return shownProfile.bucketSize;
+    if (shownProfile && chart) return chart.displayProfile(shownProfile).bucketSize;
     return Math.max(Math.abs(from) * 0.001, 1e-9);
   }
 
@@ -555,61 +577,65 @@
             {/each}
           {/if}
         </div>
-        <div class="legend" role="group" aria-label="Overlays">
-          <button
-            type="button"
-            aria-pressed={settings.liqMap}
-            onclick={() => save({ liqMap: !settings.liqMap })}
-          >
-            LIQ MAP
-          </button>
-          <button
-            type="button"
-            aria-pressed={settings.buckets}
-            onclick={() => save({ buckets: !settings.buckets })}
-          >
-            <svg viewBox="0 0 16 8" width="16" height="8" aria-hidden="true">
-              <rect x="6" y="0" width="10" height="3" class="up" />
-              <rect x="2" y="5" width="14" height="3" class="down" />
-            </svg>
-            BUCKETS {bucketWindow}
-          </button>
-          {#if mapNote}
-            <span class="note">{mapNote}</span>
-          {:else if bucketNote}
-            <span class="note">{bucketNote}</span>
-          {:else if overlay}
-            <span class="ramp" aria-hidden="true">
-              {#each { length: HEAT_STEPS } as _, i (i)}
-                <i data-heat={i + 1} style:opacity={bandAlpha(i + 1)}></i>
-              {/each}
-            </span>
-            <span class="note">
-              {usd(overlay.scale.floor)} to {usd(overlay.scale.max)} per band, longs below, shorts above
+        <div class="legend">
+          <div class="toggles" role="group" aria-label="Overlays">
+            <button
+              type="button"
+              aria-pressed={settings.liqMap}
+              onclick={() => save({ liqMap: !settings.liqMap })}
+            >
+              LIQ MAP
+            </button>
+            <button
+              type="button"
+              aria-pressed={settings.buckets}
+              onclick={() => save({ buckets: !settings.buckets })}
+            >
+              <svg viewBox="0 0 16 8" width="16" height="8" aria-hidden="true">
+                <rect x="6" y="0" width="10" height="3" class="up" />
+                <rect x="2" y="5" width="14" height="3" class="down" />
+              </svg>
+              BUCKETS {bucketWindow}
+            </button>
+            <button
+              type="button"
+              aria-pressed={settings.liqPrints}
+              onclick={() => save({ liqPrints: !settings.liqPrints })}
+            >
+              <svg viewBox="0 0 16 8" width="16" height="8" aria-hidden="true">
+                <path d="M1 1h6L4 7z" class="down" />
+                <path d="M9 7h6l-3-6z" class="up" />
+              </svg>
+              LIQ L/S ≥{usd(settings.liqMinUsd)}
+            </button>
+            <button
+              type="button"
+              aria-pressed={settings.whales}
+              onclick={() => save({ whales: !settings.whales })}
+            >
+              <svg viewBox="0 0 16 8" width="16" height="8" aria-hidden="true">
+                <circle cx="4" cy="4" r="3" />
+                <rect x="9" y="1" width="6" height="6" />
+              </svg>
+              WHALE +BUY −SELL
+            </button>
+          </div>
+          {#if overlay && !mapNote}
+            <span class="scale">
+              <span class="ramp" aria-hidden="true">
+                {#each { length: HEAT_STEPS } as _, i (i)}
+                  <i data-heat={i + 1} style:opacity={bandAlpha(i + 1)}></i>
+                {/each}
+              </span>
+              <span class="note">
+                {usd(overlay.scale.floor)} to {usd(overlay.scale.max)} per band, longs below, shorts above
+              </span>
             </span>
           {/if}
-          <button
-            type="button"
-            aria-pressed={settings.liqPrints}
-            onclick={() => save({ liqPrints: !settings.liqPrints })}
-          >
-            <svg viewBox="0 0 16 8" width="16" height="8" aria-hidden="true">
-              <path d="M1 1h6L4 7z" class="down" />
-              <path d="M9 7h6l-3-6z" class="up" />
-            </svg>
-            LIQ L/S ≥{usd(settings.liqMinUsd)}
-          </button>
-          <button
-            type="button"
-            aria-pressed={settings.whales}
-            onclick={() => save({ whales: !settings.whales })}
-          >
-            <svg viewBox="0 0 16 8" width="16" height="8" aria-hidden="true">
-              <circle cx="4" cy="4" r="3" />
-              <rect x="9" y="1" width="6" height="6" />
-            </svg>
-            WHALE +BUY −SELL
-          </button>
+          <span class="status" role="status">
+            {#if mapNote}<span class="note">{mapNote}</span>{/if}
+            {#if bucketNote}<span class="note">{bucketNote}</span>{/if}
+          </span>
         </div>
         <div class="plot-wrap">
           <div
@@ -631,7 +657,8 @@
             }}
             {@attach mount}
           ></div>
-          {#if hoverBand || hoverBucket}
+          <NoticeLine {notice} />
+          {#if (hoverBand || hoverBucket) && !pop}
             <div class="hover" aria-hidden="true">
               {#if hoverBand}
                 <div class="line" {@attach fit}>
@@ -683,20 +710,16 @@
   }
   .layout {
     display: grid;
-    grid-template-rows: var(--bar-h) max(var(--row-h), 24px) minmax(0, 1fr);
+    grid-template-rows: var(--bar-h) auto minmax(0, 1fr);
     height: 100%;
-    min-height: 12rem;
   }
-  .readout,
-  .legend {
+  .readout {
     display: flex;
     align-items: center;
     gap: var(--space-5);
     padding: 0 var(--space-4);
     white-space: nowrap;
     overflow: hidden;
-  }
-  .readout {
     border-bottom: 1px solid var(--rule);
     color: var(--text);
   }
@@ -722,10 +745,24 @@
     color: var(--down);
     fill: var(--down);
   }
+  .legend,
+  .toggles,
+  .status,
+  .scale {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    min-width: 0;
+  }
   .legend {
-    gap: var(--space-4);
+    min-height: max(var(--row-h), 24px);
+    padding: var(--space-1) var(--space-4);
     font-size: var(--fs-1);
     color: var(--text-2);
+  }
+  .scale {
+    flex-wrap: nowrap;
   }
   .legend button {
     position: relative;
@@ -744,10 +781,20 @@
     position: absolute;
     inset: -3px 0;
   }
+  .legend button::before {
+    content: '';
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border: 1px solid currentColor;
+  }
   .legend button[aria-pressed='true'] {
     border-color: var(--amber);
     background: var(--amber-wash);
     color: var(--text);
+  }
+  .legend button[aria-pressed='true']::before {
+    background: currentColor;
   }
   .legend button:hover {
     color: var(--text);
@@ -756,8 +803,10 @@
     fill: var(--amber);
   }
   .note {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .ramp {
     display: inline-flex;
@@ -825,7 +874,7 @@
     color: var(--text-2);
   }
   .plot:focus-visible {
-    outline: 1px solid var(--amber);
-    outline-offset: -1px;
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
 </style>

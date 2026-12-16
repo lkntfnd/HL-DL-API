@@ -6,15 +6,23 @@
   import TelegramForm from './TelegramForm.svelte';
   import './settings.css';
 
+  let mounted = $state(false);
+
   onMount(() => {
+    mounted = true;
     void notifySettings.refresh();
   });
 
   const load = $derived(notifySettings.load);
 </script>
 
+<p class="visually-hidden" role="status">
+  {mounted && load.phase === 'loading' ? 'Loading the notification settings from the server.' : ''}
+</p>
 {#if load.phase === 'loading'}
-  <p class="settings-state" role="status">Loading the notification settings from the server.</p>
+  <p class="settings-state" aria-hidden="true">
+    Loading the notification settings from the server.
+  </p>
 {:else if load.phase === 'failed'}
   <div class="settings-actions" role="alert">
     <p class="settings-state">Could not load the notification settings. {load.message}</p>
@@ -25,7 +33,7 @@
 {:else}
   {@const config = load.config}
   {#if !config.editable}
-    <div class="readonly" role="note">
+    <div class="readonly" id="notify-readonly" role="note">
       <p><strong>Read only.</strong></p>
       {#if config.reason === 'admin_required'}
         <p>
@@ -45,7 +53,7 @@
       <p>Rules from the server's alerts file keep working either way.</p>
     </div>
   {/if}
-  <fieldset class="channels" disabled={!config.editable}>
+  <fieldset class="channels" aria-describedby={config.editable ? undefined : 'notify-readonly'}>
     <legend class="visually-hidden">Notification channels and rules</legend>
     <div class="pair">
       <TelegramForm {config} />

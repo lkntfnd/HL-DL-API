@@ -7,7 +7,13 @@ import type {
   SeriesType,
   Time,
 } from 'lightweight-charts';
-import { profileStats, type Profile, type ProfileStats } from '../_market/profile';
+import {
+  bucketIndexAt,
+  profileStats,
+  rebin,
+  type Profile,
+  type ProfileStats,
+} from '../_market/profile';
 
 type Target = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
@@ -22,12 +28,24 @@ export interface ProfileColors {
 
 const MAX_SHARE = 0.24;
 const MAX_PX = 180;
+const MIN_ROW_PX = 4;
+
+// Buckets thinner than a few pixels at the current price scale are merged so every drawn row stays visible.
+export function displayFactor(series: ISeriesApi<SeriesType>, profile: Profile): number {
+  const first = profile.rows[0];
+  if (!first) return 1;
+  const a = series.priceToCoordinate(first.price);
+  const b = series.priceToCoordinate(first.price + profile.bucketSize);
+  if (a === null || b === null) return 1;
+  const px = Math.abs(a - b);
+  return px >= MIN_ROW_PX ? 1 : Math.ceil(MIN_ROW_PX / Math.max(px, 1e-3));
+}
 
 // Price buckets as horizontal bars from the right edge of the price pane, aligned to the price scale.
 export class ProfileOverlay implements ISeriesPrimitive<Time> {
   #profile: Profile | null = null;
-  #stats: ProfileStats | null = null;
-  #active = -1;
+  #shown: { base: Profile; factor: number; profile: Profile; stats: ProfileStats } | null = null;
+  #active: number | null = null;
   #colors: ProfileColors;
   #series: ISeriesApi<SeriesType> | null = null;
   #requestUpdate: (() => void) | null = null;
@@ -58,13 +76,13 @@ export class ProfileOverlay implements ISeriesPrimitive<Time> {
 
   setProfile(profile: Profile | null): void {
     this.#profile = profile;
-    this.#stats = profile ? profileStats(profile.rows) : null;
+    this.#shown = null;
     this.#requestUpdate?.();
   }
 
-  setActive(index: number): void {
-    if (index === this.#active) return;
-    this.#active = index;
+  setActivePrice(price: number | null): void {
+    if (price === this.#active) return;
+    this.#active = price;
     this.#requestUpdate?.();
   }
 
@@ -73,11 +91,22 @@ export class ProfileOverlay implements ISeriesPrimitive<Time> {
     this.#requestUpdate?.();
   }
 
+  #display(series: ISeriesApi<SeriesType>, base: Profile) {
+    const factor = displayFactor(series, base);
+    if (this.#shown?.base !== base || this.#shown.factor !== factor) {
+      const profile = rebin(base, factor);
+      this.#shown = { base, factor, profile, stats: profileStats(profile.rows) };
+    }
+    return this.#shown;
+  }
+
   #draw(target: Target): void {
     const series = this.#series;
-    const profile = this.#profile;
-    const stats = this.#stats;
-    if (!series || !profile || !stats || stats.maxRow <= 0) return;
+    const base = this.#profile;
+    if (!series || !base) return;
+    const { profile, stats } = this.#display(series, base);
+    if (stats.maxRow <= 0) return;
+    const active = this.#active === null ? -1 : bucketIndexAt(profile, this.#active);
     const c = this.#colors;
     target.useBitmapCoordinateSpace(
       ({ context, bitmapSize, verticalPixelRatio, horizontalPixelRatio }) => {
@@ -100,8 +129,8 @@ export class ProfileOverlay implements ISeriesPrimitive<Time> {
           context.fillRect(right - buyLen, y, buyLen, inner);
           context.fillStyle = inArea ? c.sell : c.sellDim;
           context.fillRect(right - len, y, len - buyLen, inner);
-          if (i === stats.poc || i === this.#active) {
-            context.strokeStyle = i === this.#active ? c.active : c.poc;
+          if (i === stats.poc || i === active) {
+            context.strokeStyle = i === active ? c.active : c.poc;
             context.lineWidth = Math.max(1, Math.round(horizontalPixelRatio));
             const half = context.lineWidth / 2;
             context.strokeRect(

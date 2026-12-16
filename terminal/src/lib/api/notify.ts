@@ -196,7 +196,7 @@ export function explainNotifyError(error: unknown): string {
     case 'persistence_required':
       return 'The server has no HLDL_DATA_DIR, so it cannot store notification settings.';
     case 'invalid_param':
-      return `The server rejected the value: ${error.message}`;
+      return error.message;
     case 'rate_limited':
       return `Too many changes in a short time.${wait}`;
     case 'network':

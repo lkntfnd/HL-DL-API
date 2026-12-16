@@ -37,6 +37,14 @@
   }
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== 'Escape' || !changing || checking) return;
+    e.preventDefault();
+    oncancel?.();
+  }}
+/>
+
 <main class="gate">
   <form class="card" onsubmit={submit} aria-labelledby="gate-title" aria-busy={checking} novalidate>
     <h1 id="gate-title">HL-DL-API TERMINAL <span>SIGN IN</span></h1>
@@ -60,6 +68,7 @@
         aria-invalid={problem !== null}
         aria-describedby={problem ? 'key-problem' : undefined}
         readonly={checking}
+        oninput={() => (problem = null)}
       />
       <label class="check">
         <input type="checkbox" bind:checked={remember} disabled={checking} />

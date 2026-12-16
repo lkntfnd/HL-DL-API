@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { complete, inputForEnter, type Completion } from '../command/complete';
+  import { complete, enterAction, type Completion } from '../command/complete';
   import { coinIndex, parseCommand } from '../command/parse';
   import { runCommand, type RunResult } from '../command/run';
   import { useResource } from '../data/resource.svelte';
@@ -29,7 +29,6 @@
     open ? complete(value, { coins, coinList, layouts }) : [],
   );
   const expanded = $derived(completions.length > 0);
-  const highlighted = $derived(active >= 0 ? active : 0);
   const optionId = (i: number) => `cmd-option-${i}`;
 
   onMount(() => {
@@ -60,8 +59,18 @@
   }
 
   function enter() {
-    value = inputForEnter(value, completions, active);
+    const action = enterAction(value, completions, active, { coins });
     active = -1;
+    if ('fill' in action) {
+      value = action.fill;
+      open = false;
+      result = {
+        ok: false,
+        message: `Press Enter again to run ${action.fill.trim().toUpperCase()}.`,
+      };
+      return;
+    }
+    value = action.run;
     go();
   }
 
@@ -133,7 +142,7 @@
     aria-autocomplete="list"
     aria-expanded={expanded}
     aria-controls="command-completions"
-    aria-activedescendant={expanded ? optionId(highlighted) : undefined}
+    aria-activedescendant={expanded && active >= 0 ? optionId(active) : undefined}
     aria-describedby="command-result"
     placeholder="Coin and function, then Enter: BTC LIQ. HELP lists all."
     oninput={() => {
@@ -144,17 +153,18 @@
     onblur={() => {
       open = false;
       active = -1;
+      result = null;
     }}
     onfocus={() => (open = value !== '')}
     {onkeydown}
   />
   <button type="submit" class="go">GO</button>
   <ul id="command-completions" role="listbox" aria-label="Completions" hidden={!expanded}>
-    {#each completions as completion, i (completion.value)}
+    {#each completions as completion, i (`${completion.kind}:${completion.value}`)}
       <li
         id={optionId(i)}
         role="option"
-        aria-selected={i === highlighted}
+        aria-selected={i === active}
         onpointerdown={(e) => {
           e.preventDefault();
           accept(i);
@@ -240,6 +250,7 @@
     border: 1px solid var(--amber);
     border-top: 0;
     color: var(--text);
+    pointer-events: none;
   }
   ul {
     position: absolute;

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   bucketIndexAt,
   bucketReadout,
+  coveredMinutes,
   describeBucket,
   parseProfile,
   profileStats,
+  rebin,
 } from './profile';
 
 const raw = {
@@ -88,5 +90,39 @@ describe('volume profile', () => {
     expect(describeBucket(bucketReadout(profile, 1, 100)!, fmt)).toBe(
       "101 to 102: bought $5, sold $15, net -$10, 20.0% of the window's volume.",
     );
+  });
+
+  it('merges buckets in runs on a grid anchored at the lowest bucket', () => {
+    const merged = rebin(profile, 2);
+    expect(merged.bucketSize).toBe(2);
+    expect(merged.rows).toEqual([
+      { price: 100, buyUsd: 11, sellUsd: 19 },
+      { price: 102, buyUsd: 40, sellUsd: 25 },
+      { price: 104, buyUsd: 5, sellUsd: 0 },
+    ]);
+    expect(bucketIndexAt(merged, 103.5)).toBe(1);
+    expect(rebin(profile, 1)).toBe(profile);
+    expect(profile.rows[0]).toEqual({ price: 100, buyUsd: 6, sellUsd: 4 });
+  });
+});
+
+describe('profile coverage', () => {
+  const HOUR = 3_600_000;
+  const now = 10 * HOUR;
+  const at = (coveredFrom: unknown) =>
+    parseProfile({ bucket_size: 1, rows: [], covered_from: coveredFrom });
+
+  it('reads covered_from, and null when absent', () => {
+    expect(at(now - HOUR).coveredFrom).toBe(now - HOUR);
+    expect(at(undefined).coveredFrom).toBeNull();
+  });
+
+  it('counts the covered minutes of a window still filling', () => {
+    expect(coveredMinutes(at(now - 7 * 60_000 - 30_000), 4 * HOUR, now)).toBe(7);
+  });
+
+  it('says nothing once the window is covered or holds no data', () => {
+    expect(coveredMinutes(at(now - 4 * HOUR + 30_000), 4 * HOUR, now)).toBeNull();
+    expect(coveredMinutes(at(null), 4 * HOUR, now)).toBeNull();
   });
 });

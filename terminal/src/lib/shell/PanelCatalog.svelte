@@ -3,6 +3,7 @@
   import type { PanelKind } from '../panels/registry';
   import { workspaces } from '../state/workspaces.svelte';
   import { bestMatch, catalogEntries, searchCatalog } from './catalog';
+  import { modal } from './modal';
   import { ui } from './ui.svelte';
 
   interface Props {
@@ -53,10 +54,6 @@
     const id = workspaces.active.focused;
     await tick();
     ui.focusPanel(id);
-    // The panel body is replaced once the lazily loaded panel component arrives.
-    setTimeout(() => {
-      if (document.activeElement === document.body) ui.focusPanel(id);
-    }, 300);
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -84,13 +81,19 @@
         e.preventDefault();
         if (current) void pick(current.kind);
         break;
-      case 'Escape':
-        e.preventDefault();
-        e.stopPropagation();
-        if (mode === 'sheet') ui.catalog = null;
-        else text = '';
-        break;
     }
+  }
+
+  function onSectionKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (mode === 'sheet') ui.catalog = null;
+    else text = '';
+  }
+
+  function sheet(node: HTMLElement) {
+    return mode === 'sheet' ? modal(node) : undefined;
   }
 </script>
 
@@ -104,9 +107,11 @@
   class="catalog"
   data-mode={mode}
   role={mode === 'sheet' ? 'dialog' : 'region'}
-  aria-modal={mode === 'sheet' ? 'false' : undefined}
+  aria-modal={mode === 'sheet' ? 'true' : undefined}
   aria-labelledby="catalog-title"
   bind:this={root}
+  onkeydown={onSectionKey}
+  {@attach sheet}
 >
   <header>
     <h2 id="catalog-title">Add a panel to {workspaces.active.name}</h2>
@@ -141,7 +146,13 @@
     />
     <span id="catalog-hint" class="hint">Up and Down move, Enter adds.</span>
   </div>
-  <div class="list" id="catalog-list" role="listbox" aria-label="Functions">
+  <div
+    class="list"
+    id="catalog-list"
+    role="listbox"
+    aria-label="Functions"
+    hidden={flat.length === 0}
+  >
     {#each groups as group, gi (group.group)}
       <div class="group" role="group" aria-labelledby={groupId(gi)}>
         <h3 id={groupId(gi)} role="presentation">{group.group}</h3>
@@ -165,12 +176,13 @@
           </div>
         {/each}
       </div>
-    {:else}
-      <p class="none">
-        No function matches {text}. Try a mnemonic such as LIQ or a word such as whale.
-      </p>
     {/each}
   </div>
+  {#if flat.length === 0}
+    <p class="none">
+      No function matches {text}. Try a mnemonic such as LIQ or a word such as whale.
+    </p>
+  {/if}
   <p class="visually-hidden" role="status">
     {flat.length === 1 ? '1 function' : `${flat.length} functions`}
   </p>
@@ -251,6 +263,9 @@
     border: 1px solid var(--rule-strong);
     color: var(--text);
   }
+  .catalog[data-mode='sheet'] input {
+    border-color: var(--text-3);
+  }
   input::placeholder {
     color: var(--text-3);
   }
@@ -262,6 +277,9 @@
   .hint {
     color: var(--text-3);
     font-size: var(--fs-2);
+  }
+  .list[hidden] {
+    display: none;
   }
   .list {
     flex: 1 1 auto;
@@ -315,6 +333,13 @@
     color: inherit;
   }
   .none {
+    padding: var(--space-4);
     color: var(--text-2);
+  }
+  @media (forced-colors: active) {
+    .option[aria-selected='true'] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 </style>

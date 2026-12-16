@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AnyField, SettingValue, TextField } from './define';
+  import type { AnyField, NumberField, SettingValue, TextField } from './define';
   import { panelDef } from './registry';
   import type { PanelInstance } from '../state/workspace';
   import { workspaces } from '../state/workspaces.svelte';
@@ -29,6 +29,19 @@
     }
     problems = others;
     set(key, value);
+  }
+
+  function setNumber(key: string, field: NumberField, n: number) {
+    const { [key]: _, ...others } = problems;
+    if (!Number.isFinite(n) || n < field.min || n > field.max) {
+      problems = {
+        ...others,
+        [key]: `Not saved. Enter a number from ${field.min} to ${field.max}.`,
+      };
+      return;
+    }
+    problems = others;
+    set(key, n);
   }
 
   function done() {
@@ -97,11 +110,13 @@
             max={field.max}
             step={field.step}
             value={values[key]}
-            onchange={(e) => {
-              const n = e.currentTarget.valueAsNumber;
-              if (Number.isFinite(n)) set(key, n);
-            }}
+            aria-invalid={problems[key] !== undefined}
+            aria-describedby={problems[key] ? `${id}-problem` : undefined}
+            onchange={(e) => setNumber(key, field, e.currentTarget.valueAsNumber)}
           />
+          {#if problems[key]}
+            <p class="problem" id="{id}-problem" role="alert">{problems[key]}</p>
+          {/if}
         {:else}
           <input
             {id}

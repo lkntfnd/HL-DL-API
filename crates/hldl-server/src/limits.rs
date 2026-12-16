@@ -21,7 +21,7 @@ use governor::{
     DefaultDirectRateLimiter, DefaultKeyedRateLimiter, Quota, RateLimiter, clock::Clock,
 };
 use parking_lot::Mutex;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::{
     app::AppState,
@@ -234,12 +234,40 @@ pub async fn load_shed(State(state): State<AppState>, req: Request, next: Next) 
     next.run(req).await
 }
 
+/// A browser tab's own name for its stream, `^[A-Za-z0-9_-]{8,64}$`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ClientId(Box<str>);
+
+impl ClientId {
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        let ok = (8..=64).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        ok.then(|| Self(s.into()))
+    }
+}
+
+#[derive(Debug)]
+struct Holder {
+    seq: u64,
+    replaced: oneshot::Sender<()>,
+}
+
+#[derive(Debug, Default)]
+struct SlotTable {
+    per_key: HashMap<Identity, usize>,
+    /// The stream that currently owns each (key, client) slot.
+    clients: HashMap<(Identity, ClientId), Holder>,
+    seq: u64,
+}
+
 #[derive(Debug)]
 pub struct StreamSlots {
     per_key_max: usize,
     global_max: usize,
     global: AtomicUsize,
-    per_key: Mutex<HashMap<Identity, usize>>,
+    table: Mutex<SlotTable>,
 }
 
 impl StreamSlots {
@@ -249,26 +277,60 @@ impl StreamSlots {
             per_key_max,
             global_max,
             global: AtomicUsize::new(0),
-            per_key: Mutex::new(HashMap::new()),
+            table: Mutex::new(SlotTable::default()),
         }
     }
 
+    /// A stream with the `client` of an open stream of the same key takes over that stream's
+    /// slot, so it is never refused; the older stream is told to end.
     #[must_use]
-    pub fn acquire(self: &Arc<Self>, id: Identity) -> Option<StreamPermit> {
-        let mut per_key = self.per_key.lock();
+    pub fn acquire(
+        self: &Arc<Self>,
+        id: Identity,
+        client: Option<ClientId>,
+    ) -> Option<StreamPermit> {
+        let mut table = self.table.lock();
+        table.seq += 1;
+        let seq = table.seq;
+        let Some(client) = client else {
+            self.take_slot(&mut table, id)?;
+            return Some(StreamPermit {
+                slots: Arc::clone(self),
+                id,
+                client: None,
+                replaced: None,
+            });
+        };
+        let (tx, rx) = oneshot::channel();
+        let holder = Holder { seq, replaced: tx };
+        match table.clients.get_mut(&(id, client.clone())) {
+            Some(old) => {
+                let _ = std::mem::replace(old, holder).replaced.send(());
+            }
+            None => {
+                self.take_slot(&mut table, id)?;
+                table.clients.insert((id, client.clone()), holder);
+            }
+        }
+        Some(StreamPermit {
+            slots: Arc::clone(self),
+            id,
+            client: Some((client, seq)),
+            replaced: Some(rx),
+        })
+    }
+
+    fn take_slot(&self, table: &mut SlotTable, id: Identity) -> Option<()> {
         if self.global.load(Ordering::Acquire) >= self.global_max {
             return None;
         }
-        let n = per_key.entry(id).or_insert(0);
+        let n = table.per_key.entry(id).or_insert(0);
         if *n >= self.per_key_max {
             return None;
         }
         *n += 1;
         self.global.fetch_add(1, Ordering::AcqRel);
-        Some(StreamPermit {
-            slots: Arc::clone(self),
-            id,
-        })
+        Some(())
     }
 
     #[must_use]
@@ -281,15 +343,39 @@ impl StreamSlots {
 pub struct StreamPermit {
     slots: Arc<StreamSlots>,
     id: Identity,
+    client: Option<(ClientId, u64)>,
+    replaced: Option<oneshot::Receiver<()>>,
+}
+
+impl StreamPermit {
+    /// Resolves when a newer stream with the same client takes this slot; never without a client.
+    pub fn replaced(&mut self) -> impl Future<Output = ()> + Send + 'static {
+        let rx = self.replaced.take();
+        async move {
+            match rx {
+                Some(rx) => {
+                    let _ = rx.await;
+                }
+                None => std::future::pending().await,
+            }
+        }
+    }
 }
 
 impl Drop for StreamPermit {
     fn drop(&mut self) {
-        let mut per_key = self.slots.per_key.lock();
-        if let Some(n) = per_key.get_mut(&self.id) {
+        let mut table = self.slots.table.lock();
+        if let Some((client, seq)) = self.client.take() {
+            let key = (self.id, client);
+            if table.clients.get(&key).is_none_or(|h| h.seq != seq) {
+                return;
+            }
+            table.clients.remove(&key);
+        }
+        if let Some(n) = table.per_key.get_mut(&self.id) {
             *n = n.saturating_sub(1);
             if *n == 0 {
-                per_key.remove(&self.id);
+                table.per_key.remove(&self.id);
             }
         }
         self.slots.global.fetch_sub(1, Ordering::AcqRel);
@@ -307,14 +393,59 @@ mod tests {
         let slots = Arc::new(StreamSlots::new(2, 3));
         let a = Identity::Key(KeyHash([1; 32]));
         let b = Identity::Key(KeyHash([2; 32]));
-        let p1 = slots.acquire(a).unwrap();
-        let _p2 = slots.acquire(a).unwrap();
-        assert!(slots.acquire(a).is_none(), "per-key cap");
-        let _p3 = slots.acquire(b).unwrap();
-        assert!(slots.acquire(b).is_none(), "global cap");
+        let p1 = slots.acquire(a, None).unwrap();
+        let _p2 = slots.acquire(a, None).unwrap();
+        assert!(slots.acquire(a, None).is_none(), "per-key cap");
+        let _p3 = slots.acquire(b, None).unwrap();
+        assert!(slots.acquire(b, None).is_none(), "global cap");
         drop(p1);
         assert_eq!(slots.open(), 2);
-        assert!(slots.acquire(a).is_some());
+        assert!(slots.acquire(a, None).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_client_takes_over_its_own_slot() {
+        let slots = Arc::new(StreamSlots::new(1, 2));
+        let a = Identity::Key(KeyHash([1; 32]));
+        let b = Identity::Key(KeyHash([2; 32]));
+        let tab = || ClientId::parse("tab-0001").unwrap();
+        let mut first = slots.acquire(a, Some(tab())).unwrap();
+        let first_ended = first.replaced();
+        let second = slots.acquire(a, Some(tab())).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), first_ended)
+            .await
+            .expect("the replaced stream is told to end");
+        assert_eq!(slots.open(), 1, "the slot moved, it was not added");
+        assert!(
+            slots
+                .acquire(a, Some(ClientId::parse("tab-0002").unwrap()))
+                .is_none(),
+            "another tab of the key still meets the cap"
+        );
+        assert!(
+            slots.acquire(b, Some(tab())).is_some(),
+            "the same client id under another key is a different slot"
+        );
+        drop(first);
+        assert_eq!(slots.open(), 1, "the replaced permit gives nothing back");
+        drop(second);
+        assert_eq!(slots.open(), 0);
+        assert!(slots.table.lock().clients.is_empty());
+        assert!(slots.acquire(a, None).is_some());
+    }
+
+    #[test]
+    fn client_ids() {
+        for (s, ok) in [
+            ("abcd_-09", true),
+            (&"x".repeat(64), true),
+            ("short", false),
+            (&"x".repeat(65), false),
+            ("has space1", false),
+            ("tab/0001", false),
+        ] {
+            assert_eq!(ClientId::parse(s).is_some(), ok, "{s}");
+        }
     }
 
     #[test]

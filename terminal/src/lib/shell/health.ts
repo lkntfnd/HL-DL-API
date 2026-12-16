@@ -43,3 +43,11 @@ export function outageText(statuses: readonly FeedStatus[]): string | null {
   const parts = [down && `FEEDS DOWN ${down}`, silent && `SILENT ${silent}`].filter(Boolean);
   return parts.length === 0 ? null : parts.join('. ');
 }
+
+export function outageSummary(statuses: readonly FeedStatus[]): string | null {
+  const count = (state: FeedState) => statuses.filter((s) => s.state === state).length;
+  const down = count('down');
+  const silent = count('silent');
+  const parts = [down > 0 && `${down} DOWN`, silent > 0 && `${silent} SILENT`].filter(Boolean);
+  return parts.length === 0 ? null : `FEEDS ${parts.join(', ')}`;
+}

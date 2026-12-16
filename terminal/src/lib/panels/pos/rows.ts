@@ -7,6 +7,9 @@ import type { PosSettings, PosSortKey } from './def';
 type LabeledPosition = components['schemas']['LabeledPosition'];
 type Book = { longs: LabeledPosition[]; shorts: LabeledPosition[] };
 
+export const MIN_NOTIONAL_USD = 100;
+export const MAX_DISTANCE_PCT = 1_000;
+
 export interface PosRow {
   key: string;
   address: string;
@@ -21,10 +24,13 @@ export interface PosRow {
   leverage: number | null;
   liq: number | null;
   distance: number | null;
+  far: boolean;
   updated: number;
 }
 
 export function toRow(p: LabeledPosition): PosRow {
+  const distance = distanceToLiqPct(p.mark_px, p.liquidation_px);
+  const far = distance !== null && distance > MAX_DISTANCE_PCT;
   return {
     key: `${p.address}|${p.coin}`,
     address: p.address,
@@ -37,8 +43,9 @@ export function toRow(p: LabeledPosition): PosRow {
     mark: p.mark_px ?? null,
     pnl: p.unrealized_pnl,
     leverage: p.leverage ?? null,
-    liq: p.liquidation_px ?? null,
-    distance: distanceToLiqPct(p.mark_px, p.liquidation_px),
+    liq: far ? null : (p.liquidation_px ?? null),
+    distance: far ? null : distance,
+    far,
     updated: p.updated,
   };
 }
@@ -46,8 +53,9 @@ export function toRow(p: LabeledPosition): PosRow {
 export function rowsFromBooks(books: Iterable<Book>): PosRow[] {
   const rows: PosRow[] = [];
   for (const book of books) {
-    for (const p of book.longs) rows.push(toRow(p));
-    for (const p of book.shorts) rows.push(toRow(p));
+    for (const p of [...book.longs, ...book.shorts]) {
+      if (p.notional >= MIN_NOTIONAL_USD) rows.push(toRow(p));
+    }
   }
   return rows;
 }

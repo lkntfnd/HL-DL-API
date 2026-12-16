@@ -152,6 +152,17 @@ export function shortName(name: string): string {
   return preset ? PRESETS[preset].short : name.replace(/\s+/g, '').slice(0, 3).toUpperCase();
 }
 
+/** Short codes for a list of names, with a digit added where two would read the same. */
+export function shortNames(names: readonly string[]): string[] {
+  const seen = new Map<string, number>();
+  return names.map((name) => {
+    const code = shortName(name);
+    const n = (seen.get(code) ?? 0) + 1;
+    seen.set(code, n);
+    return n === 1 ? code : `${code.slice(0, 2)}${n}`;
+  });
+}
+
 export function findPreset(name: string): PresetName | null {
   const lower = name.toLowerCase();
   return PRESET_NAMES.find((p) => p === lower || PRESETS[p].name.toLowerCase() === lower) ?? null;

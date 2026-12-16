@@ -28,7 +28,8 @@ use crate::{
     app::AppState,
     auth::Identity,
     error::{ApiError, ApiResult},
-    validate::{ApiQuery, coin_syntax_ok},
+    limits::ClientId,
+    validate::{ApiQuery, coin_syntax_ok, non_empty},
 };
 
 pub const KEEP_ALIVE: Duration = Duration::from_secs(15);
@@ -242,22 +243,39 @@ fn mids_events(state: &AppState) -> EventStream {
 #[derive(Debug, Deserialize)]
 pub struct StreamQuery {
     topics: Option<String>,
+    client: Option<String>,
 }
 
-/// `GET /api/stream?topics=liquidations,whales,poly,large_trades,positions,hlp,mids,news,x`.
+fn parse_client(raw: Option<&str>) -> ApiResult<Option<ClientId>> {
+    non_empty(raw)
+        .map(|c| {
+            ClientId::parse(c).ok_or_else(|| {
+                ApiError::bad_request(
+                    "invalid_param",
+                    "client must be 8-64 characters of A-Z, a-z, 0-9, _ and -",
+                )
+            })
+        })
+        .transpose()
+}
+
+/// `GET /api/stream?topics=liquidations,whales,poly,large_trades,positions,hlp,mids,news,x&client=<id>`.
+/// A new stream with the `client` of an open stream of the same key replaces that stream.
 pub async fn stream(
     State(s): State<AppState>,
     Extension(id): Extension<Identity>,
     ApiQuery(q): ApiQuery<StreamQuery>,
 ) -> ApiResult<Response> {
     let topics = parse_topics(q.topics.as_deref())?;
-    let permit = s.limits.streams.acquire(id).ok_or_else(|| {
+    let client = parse_client(q.client.as_deref())?;
+    let mut permit = s.limits.streams.acquire(id, client).ok_or_else(|| {
         ApiError::too_many(
             "too_many_streams",
             "too many open streams; close one and retry",
             Duration::from_secs(5),
         )
     })?;
+    let replaced = permit.replaced();
     let rx = s.store.subscribe();
     let events = tokio_stream::StreamExt::filter_map(BroadcastStream::new(rx), move |item| {
         let _slot = &permit;
@@ -274,9 +292,14 @@ pub async fn stream(
     } else {
         Box::pin(futures_util::stream::empty())
     };
-    let shutdown = {
+    let end = {
         let s = s.clone();
-        async move { s.shutdown_signal().await }
+        async move {
+            tokio::select! {
+                () = s.shutdown_signal() => {}
+                () = replaced => {}
+            }
+        }
     };
     // An immediate frame flushes the headers through buffering proxies before the first event.
     let opened = futures_util::stream::once(std::future::ready(Ok::<_, Infallible>(
@@ -287,7 +310,7 @@ pub async fn stream(
             Box::pin(events) as EventStream,
             mids,
         ))
-        .take_until(Box::pin(shutdown));
+        .take_until(Box::pin(end));
     let mut resp = Sse::new(events)
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
         .into_response();

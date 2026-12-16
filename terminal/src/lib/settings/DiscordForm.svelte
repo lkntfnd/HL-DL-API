@@ -2,6 +2,7 @@
   import { PATTERNS, removeDiscord, saveDiscord, sendTest, type NotifyConfig } from '../api/notify';
   import ActionNote from './ActionNote.svelte';
   import { attempt, IDLE, notifySettings, type ActionState } from './notify.svelte';
+  import { tick } from 'svelte';
   import './settings.css';
 
   let { config }: { config: NotifyConfig } = $props();
@@ -12,7 +13,6 @@
   let action = $state<ActionState>(IDLE);
   let confirmRemove = $state(false);
   let tried = $state(false);
-  let removeTimer: ReturnType<typeof setTimeout> | null = null;
   let mentionSeeded = false;
 
   $effect.pre(() => {
@@ -22,6 +22,7 @@
   });
 
   const busy = $derived(action.phase === 'busy');
+  const locked = $derived(!config.editable);
   const urlError = $derived(
     url !== '' && !PATTERNS.webhookUrl.test(url.trim())
       ? 'Use the webhook URL Discord copies: https://discord.com/api/webhooks/<id>/<token>.'
@@ -37,8 +38,14 @@
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
+    if (busy || locked) return;
     tried = true;
-    if (urlError || mentionError) return;
+    if (urlError || mentionError) {
+      action = { phase: 'failed', message: 'Fix the marked field.' };
+      await tick();
+      document.getElementById(urlError ? 'dc-url' : 'dc-mention')?.focus();
+      return;
+    }
     const saved = await attempt(
       'Saving',
       (s) => (action = s),
@@ -55,6 +62,11 @@
   }
 
   async function test() {
+    if (busy || locked) return;
+    if (!dc.configured) {
+      action = { phase: 'failed', message: 'Save a webhook URL first, then send a test.' };
+      return;
+    }
     await attempt(
       'Sending a test message',
       (s) => (action = s),
@@ -67,12 +79,12 @@
   }
 
   async function remove() {
+    if (busy || locked) return;
     if (!confirmRemove) {
       confirmRemove = true;
-      removeTimer = setTimeout(() => (confirmRemove = false), 5000);
+      action = { phase: 'idle' };
       return;
     }
-    if (removeTimer) clearTimeout(removeTimer);
     confirmRemove = false;
     const cleared = await attempt(
       'Removing',
@@ -83,12 +95,14 @@
     if (!cleared) return;
     mention = '';
     notifySettings.accept(cleared);
+    await tick();
+    document.getElementById('dc-url')?.focus();
   }
 </script>
 
 <form class="settings-form" aria-labelledby="dc-title" onsubmit={save} novalidate>
-  <h3 id="dc-title" class="title">Discord</h3>
-  <p class="settings-state" role="status">
+  <h4 id="dc-title" class="title">Discord</h4>
+  <p class="settings-state">
     {#if dc.configured}
       <b>Connected</b> to a webhook ending {dc.url_hint ?? '????'}{dc.mention_user_id
         ? `, mentioning user ${dc.mention_user_id}`
@@ -106,7 +120,7 @@
   </ol>
   <div class="settings-field">
     <label for="dc-url">
-      Webhook URL{dc.configured ? ' (leave empty to keep the saved one)' : ''}
+      Webhook URL{dc.configured ? ' (leave empty to keep the saved one)' : ' (required)'}
     </label>
     <input
       id="dc-url"
@@ -114,6 +128,8 @@
       type="password"
       autocomplete="off"
       spellcheck="false"
+      aria-required={!dc.configured}
+      readonly={locked}
       placeholder={dc.configured
         ? `Saved, ending ${dc.url_hint ?? '????'}`
         : 'https://discord.com/api/webhooks/...'}
@@ -131,6 +147,7 @@
       type="text"
       inputmode="numeric"
       autocomplete="off"
+      readonly={locked}
       placeholder="Empty: no mention"
       aria-invalid={mentionError !== null}
       aria-describedby={mentionError ? 'dc-mention-error dc-mention-help' : 'dc-mention-help'}
@@ -144,17 +161,38 @@
     </p>
   </div>
   <div class="settings-actions">
-    <button type="submit" class="settings-btn primary" disabled={busy}>Save</button>
-    <button type="button" class="settings-btn" disabled={busy || !dc.configured} onclick={test}>
+    <button type="submit" class="settings-btn primary" aria-disabled={busy || locked}>Save</button>
+    <button
+      type="button"
+      class="settings-btn"
+      aria-disabled={busy || locked || !dc.configured}
+      aria-describedby={dc.configured ? undefined : 'dc-test-hint'}
+      onclick={test}
+    >
       Send test
     </button>
     {#if dc.configured}
-      <button type="button" class="settings-btn" disabled={busy} onclick={remove}>
+      <button
+        type="button"
+        class="settings-btn"
+        aria-disabled={busy || locked}
+        onclick={remove}
+        onblur={() => (confirmRemove = false)}
+      >
         {confirmRemove ? 'Confirm remove' : 'Remove'}
       </button>
+    {:else}
+      <span class="settings-help" id="dc-test-hint">Send test works once Discord is saved.</span>
     {/if}
   </div>
-  <ActionNote state={action} />
+  <ActionNote
+    state={confirmRemove
+      ? {
+          phase: 'ask',
+          message: 'Press Confirm remove to delete the saved webhook. Moving away cancels.',
+        }
+      : action}
+  />
 </form>
 
 <style>

@@ -5,8 +5,8 @@ use bytes::Bytes;
 use hldl_alerts::{
     Secret,
     ui::{
-        self, DiscoverError, FieldError, UiChannel, UiDiscord, UiRule, UiSettings, UiTelegram,
-        UiView,
+        self, DiscoverError, FieldError, UiChannel, UiDiscord, UiRule, UiRuleKind, UiSettings,
+        UiTelegram, UiView, WebhookError,
     },
 };
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -81,21 +81,77 @@ fn gate(s: &AppState, id: &Identity, role: Role) -> ApiResult<Notify> {
     Ok(n.clone())
 }
 
+/// The settings view shows these messages as they are, so fields are named as the form names them.
+fn field_name(field: &str) -> &str {
+    match field {
+        "bot_token" => "The bot token",
+        "chat_id" => "The chat id",
+        "webhook_url" => "The webhook URL",
+        "mention_user_id" => "The user id to mention",
+        "rules" => "The rule list",
+        other => other,
+    }
+}
+
 fn invalid(e: &FieldError) -> ApiError {
-    ApiError::bad_request("invalid_param", e.to_string())
+    ApiError::bad_request(
+        "invalid_param",
+        format!("{} {}", field_name(&e.field), e.reason),
+    )
+}
+
+const fn rule_label(kind: UiRuleKind) -> &'static str {
+    match kind {
+        UiRuleKind::Liquidation => "Liquidations",
+        UiRuleKind::WhaleTrade => "Whale trades",
+        UiRuleKind::PositionChange => "Position changes",
+        UiRuleKind::NearLiquidation => "Near liquidation",
+        UiRuleKind::HlpFlip => "HLP flips",
+        UiRuleKind::Funding => "Funding",
+    }
+}
+
+/// `rules[2].min_usd` becomes "The Near liquidation rule: Min USD", after the rules table's columns.
+fn invalid_rule(e: &FieldError, rules: &[UiRule]) -> ApiError {
+    let named = e
+        .field
+        .strip_prefix("rules[")
+        .and_then(|r| r.split_once("]."))
+        .and_then(|(i, part)| {
+            let rule = format!(
+                "The {} rule",
+                rule_label(rules.get(i.parse::<usize>().ok()?)?.kind)
+            );
+            let column = match part {
+                "kind" => return Some(rule),
+                "min_usd" => "Min USD".to_owned(),
+                "coins" => "Coins".to_owned(),
+                "max_distance_pct" => "Within %".to_owned(),
+                "cooldown_secs" => "Cooldown".to_owned(),
+                "channels" => "Channels".to_owned(),
+                p => {
+                    let j: usize = p.strip_prefix("coins[")?.strip_suffix(']')?.parse().ok()?;
+                    format!("Coin {}", j + 1)
+                }
+            };
+            Some(format!("{rule}: {column}"))
+        });
+    match named {
+        Some(name) => ApiError::bad_request("invalid_param", format!("{name} {}", e.reason)),
+        None => invalid(e),
+    }
 }
 
 /// Bodies that may carry a secret are never quoted back, not even in a parse error.
 fn body<T: DeserializeOwned>(bytes: &Bytes, shape: &'static str) -> ApiResult<T> {
-    serde_json::from_slice(bytes)
-        .map_err(|_| ApiError::bad_request("invalid_param", format!("body: expected {shape}")))
+    serde_json::from_slice(bytes).map_err(|_| {
+        ApiError::bad_request("invalid_param", format!("The request body must be {shape}"))
+    })
 }
 
 fn discover_error(e: DiscoverError) -> ApiError {
     match e {
-        DiscoverError::Rejected => {
-            ApiError::bad_request("invalid_param", "bot_token: Telegram rejected the token")
-        }
+        DiscoverError::Rejected => ApiError::bad_request("invalid_param", e.to_string()),
         DiscoverError::WebhookActive => ApiError::new(
             StatusCode::CONFLICT,
             "telegram_webhook_active",
@@ -176,7 +232,7 @@ pub async fn put_telegram(
                 (None, None) => {
                     return Err(ApiError::bad_request(
                         "invalid_param",
-                        "bot_token: required while no Telegram bot is configured",
+                        "The bot token is required while no Telegram bot is set up",
                     ));
                 }
             };
@@ -205,7 +261,26 @@ struct DiscordBody {
     mention_user_id: Option<Option<String>>,
 }
 
-/// `PUT /api/notify/discord`: an omitted field keeps the stored value; `mention_user_id: null` clears it.
+fn webhook_error(e: WebhookError) -> ApiError {
+    match e {
+        WebhookError::Rejected => ApiError::bad_request(
+            "invalid_param",
+            "Discord does not recognise this webhook URL; copy it again from the channel's Integrations settings",
+        ),
+        WebhookError::Timeout => ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "upstream_timeout",
+            e.to_string(),
+        ),
+        WebhookError::Upstream(_) => {
+            tracing::warn!(error = %e, "discord webhook check failed");
+            ApiError::new(StatusCode::BAD_GATEWAY, "upstream_error", e.to_string())
+        }
+    }
+}
+
+/// `PUT /api/notify/discord`: a new webhook URL is checked with a GET to it; an omitted field keeps
+/// the stored value; `mention_user_id: null` clears it.
 pub async fn put_discord(
     State(s): State<AppState>,
     Extension(id): Extension<Identity>,
@@ -223,16 +298,26 @@ pub async fn put_discord(
     if let Some(Some(m)) = &b.mention_user_id {
         ui::check_mention(m).map_err(|e| invalid(&e))?;
     }
+    let fresh = match b.webhook_url {
+        None => None,
+        Some(u) => {
+            let url = Secret::new(u);
+            ui::check_webhook(&url, n.endpoints())
+                .await
+                .map_err(webhook_error)?;
+            Some(url)
+        }
+    };
     let settings = n
         .update(move |cfg| {
             let old = cfg.discord.take();
-            let webhook_url = match (b.webhook_url, &old) {
-                (Some(u), _) => Secret::new(u),
+            let webhook_url = match (fresh, &old) {
+                (Some(u), _) => u,
                 (None, Some(o)) => o.webhook_url.clone(),
                 (None, None) => {
                     return Err(ApiError::bad_request(
                         "invalid_param",
-                        "webhook_url: required while Discord is not configured",
+                        "The webhook URL is required while Discord is not set up",
                     ));
                 }
             };
@@ -297,9 +382,13 @@ pub async fn put_rules(
 ) -> ApiResult<Response> {
     let n = gate(&s, &id, role)?;
     // No secret in this body, so the parser's message (field and position) is shown.
-    let b: RulesBody = serde_json::from_slice(&bytes)
-        .map_err(|e| ApiError::bad_request("invalid_param", format!("body: {e}")))?;
-    ui::check_rules(&b.rules).map_err(|e| invalid(&e))?;
+    let b: RulesBody = serde_json::from_slice(&bytes).map_err(|e| {
+        ApiError::bad_request(
+            "invalid_param",
+            format!("The request body is not valid: {e}"),
+        )
+    })?;
+    ui::check_rules(&b.rules).map_err(|e| invalid_rule(&e, &b.rules))?;
     let settings = n
         .update(move |cfg| {
             cfg.rules = b.rules;

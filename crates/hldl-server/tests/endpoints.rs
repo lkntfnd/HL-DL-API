@@ -394,6 +394,62 @@ async fn stream_slots_are_capped_per_key() {
 }
 
 #[tokio::test]
+async fn a_tab_replaces_its_own_stream_under_the_per_key_cap() {
+    let cfg = ServerConfig {
+        max_streams_per_key: 1,
+        ..test_config()
+    };
+    let t = app_with(cfg, false);
+    let open = |uri: &str| {
+        request("GET", uri)
+            .header("x-api-key", KEY)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let mut previous = None;
+    for topics in [
+        "liquidations",
+        "whales",
+        "mids",
+        "liquidations,whales",
+        "poly",
+    ] {
+        let uri = format!("/api/stream?topics={topics}&client=tab-0001");
+        let resp = t.router.clone().oneshot(open(&uri)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{topics}");
+        if let Some(mut old) = previous.replace(resp.into_body()) {
+            let ended = tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(frame) = old.frame().await {
+                    frame.unwrap();
+                }
+            })
+            .await;
+            assert!(ended.is_ok(), "the replaced stream ends at once");
+        }
+        assert_eq!(t.state.limits.streams.open(), 1);
+    }
+    let other = send(&t.router, open("/api/stream?client=tab-0002")).await;
+    assert_eq!(
+        other.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "another tab still meets the cap"
+    );
+    let bare = send(&t.router, open("/api/stream")).await;
+    assert_eq!(
+        bare.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "no client id, no takeover"
+    );
+    for bad in ["short", "has%20space", "tab/0001x"] {
+        let r = send(&t.router, open(&format!("/api/stream?client={bad}"))).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(r.code(), "invalid_param");
+    }
+    drop(previous);
+    assert_eq!(t.state.limits.streams.open(), 0);
+}
+
+#[tokio::test]
 async fn streams_end_on_shutdown() {
     let t = app_with(test_config(), false);
     let req = request("GET", "/api/stream")

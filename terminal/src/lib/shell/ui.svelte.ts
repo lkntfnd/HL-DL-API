@@ -4,6 +4,8 @@ import { readPrefs, writePrefs } from '../state/prefs';
 export type SettingsSection =
   'appearance' | 'notifications' | 'keyboard' | 'workspaces' | 'account';
 
+const FOCUS_RETRY_MS = [150, 400, 1000];
+
 class Ui {
   helpOpen = $state(false);
   keyPrompt = $state(false);
@@ -49,11 +51,17 @@ class Ui {
 
   /** Focuses a panel body, or the add-panel search of an empty workspace. */
   focusPanel(panelId: string | null): void {
-    const target =
-      panelId === null
-        ? document.getElementById('catalog-search')
-        : document.getElementById(`panel-body-${panelId}`);
-    target?.focus();
+    const find = () =>
+      (panelId === null ? null : document.getElementById(`panel-body-${panelId}`)) ??
+      document.getElementById('catalog-search') ??
+      document.querySelector<HTMLElement>('[id^="panel-body-"]');
+    find()?.focus();
+    // A lazily loaded panel replaces its body when the component arrives, dropping focus.
+    for (const ms of FOCUS_RETRY_MS) {
+      setTimeout(() => {
+        if (document.activeElement === document.body) find()?.focus();
+      }, ms);
+    }
   }
 }
 

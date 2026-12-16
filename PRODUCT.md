@@ -32,7 +32,7 @@ Self-hosted and open source. The trader runs the data layer, holds the keys and 
 ## Capabilities and Constraints
 
 - Read-only analytics. The terminal never holds wallet keys, signs or places orders.
-- Alert rules are shown, not edited; rules live in the server's TOML file.
+- Notification channels (Telegram, Discord) and rule templates are edited in Settings, and only with an admin key (`HLDL_ADMIN_KEY_HASHES`) on a server with `HLDL_DATA_DIR`. Other keys see them read-only. Rules in the server's alerts TOML file are not edited in the terminal. Everything else in the terminal is read-only.
 - Data available: liquidations (HL, Binance, Bybit, OKX), whale and large trades, tracked positions and changes, near-liquidation scanner, liquidation map, HLP vaults, smart and dumb money cohorts, order flow, CVD, bars, open interest, funding across venues, movers, wallet inspector, Polymarket whales, alerts history.
 - Not available: positions of untracked wallets, HyperEVM events.
 - Open decisions: desktop wrapper, multi-user workspace sharing.

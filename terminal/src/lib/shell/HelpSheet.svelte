@@ -25,7 +25,10 @@
   const keys: [string, string][] = [
     ['Any letter', 'Starts typing in the command line (single-key shortcut)'],
     ['Ctrl K / Cmd K', 'Focus the command line'],
-    ['Enter', 'Run the command (GO)'],
+    [
+      'Enter',
+      'Run the line as typed, or the completion you moved to. LOGOUT and CLOSE WS run only when typed in full',
+    ],
     ['Up / Down', 'Move through the completions'],
     ['Tab', 'Accept the completion you moved to; otherwise leave the field'],
     ['Esc', 'Close the completions, then clear the line, then return to the panel'],
@@ -41,7 +44,10 @@
     ['+ button', 'New workspace from a preset, blank, or custom (empty). NEW does the same'],
     ['Add panel button', 'Pick a function to add to the workspace. ADD does the same'],
     ['Settings tab', 'Themes, notifications, keys, workspaces and account. SETTINGS does the same'],
-    ['Close button', 'Close the workspace; Undo in the status line lasts 10 seconds'],
+    [
+      'Workspace actions (...)',
+      'Rename, move left or right, or close the workspace; Undo in the status line lasts 10 seconds. Middle-click on a tab or CLOSE WS also closes',
+    ],
     ['EXPORT, IMPORT', 'Save workspaces to a JSON file, or add them from one (up to 256 KiB)'],
   ];
 

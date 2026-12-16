@@ -14,7 +14,7 @@ export const CATEGORY_OPTIONS: readonly { value: NewsFilter; label: string }[] =
 export default definePanel({
   kind: 'NEWS',
   mnemonic: 'NEWS',
-  title: 'News',
+  title: 'Headlines',
   description: 'Crypto and stock-market headlines from the server RSS feeds, newest first.',
   symbolScoped: false,
   topics: [],

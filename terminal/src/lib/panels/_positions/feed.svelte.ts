@@ -1,6 +1,11 @@
 import { untrack } from 'svelte';
 import { ApiError, isAbort } from '../../api/client';
-import { stream, type StreamEventMap, type StreamEventName } from '../../api/stream.svelte';
+import {
+  stream,
+  TOPIC_OF_EVENT,
+  type StreamEventMap,
+  type StreamEventName,
+} from '../../api/stream.svelte';
 import { errorMessage } from '../frame';
 import { learnIdentities, NO_IDENTITY, type Identity } from './wallet';
 
@@ -69,10 +74,24 @@ export class LiveFeed<N extends StreamEventName, E> {
     const offs = this.spec.events.map((name) =>
       stream.on(name, (data) => this.#enqueue(this.spec.fromStream(name, data))),
     );
-    if (stream.status.phase !== 'open') void this.#backfill();
+    const topics = this.spec.events.map((name) => TOPIC_OF_EVENT[name]);
+    let openedAt: number | null = null;
+    let filledOffline = false;
+    // One backfill per stream connection that carries these events, and one if it fails to come up.
     const offStatus = $effect.root(() => {
       $effect(() => {
-        if (stream.status.phase === 'open') untrack(() => void this.#backfill());
+        const s = stream.status;
+        untrack(() => {
+          if (s.phase === 'open') {
+            if (s.since === openedAt || !topics.every((t) => t === null || s.topics.includes(t)))
+              return;
+            openedAt = s.since;
+            void this.#backfill();
+          } else if ((s.phase === 'waiting' || s.phase === 'unauthorized') && !filledOffline) {
+            filledOffline = true;
+            void this.#backfill();
+          }
+        });
       });
     });
     const timer = setInterval(() => {

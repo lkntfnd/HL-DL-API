@@ -154,6 +154,8 @@
 
   function cancelEditing() {
     editing = false;
+    draft = '';
+    draftProblem = null;
     void focusAfterForm();
   }
 
@@ -169,6 +171,13 @@
     draftProblem = null;
     await tick();
     document.getElementById(`wallet-input-${panel.id}`)?.focus();
+  }
+
+  function escapeForm(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !editing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelEditing();
   }
 
   function onRootKey(e: KeyboardEvent) {
@@ -271,10 +280,11 @@
             aria-invalid={draftProblem !== null}
             aria-describedby="wallet-help-{panel.id}"
             oninput={() => (draftProblem = null)}
+            onkeydown={escapeForm}
           />
-          <button type="submit">INSPECT</button>
+          <button type="submit" onkeydown={escapeForm}>INSPECT</button>
           {#if editing}
-            <button type="button" onclick={cancelEditing}>CANCEL</button>
+            <button type="button" onclick={cancelEditing} onkeydown={escapeForm}>CANCEL</button>
           {/if}
           <p id="wallet-help-{panel.id}" class:problem={draftProblem !== null} aria-live="polite">
             {draftProblem ??

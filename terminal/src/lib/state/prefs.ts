@@ -1,4 +1,4 @@
-const KEY = 'hldl.prefs';
+export const PREFS_KEY = 'hldl.prefs';
 
 export interface Prefs {
   singleKeys: boolean;
@@ -8,7 +8,7 @@ export interface Prefs {
 
 function readRaw(): Record<string, unknown> {
   try {
-    const raw: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? '{}');
+    const raw: unknown = JSON.parse(window.localStorage.getItem(PREFS_KEY) ?? '{}');
     return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : {};
@@ -32,7 +32,7 @@ export function readPrefs(): Prefs {
 /** Merges `patch` into the stored prefs; returns false when storage is blocked or full. */
 export function writePrefs(patch: Partial<Prefs>): boolean {
   try {
-    window.localStorage.setItem(KEY, JSON.stringify({ ...readRaw(), ...patch }));
+    window.localStorage.setItem(PREFS_KEY, JSON.stringify({ ...readRaw(), ...patch }));
     return true;
   } catch {
     return false;

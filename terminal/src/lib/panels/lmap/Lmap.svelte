@@ -13,6 +13,8 @@
   import BandReadout from '../_market/BandReadout.svelte';
   import { buildLadder, describeBand, levelsQuery, type Band } from '../_market/bands';
   import Popover from '../_market/Popover.svelte';
+  import { EMPTY_BAND, Notice } from '../_market/notice.svelte';
+  import NoticeLine from '../_market/NoticeLine.svelte';
   import { readPalette, type Palette } from '../_market/palette';
   import Segmented from '../_market/Segmented.svelte';
   import type { LmapSettings } from './def';
@@ -66,6 +68,9 @@
     if (el) palette = readPalette(el);
   });
 
+  const notice = new Notice();
+  $effect(() => () => notice.clear());
+
   $effect(() => {
     void symbol;
     pop = null;
@@ -105,14 +110,21 @@
     if (g) drawLadder(ctx, l, g, palette, font, index);
   });
 
-  function onpointermove(e: PointerEvent) {
+  function bandIndexAt(e: MouseEvent): number {
     const ctx = canvas?.getContext('2d');
     const g = ctx ? layout(ctx) : null;
-    if (!g || !ladder) return;
+    if (!g || !ladder) return -1;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const x = e.clientX - rect.left;
-    active =
-      x < g.left || x > g.right ? -1 : indexAtY(e.clientY - rect.top, ladder.bands.length, g.plot);
+    return x < g.left || x > g.right
+      ? -1
+      : indexAtY(e.clientY - rect.top, ladder.bands.length, g.plot);
+  }
+
+  function onpointermove(e: PointerEvent) {
+    const next = bandIndexAt(e);
+    if (next !== active) notice.clear();
+    active = next;
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -142,11 +154,18 @@
 
   function openBand(index: number, x: number, y: number) {
     const band = ladder?.bands[index];
-    if (!band || band.positions === 0 || symbol === null) return;
+    if (!band || symbol === null) return;
+    if (band.positions === 0) {
+      notice.show(EMPTY_BAND);
+      return;
+    }
+    notice.clear();
     pop = { band, coin: symbol, x, y };
   }
 
+  // A tap fires no pointermove first, so the band comes from the click point.
   function onclick(e: MouseEvent) {
+    active = bandIndexAt(e);
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     openBand(active, e.clientX - rect.left, e.clientY - rect.top);
   }
@@ -252,6 +271,7 @@
           >
             <canvas bind:this={canvas} aria-hidden="true"></canvas>
           </div>
+          <NoticeLine {notice} />
           {#if pop}
             <Popover
               x={pop.x}
@@ -334,8 +354,8 @@
     cursor: pointer;
   }
   .plot:focus-visible {
-    outline: 1px solid var(--amber);
-    outline-offset: -1px;
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
   canvas {
     position: absolute;

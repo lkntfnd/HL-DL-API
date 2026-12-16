@@ -1,20 +1,15 @@
-<script lang="ts">
-  import { tick } from 'svelte';
-  import type { NewTemplate } from '../state/manage';
-  import { PRESET_NAMES, PRESETS } from '../state/presets';
-  import Icon from '../ui/Icon.svelte';
+<script lang="ts" generics="T extends string">
+  import { tick, type Snippet } from 'svelte';
+  import type { MenuItem } from './menu';
 
   interface Props {
-    onpick: (template: NewTemplate) => void;
+    label: string;
+    children: Snippet;
+    items: readonly MenuItem<T>[];
+    onpick: (id: T) => void;
   }
 
-  let { onpick }: Props = $props();
-
-  const items: { template: NewTemplate; label: string; detail: string }[] = [
-    ...PRESET_NAMES.map((p) => ({ template: p, label: PRESETS[p].name, detail: 'preset' })),
-    { template: 'blank', label: 'Blank', detail: 'one quote monitor' },
-    { template: 'custom', label: 'Custom', detail: 'empty, pick panels' },
-  ];
+  let { label, children, items, onpick }: Props = $props();
 
   let open = $state(false);
   let root = $state<HTMLElement>();
@@ -35,9 +30,10 @@
     if (returnFocus) trigger?.focus();
   }
 
-  function pick(template: NewTemplate) {
+  function pick(item: MenuItem<T>) {
+    if (item.disabled) return;
     hide(true);
-    onpick(template);
+    onpick(item.id);
   }
 
   function onTriggerKey(e: KeyboardEvent) {
@@ -74,33 +70,39 @@
   }}
 />
 
-<div class="new" bind:this={root}>
+<div class="menu-button" bind:this={root}>
   <button
     type="button"
-    class="plus"
+    class="trigger"
     bind:this={trigger}
-    aria-label="New workspace"
-    title="New workspace"
+    aria-label={label}
+    title={label}
     aria-haspopup="menu"
     aria-expanded={open}
     onclick={() => (open ? hide(false) : void show())}
     onkeydown={onTriggerKey}
   >
-    <Icon name="plus" />
+    {@render children()}
   </button>
   {#if open}
     <div
       class="menu"
       role="menu"
-      aria-label="New workspace"
+      aria-label={label}
       tabindex="-1"
       bind:this={menu}
       onkeydown={onMenuKey}
     >
-      {#each items as item (item.label)}
-        <button type="button" role="menuitem" tabindex="-1" onclick={() => pick(item.template)}>
+      {#each items as item (item.id)}
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          aria-disabled={item.disabled ? 'true' : undefined}
+          onclick={() => pick(item)}
+        >
           <span class="label">{item.label}</span>
-          <span class="detail">{item.detail}</span>
+          {#if item.detail}<span class="detail">{item.detail}</span>{/if}
         </button>
       {/each}
     </div>
@@ -108,12 +110,12 @@
 </div>
 
 <style>
-  .new {
+  .menu-button {
     position: relative;
     display: flex;
     flex: 0 0 auto;
   }
-  .plus {
+  .trigger {
     display: grid;
     place-items: center;
     min-width: 24px;
@@ -123,8 +125,8 @@
     border: 1px solid var(--rule);
     color: var(--text-2);
   }
-  .plus:hover,
-  .plus[aria-expanded='true'] {
+  .trigger:hover,
+  .trigger[aria-expanded='true'] {
     color: var(--amber);
     border-color: var(--amber-dim);
   }
@@ -134,7 +136,7 @@
     left: 0;
     z-index: var(--z-listbox);
     display: grid;
-    min-width: 22ch;
+    min-width: max-content;
     background: var(--panel-raised);
     border: 1px solid var(--amber);
   }
@@ -142,19 +144,30 @@
     display: flex;
     gap: var(--space-5);
     justify-content: space-between;
+    align-items: center;
+    min-height: 24px;
     padding: 0 var(--space-4);
+    white-space: nowrap;
     background: transparent;
     border: 0;
     color: var(--text);
     line-height: var(--row-h);
     text-align: left;
   }
-  .menu button:hover,
+  .menu button[aria-disabled='true'] {
+    color: var(--text-3);
+  }
+  .menu button:not([aria-disabled='true']):hover,
   .menu button:focus-visible {
     background: var(--amber);
     color: var(--on-amber);
     outline-color: var(--on-amber);
     outline-offset: -2px;
+  }
+  @media (forced-colors: active) {
+    .menu button:focus-visible {
+      outline: 2px solid Highlight;
+    }
   }
   .label {
     font-weight: 700;
@@ -162,7 +175,7 @@
   .detail {
     color: var(--text-2);
   }
-  .menu button:hover .detail,
+  .menu button:not([aria-disabled='true']):hover .detail,
   .menu button:focus-visible .detail {
     color: inherit;
   }

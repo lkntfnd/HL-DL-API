@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { countLabel } from '../_feeds/scroll-pin.svelte';
 import { filterNews, mergeNews, parseNews, parseNewsItem, webUrl, type NewsItem } from './news';
 
 const item = (id: string, published: number, extra: Partial<NewsItem> = {}): NewsItem => ({
@@ -75,5 +76,13 @@ describe('news filters', () => {
     ['markets', '  RECORD  ', ['3']],
   ] as const)('category %s, text %j -> %j', (category, text, ids) => {
     expect(filterNews(items, { category, text }).map((i) => i.id)).toEqual(ids);
+  });
+});
+
+describe('countLabel', () => {
+  it('uses the singular for one and the plural otherwise', () => {
+    expect(countLabel(1, 'headline', 'headlines')).toBe('1 new headline above');
+    expect(countLabel(3, 'headline', 'headlines')).toBe('3 new headlines above');
+    expect(countLabel(2, 'post', 'posts')).toBe('2 new posts above');
   });
 });

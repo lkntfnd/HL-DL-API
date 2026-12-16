@@ -24,7 +24,7 @@
   import '../toolbar.css';
   import { fit } from '../../ui/fit';
   import type { PosSettings, PosSortKey } from './def';
-  import { filterRows, rowsFromBooks, sortPositions, type PosRow } from './rows';
+  import { filterRows, MAX_DISTANCE_PCT, rowsFromBooks, sortPositions, type PosRow } from './rows';
 
   let { panel, symbol, focused }: PanelProps<'POS', PosSettings> = $props();
 
@@ -353,7 +353,13 @@
                   {row.side === 'long' ? 'LONG' : 'SHORT'}
                 </td>
                 <td class="num strong">{usd(row.notional)}</td>
-                <td class="num strong">{row.distance === null ? '--' : row.distance.toFixed(2)}</td>
+                <td class="num strong">
+                  {row.far
+                    ? `>${MAX_DISTANCE_PCT}`
+                    : row.distance === null
+                      ? '--'
+                      : row.distance.toFixed(2)}
+                </td>
                 <td class="bar-cell" aria-hidden="true">
                   <span class="prox-track">
                     <span

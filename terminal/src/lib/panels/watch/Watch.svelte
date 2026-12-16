@@ -286,8 +286,8 @@
     color: var(--amber);
   }
   tbody tr:focus-visible {
-    outline: 1px solid var(--amber);
-    outline-offset: -1px;
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
   td,
   tbody th {

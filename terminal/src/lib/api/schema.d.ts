@@ -1013,7 +1013,7 @@ export interface paths {
     };
     /**
      * Live event stream (SSE)
-     * @description Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids, news, x; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `news` (NewsItem, each new headline), `x_post` (XPost, each newly kept post), `mids` (first a snapshot of every coin, then batches of changed coins) and `lagged` (`{"skipped": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.
+     * @description Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids, news, x; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `news` (NewsItem, each new headline), `x_post` (XPost, each newly kept post), `mids` (first a snapshot of every coin, then batches of changed coins) and `lagged` (`{"skipped": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. A stream opened with the `client` of an open stream of the same key replaces that stream: the old one ends at once and the new one takes its slot, so it is never refused. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.
      */
     get: operations['streamEvents'];
     put?: never;
@@ -1378,7 +1378,7 @@ export interface paths {
     get?: never;
     /**
      * Set the Discord webhook
-     * @description Omit webhook_url to keep the stored one. mention_user_id: omit to keep, null to clear. Messages ping only that user (allowed_mentions.users).
+     * @description Omit webhook_url to keep the stored one. A new webhook_url is checked with a GET to it before saving (Discord returns the webhook's details; nothing is posted); an unknown webhook is 400 `invalid_param`, other answers 502 `upstream_error`, no answer in 10 s 504 `upstream_timeout`. mention_user_id: omit to keep, null to clear. Messages ping only that user (allowed_mentions.users).
      */
     put: operations['setDiscord'];
     post?: never;
@@ -1521,7 +1521,7 @@ export interface paths {
     };
     /**
      * Price buckets (volume profile)
-     * @description Buy and sell USD of every Hyperliquid trade the server ingested, by price. Trades are kept in 5-minute slices of 1 bp price cells for 24 h; the window start is rounded down to a slice. The window's price range is split into `buckets` equal rows; a cell that spans rows is split by overlap. Rows are price ascending; empty with `bucket_size` 0 when the window has no trades. Not persisted across restarts. Cached for 1 s.
+     * @description Buy and sell USD of every Hyperliquid trade the server ingested, by price. Trades are kept in 5-minute slices of 1 bp price cells for 24 h; the window start is rounded down to a slice. The window's price range is split into `buckets` equal rows; a cell that spans rows is split by overlap. Rows are price ascending; empty with `bucket_size` 0 when the window has no trades. Not persisted across restarts; `covered_from` shows how much of the window the server holds. Cached for 1 s.
      */
     get: operations['getVolumeProfile'];
     put?: never;
@@ -4946,6 +4946,8 @@ export interface operations {
           | 'news'
           | 'x'
         )[];
+        /** @description An id the client chooses, one per browser tab. A new stream with the same key and client replaces the open one. Without it every stream takes its own slot. */
+        client?: string;
       };
       header?: never;
       path?: never;
@@ -4964,7 +4966,7 @@ export interface operations {
           'text/event-stream': string;
         };
       };
-      /** @description Invalid input. `invalid_topic`, `invalid_query`. */
+      /** @description Invalid input. `invalid_topic`, `invalid_param`, `invalid_query`. */
       400: components['responses']['BadRequest'];
       401: components['responses']['Unauthorized'];
       429: components['responses']['TooManyRequests'];
@@ -5674,6 +5676,7 @@ export interface operations {
       409: components['responses']['Conflict'];
       429: components['responses']['TooManyRequests'];
       500: components['responses']['InternalError'];
+      502: components['responses']['BadGateway'];
       503: components['responses']['Unavailable'];
       504: components['responses']['GatewayTimeout'];
     };
@@ -5940,6 +5943,8 @@ export interface operations {
             /** @description Mark price, or mid when no mark is known. */
             mark: number | null;
             bucket_size: number;
+            /** @description Time (ms) of the oldest trade in the window, never before the window start; null when the window holds no trades. Later than the window start when the window is only partly covered, as after a restart. */
+            covered_from: components['schemas']['Millis'] | null;
             rows: components['schemas']['ProfileRow'][];
           };
         };

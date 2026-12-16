@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { feedStatuses, outageText } from './health';
+import { feedStatuses, outageSummary, outageText } from './health';
 
 const NOW = 1_000_000_000;
 const LIMITS: Record<string, number> = {
@@ -30,11 +30,13 @@ describe('outageText', () => {
       NOW,
     );
     expect(outageText(statuses)).toBe('FEEDS DOWN BINANCE LIQ, OKX LIQ. SILENT HL WHALES');
+    expect(outageSummary(statuses)).toBe('FEEDS 2 DOWN, 1 SILENT');
   });
 
   it('says nothing when every feed is healthy', () => {
     const statuses = feedStatuses([feed('bybit_liquidations', true, NOW - 9_000_000)], NOW);
     expect(statuses[0]?.state).toBe('ok');
     expect(outageText(statuses)).toBeNull();
+    expect(outageSummary(statuses)).toBeNull();
   });
 });

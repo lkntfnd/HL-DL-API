@@ -17,11 +17,11 @@ import { chartOptions } from '../_market/chart';
 import { cursorIndex, placeCursor, type CursorMove } from '../_market/cursor';
 import { bandAlpha } from '../_market/heat';
 import { readPalette, withAlpha, type Palette } from '../_market/palette';
-import type { Profile } from '../_market/profile';
+import { rebin, type Profile } from '../_market/profile';
 import { TickClearance } from '../_market/tick-clearance';
 import { applyMid, type Candle } from './candles';
 import { LiqMapPrimitive, type HeatBand } from './liqmap';
-import { ProfileOverlay, type ProfileColors } from './profile-overlay';
+import { displayFactor, ProfileOverlay, type ProfileColors } from './profile-overlay';
 
 const INITIAL_BARS = 160;
 const VOLUME_ALPHA = 0.45;
@@ -48,10 +48,10 @@ export interface CandleChartEvents {
 const heatFills = (p: Palette) => p.heat.map((c, i) => withAlpha(c, bandAlpha(i + 1)));
 
 const profileColors = (p: Palette): ProfileColors => ({
-  buy: withAlpha(p.up, 0.42),
-  sell: withAlpha(p.down, 0.42),
-  buyDim: withAlpha(p.up, 0.18),
-  sellDim: withAlpha(p.down, 0.18),
+  buy: withAlpha(p.up, 0.5),
+  sell: withAlpha(p.down, 0.5),
+  buyDim: withAlpha(p.up, 0.28),
+  sellDim: withAlpha(p.down, 0.28),
   poc: p.amber,
   active: p.text,
 });
@@ -222,8 +222,13 @@ export class CandleChart {
     this.#profile.setProfile(profile);
   }
 
-  setActiveBucket(index: number) {
-    this.#profile.setActive(index);
+  setActiveBucketPrice(price: number | null) {
+    this.#profile.setActivePrice(price);
+  }
+
+  /** The profile as drawn at the current price scale, with thin buckets merged. */
+  displayProfile(profile: Profile): Profile {
+    return rebin(profile, displayFactor(this.#candles, profile));
   }
 
   destroy() {

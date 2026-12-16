@@ -1,9 +1,20 @@
-import { PANEL_KINDS, panelDef } from '../panels/registry';
 import { LINK_COLORS } from '../state/links';
 import { PRESET_NAMES, PRESETS } from '../state/presets';
-import { KEYWORDS, type Keyword, resolveCoin, type ParseContext } from './parse';
+import { kindForMnemonic, PANEL_KINDS, panelDef } from '../panels/registry';
+import {
+  KEYWORDS,
+  type Keyword,
+  listedCoin,
+  parseCommand,
+  type ParseContext,
+  resolveCoin,
+  TYPED_IN_FULL,
+} from './parse';
+
+export type CompletionKind = 'function' | 'keyword' | 'coin' | 'argument';
 
 export interface Completion {
+  kind: CompletionKind;
   value: string;
   label: string;
   detail: string;
@@ -15,6 +26,7 @@ export interface CompleteContext extends ParseContext {
 }
 
 interface Candidate {
+  kind: CompletionKind;
   label: string;
   detail: string;
 }
@@ -31,45 +43,61 @@ export function matchScore(query: string, candidate: string): number | null {
   return i === q.length ? 2 : null;
 }
 
+function keywordArguments(head: string, ctx: CompleteContext): Omit<Candidate, 'kind'>[] {
+  switch (head) {
+    case 'LAYOUT':
+      return ctx.layouts.map((name) => ({ label: name, detail: 'workspace' }));
+    case 'LINK':
+      return [...LINK_COLORS.map((c) => c.toUpperCase()), 'NONE'].map((label) => ({
+        label,
+        detail: label === 'NONE' ? 'unlink' : 'link group',
+      }));
+    case 'NEW':
+      return [
+        { label: 'BLANK', detail: 'one quote monitor' },
+        { label: 'CUSTOM', detail: 'empty, pick panels' },
+        ...PRESET_NAMES.map((p) => ({ label: PRESETS[p].name, detail: 'preset' })),
+      ];
+    case 'CLOSE':
+      return [{ label: 'WS', detail: 'close the workspace' }];
+    case 'EXPORT':
+      return [{ label: 'ALL', detail: 'every workspace' }];
+    case 'SPLIT':
+      return [
+        { label: 'H', detail: 'new panel to the right' },
+        { label: 'V', detail: 'new panel below' },
+      ];
+    default:
+      return [];
+  }
+}
+
 function candidatesFor(previous: string[], ctx: CompleteContext): Candidate[] {
-  const functions = (symbolScopedOnly: boolean) =>
+  const functions = (symbolScopedOnly: boolean): Candidate[] =>
     PANEL_KINDS.map(panelDef)
       .filter((def) => !symbolScopedOnly || def.symbolScoped)
-      .map((def) => ({ label: def.mnemonic, detail: def.title }));
+      .map((def) => ({ kind: 'function', label: def.mnemonic, detail: def.title }));
   if (previous.length === 0) {
     const keywords = (Object.keys(KEYWORDS) as Keyword[])
       .filter((k) => k !== 'WALLET')
-      .map((k) => ({ label: k, detail: KEYWORDS[k] }));
-    const coins = ctx.coinList.map((coin) => ({ label: coin, detail: 'coin' }));
+      .map((k): Candidate => ({ kind: 'keyword', label: k, detail: KEYWORDS[k] }));
+    const coins = ctx.coinList.map((coin): Candidate => ({
+      kind: 'coin',
+      label: coin,
+      detail: 'coin',
+    }));
     return [...functions(false), ...keywords, ...coins];
   }
   if (previous.length > 1) return [];
-  const head = previous[0]!.toUpperCase();
-  if (head === 'LAYOUT') return ctx.layouts.map((name) => ({ label: name, detail: 'workspace' }));
-  if (head === 'LINK') {
-    return [...LINK_COLORS.map((c) => c.toUpperCase()), 'NONE'].map((label) => ({
-      label,
-      detail: label === 'NONE' ? 'unlink' : 'link group',
-    }));
-  }
-  if (head === 'ADD') return functions(false);
-  if (head === 'NEW') {
-    return [
-      { label: 'BLANK', detail: 'one quote monitor' },
-      { label: 'CUSTOM', detail: 'empty, pick panels' },
-      ...PRESET_NAMES.map((p) => ({ label: PRESETS[p].name, detail: 'preset' })),
-    ];
-  }
-  if (head === 'CLOSE') return [{ label: 'WS', detail: 'close the workspace' }];
-  if (head === 'EXPORT') return [{ label: 'ALL', detail: 'every workspace' }];
-  if (head === 'SPLIT') {
-    return [
-      { label: 'H', detail: 'new panel to the right' },
-      { label: 'V', detail: 'new panel below' },
-    ];
-  }
-  if (resolveCoin(previous[0]!, ctx) !== null) return functions(true);
-  return [];
+  const head = previous[0]!;
+  const upper = head.toUpperCase();
+  if (upper === 'ADD') return functions(false);
+  const isWord = Object.hasOwn(KEYWORDS, upper) || kindForMnemonic(head) !== null;
+  const coin = isWord ? listedCoin(head, ctx) : resolveCoin(head, ctx);
+  return [
+    ...keywordArguments(upper, ctx).map((c): Candidate => ({ kind: 'argument', ...c })),
+    ...(coin === null ? [] : functions(true)),
+  ];
 }
 
 export function complete(input: string, ctx: CompleteContext): Completion[] {
@@ -92,22 +120,24 @@ export function complete(input: string, ctx: CompleteContext): Completion[] {
     );
   }
   return scored.slice(0, MAX_COMPLETIONS).map(({ candidate }) => ({
+    kind: candidate.kind,
     value: `${prefix}${candidate.label} `,
     label: candidate.label,
     detail: candidate.detail,
   }));
 }
 
-export function inputForEnter(
+export type EnterAction = { run: string } | { fill: string };
+
+export function enterAction(
   input: string,
   completions: readonly Completion[],
   active: number,
-): string {
+  ctx: ParseContext,
+): EnterAction {
   const chosen = completions[active];
-  if (chosen) return chosen.value;
-  const current = /\s$/.test(input) ? '' : (input.trim().split(/\s+/).at(-1) ?? '');
-  const top = completions[0];
-  if (!top || current === '') return input;
-  const exact = completions.some((c) => c.label.toLowerCase() === current.toLowerCase());
-  return exact ? input : top.value;
+  if (!chosen) return { run: input };
+  const parsed = parseCommand(chosen.value, ctx);
+  const destructive = parsed.ok && TYPED_IN_FULL.has(parsed.command.type);
+  return destructive ? { fill: chosen.value } : { run: chosen.value };
 }

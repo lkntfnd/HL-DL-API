@@ -89,6 +89,18 @@ fn get_me() -> (u16, String) {
     )
 }
 
+/// Discord's answer to a GET on a live webhook URL.
+fn webhook_ok() -> (u16, String) {
+    (
+        200,
+        r#"{"application_id":null,"avatar":null,"channel_id":"199737254929760256","guild_id":"199737254929760256","id":"123456789012345678","name":"Desk","type":1,"token":"abcdefghijklmnopqrstuvwxyz_-0123456789"}"#
+            .to_owned(),
+    )
+}
+
+const WEBHOOK_PATH: &str =
+    "/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_-0123456789";
+
 struct Setup {
     t: TestApp,
     alerts: Option<Alerts>,
@@ -241,7 +253,7 @@ async fn writes_need_a_data_dir() {
 }
 
 #[tokio::test]
-async fn invalid_input_names_the_field_and_never_echoes_secrets() {
+async fn invalid_input_names_the_field_in_words_and_never_echoes_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let s = setup(
         Some(dir.path()),
@@ -255,67 +267,100 @@ async fn invalid_input_names_the_field_and_never_echoes_secrets() {
             "POST",
             "/api/notify/telegram/discover",
             json!({"bot_token": bad_token}),
-            "bot_token",
+            "The bot token does not look like",
             bad_token,
         ),
         (
             "PUT",
             "/api/notify/telegram",
             json!({"bot_token": bad_token, "chat_id": "42"}),
-            "bot_token",
+            "The bot token does not look like",
             bad_token,
         ),
         (
             "PUT",
             "/api/notify/telegram",
             json!({"bot_token": TOKEN, "chat_id": "@chan"}),
-            "chat_id",
+            "The chat id must be",
             TOKEN,
         ),
         (
             "PUT",
             "/api/notify/discord",
             json!({"webhook_url": bad_url}),
-            "webhook_url",
+            "The webhook URL must be",
             "secretsecret",
         ),
         (
             "PUT",
             "/api/notify/discord",
             json!({"webhook_url": WEBHOOK, "mention_user_id": "12"}),
-            "mention_user_id",
+            "The user id to mention must be",
             "abcdefghij",
         ),
         (
             "PUT",
             "/api/notify/discord",
             json!({"webhook_url": [WEBHOOK]}),
-            "body",
+            "The request body must be",
             "abcdefghij",
         ),
         (
             "PUT",
             "/api/notify/rules",
             json!({"rules": [{"kind": "hlp_flip", "enabled": true, "min_usd": 5}]}),
-            "rules[0].min_usd",
+            "The HLP flips rule: Min USD does not apply",
+            "\u{0}",
+        ),
+        (
+            "PUT",
+            "/api/notify/rules",
+            json!({"rules": [
+                {"kind": "liquidation", "enabled": true, "min_usd": 5},
+                {"kind": "funding", "enabled": true, "coins": ["BTC", "no space"]}
+            ]}),
+            "The Funding rule: Coin 2 must be",
+            "\u{0}",
+        ),
+        (
+            "PUT",
+            "/api/notify/rules",
+            json!({"rules": [
+                {"kind": "liquidation", "enabled": true},
+                {"kind": "liquidation", "enabled": false}
+            ]}),
+            "The Liquidations rule appears twice",
             "\u{0}",
         ),
         (
             "PUT",
             "/api/notify/telegram",
             json!({"chat_id": "42"}),
-            "bot_token",
+            "The bot token is required",
             "\u{0}",
         ),
     ];
-    for (method, uri, body, field, secret) in cases {
+    for (method, uri, body, start, secret) in cases {
         let r = call(&s, method, uri, ADMIN, Some(body)).await;
         let text = String::from_utf8_lossy(&r.body).into_owned();
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{uri}: {text}");
         assert_eq!(r.code(), "invalid_param", "{text}");
+        let message = r.json()["error"].as_str().unwrap().to_owned();
+        assert!(message.starts_with(start), "{text}");
+        let shape_error = start.starts_with("The request body");
         assert!(
-            r.json()["error"].as_str().unwrap().starts_with(field),
-            "{text}"
+            shape_error
+                || ![
+                    "bot_token",
+                    "chat_id",
+                    "webhook_url",
+                    "mention_user_id",
+                    "min_usd",
+                    "rules["
+                ]
+                .iter()
+                .any(|f| message.contains(f)),
+            "internal field name in {message}"
         );
         assert!(!text.contains(secret), "secret echoed: {text}");
     }
@@ -325,7 +370,7 @@ async fn invalid_input_names_the_field_and_never_echoes_secrets() {
 #[tokio::test]
 async fn store_round_trip_is_private_and_reloads() {
     let dir = tempfile::tempdir().unwrap();
-    let (base, seen) = stub(vec![get_me()]);
+    let (base, seen) = stub(vec![get_me(), webhook_ok()]);
     let s = setup(
         Some(dir.path()),
         AlertsConfig::default(),
@@ -355,6 +400,11 @@ async fn store_round_trip_is_private_and_reloads() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        seen.lock().unwrap()[1].path,
+        WEBHOOK_PATH,
+        "a new webhook URL is checked"
+    );
     let rules = json!([
         {"kind": "liquidation", "enabled": true, "min_usd": 1000000.0, "coins": ["BTC"], "max_distance_pct": null, "cooldown_secs": 60, "channels": ["telegram", "discord"]},
         {"kind": "near_liquidation", "enabled": false, "min_usd": null, "coins": [], "max_distance_pct": 2.5, "cooldown_secs": 1800, "channels": ["discord"]}
@@ -425,8 +475,8 @@ async fn store_round_trip_is_private_and_reloads() {
     assert_eq!(r.json()["telegram"]["bot_username"], "hldl_desk_bot");
     assert_eq!(
         seen.lock().unwrap().len(),
-        1,
-        "a kept token is not checked again"
+        2,
+        "a kept token or webhook URL is not checked again"
     );
     let r = call(&s, "DELETE", "/api/notify/telegram", ADMIN, None).await;
     assert_eq!(r.json()["telegram"]["configured"], false);
@@ -486,7 +536,7 @@ async fn unusable_store_is_reported_and_never_overwritten() {
 #[tokio::test]
 async fn toml_and_terminal_rules_merge_and_apply_without_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let (base, seen) = stub(vec![(204, String::new())]);
+    let (base, seen) = stub(vec![webhook_ok(), (204, String::new())]);
     let toml = AlertsConfig::parse_with_env(
         "[[channel]]\nname = \"ops\"\nkind = \"webhook\"\nurl_env = \"U\"\n\
          [[rule]]\nname = \"ops-hlp\"\nkind = \"hlp_flip\"\nchannels = [\"ops\"]\n",
@@ -542,17 +592,14 @@ async fn toml_and_terminal_rules_merge_and_apply_without_restart() {
         .ingest_liquidation(liq(Exchange::Hyperliquid, "BTC", Side::Long, 10_000.0, 0));
     s.t.store
         .ingest_liquidation(liq(Exchange::Hyperliquid, "ETH", Side::Short, 80_000.0, 0));
-    wait_for(|| !seen.lock().unwrap().is_empty(), "a Discord delivery").await;
+    wait_for(|| seen.lock().unwrap().len() == 2, "a Discord delivery").await;
     wait_for(
         || alerts.stats().channels[1].delivered == 1,
         "delivered counter",
     )
     .await;
-    let got = seen.lock().unwrap()[0].clone();
-    assert_eq!(
-        got.path,
-        "/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_-0123456789"
-    );
+    let got = seen.lock().unwrap()[1].clone();
+    assert_eq!(got.path, WEBHOOK_PATH);
     let body: Value = serde_json::from_str(&got.body).unwrap();
     assert_eq!(body["allowed_mentions"], json!({"users": [MENTION]}));
     let content = body["content"].as_str().unwrap();
@@ -640,6 +687,7 @@ async fn telegram_discover_through_the_api() {
 async fn test_message_success_failure_and_not_configured() {
     let dir = tempfile::tempdir().unwrap();
     let (base, seen) = stub(vec![
+        webhook_ok(),
         (204, String::new()),
         (
             404,
@@ -690,7 +738,7 @@ async fn test_message_success_failure_and_not_configured() {
         r.json(),
         json!({"delivered": false, "error": "HTTP 404: Unknown Webhook"})
     );
-    let body: Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    let body: Value = serde_json::from_str(&seen.lock().unwrap()[1].body).unwrap();
     assert!(
         body["content"]
             .as_str()
@@ -702,6 +750,70 @@ async fn test_message_success_failure_and_not_configured() {
         json!({"parse": []}),
         "no mention configured"
     );
+}
+
+#[tokio::test]
+async fn an_unknown_discord_webhook_is_refused_before_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, seen) = stub(vec![
+        (
+            404,
+            r#"{"message":"Unknown Webhook","code":10015}"#.to_owned(),
+        ),
+        (
+            401,
+            r#"{"message":"Invalid Webhook Token","code":50027}"#.to_owned(),
+        ),
+        (200, r#"{"message":"not a webhook"}"#.to_owned()),
+        (500, String::new()),
+    ]);
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::with_base(&base),
+    );
+    let put = || {
+        call(
+            &s,
+            "PUT",
+            "/api/notify/discord",
+            ADMIN,
+            Some(json!({"webhook_url": WEBHOOK})),
+        )
+    };
+    for _ in 0..2 {
+        let r = put().await;
+        let text = String::from_utf8_lossy(&r.body).into_owned();
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{text}");
+        assert_eq!(r.code(), "invalid_param");
+        assert!(
+            r.json()["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("Discord does not recognise this webhook URL"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("abcdefghij") && !text.contains("123456789012345678"),
+            "{text}"
+        );
+    }
+    for _ in 0..2 {
+        let r = put().await;
+        assert_eq!(r.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(r.code(), "upstream_error");
+        assert!(!String::from_utf8_lossy(&r.body).contains("abcdefghij"));
+    }
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 4);
+    assert!(
+        seen.iter()
+            .all(|r| r.path == WEBHOOK_PATH && r.body.is_empty()),
+        "a GET on the webhook URL; nothing is posted"
+    );
+    assert!(!dir.path().join("notify.json").exists(), "nothing saved");
+    let r = call(&s, "GET", "/api/notify/config", ADMIN, None).await;
+    assert_eq!(r.json()["discord"]["configured"], false);
 }
 
 #[tokio::test]

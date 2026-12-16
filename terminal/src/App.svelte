@@ -69,6 +69,8 @@
       : workspaces.workspaces.findIndex((w) => w.id === key);
   let shown = untrack(() => ({ key: viewKey, index: indexOf(viewKey) }));
   let travel = 1;
+  let switchedAt = 0;
+  let instant = false;
 
   /** +1 when the new view sits right of the old one, -1 when left; settled once per switch. */
   function direction(): number {
@@ -78,6 +80,10 @@
       const index = indexOf(key);
       travel = index >= (was === -1 ? shown.index : was) ? 1 : -1;
       shown = { key, index };
+      const now = performance.now();
+      // A switch during a running slide cuts straight over, so views never stack up.
+      instant = now - switchedAt < SLIDE_MS;
+      switchedAt = now;
     }
     return travel;
   }
@@ -87,7 +93,7 @@
   function slideIn(node: HTMLElement): TransitionConfig {
     const d = direction();
     node.inert = false;
-    if (reducedMotion()) return { duration: 0 };
+    if (instant || reducedMotion()) return { duration: 0 };
     return {
       duration: SLIDE_MS,
       easing: quintOut,
@@ -98,7 +104,7 @@
   function slideOut(node: HTMLElement): TransitionConfig {
     const d = direction();
     node.inert = true;
-    if (reducedMotion()) return { duration: 0 };
+    if (instant || reducedMotion()) return { duration: 0 };
     return {
       duration: SLIDE_MS,
       easing: quintOut,

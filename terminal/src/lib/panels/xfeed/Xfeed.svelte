@@ -9,7 +9,12 @@
   import type { PanelProps } from '../define';
   import { resourceState, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
-  import { HeldList, ScrollPin } from '../_feeds/scroll-pin.svelte';
+  import {
+    countLabel,
+    HeldList,
+    ScrollPin,
+    ThrottledAnnouncement,
+  } from '../_feeds/scroll-pin.svelte';
   import Segmented from '../_market/Segmented.svelte';
   import { rowTarget } from '../_positions/table';
   import { SORT_OPTIONS, type XfeedSettings } from './def';
@@ -46,13 +51,18 @@
   });
 
   const posts = $derived(mergePosts(feed.data?.items ?? [], live, sort));
-  const pin = new ScrollPin();
+  const pin = new ScrollPin('max(var(--row-h), 24px)');
   const held = new HeldList(
     () => posts,
     (p) => p.id,
     pin,
   );
   const fresh = $derived(held.fresh.length);
+  const announcement = new ThrottledAnnouncement(
+    () => fresh,
+    (n) => countLabel(n, 'post', 'posts'),
+  );
+  const off = $derived(feed.data !== null && !feed.data.enabled && feed.data.items.length === 0);
 
   let activeId = $state<string | null>(null);
   const activeIndex = $derived(
@@ -69,6 +79,12 @@
     activeId = post.id;
     await tick();
     list?.querySelector<HTMLElement>(`a[data-id="${CSS.escape(post.id)}"]`)?.focus();
+  }
+
+  async function showFresh() {
+    held.release();
+    await tick();
+    list?.querySelector<HTMLElement>('a')?.focus();
   }
 
   function onItemKey(e: KeyboardEvent, index: number) {
@@ -115,16 +131,18 @@
   stale={feed.stale}
 >
   {#snippet controls()}
-    <Segmented
-      label="Order"
-      value={sort}
-      options={SORT_OPTIONS}
-      onchange={(v) => workspaces.updateSettings(panel.id, { sort: v })}
-      fit={2}
-    />
+    <fieldset disabled={off}>
+      <Segmented
+        label="Order"
+        value={sort}
+        options={SORT_OPTIONS}
+        onchange={(v) => workspaces.updateSettings(panel.id, { sort: v })}
+        fit={2}
+      />
+    </fieldset>
   {/snippet}
   {#snippet children()}
-    {#if feed.data && !feed.data.enabled && feed.data.items.length === 0}
+    {#if off}
       <div class="off">
         <p>The X feed is off on this server.</p>
         <p>
@@ -136,12 +154,13 @@
     {:else}
       <div class="feed" {@attach pin.attach}>
         {#if fresh > 0}
-          <button type="button" class="fresh" onclick={() => held.release()}>
+          <button type="button" class="fresh" onclick={showFresh}>
             {fresh} new {fresh === 1 ? 'post' : 'posts'}. Show them
           </button>
         {/if}
         <ol
           bind:this={list}
+          role="list"
           aria-label={sort === 'engagement'
             ? 'Posts, most engagement first'
             : 'Posts, newest first'}
@@ -182,13 +201,22 @@
             </li>
           {/each}
         </ol>
-        <p class="visually-hidden" role="status">{fresh > 0 ? `${fresh} new posts above` : ''}</p>
+        <p class="visually-hidden" role="status">{announcement.text}</p>
       </div>
     {/if}
   {/snippet}
 </PanelFrame>
 
 <style>
+  fieldset {
+    display: contents;
+    border: 0;
+  }
+  fieldset:disabled :global(button),
+  fieldset:disabled :global(select) {
+    opacity: 0.4;
+    pointer-events: none;
+  }
   .off {
     display: grid;
     gap: var(--space-4);

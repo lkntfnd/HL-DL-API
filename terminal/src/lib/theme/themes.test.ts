@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import css from '../../styles/themes.css?raw';
+import bootScript from '../../../public/theme-boot.js?raw';
+import { PREFS_KEY } from '../state/prefs';
 import { THEMES } from './themes';
 
 const TOKENS = [
@@ -43,6 +45,9 @@ const TEXT_PAIRS: [Token, Token][] = [
   ['amber', 'amber-wash'],
   ['text', 'amber-wash'],
   ['text-2', 'amber-wash'],
+  ['text-3', 'amber-wash'],
+  ['text-3', 'up-wash'],
+  ['text-3', 'down-wash'],
   ['on-amber', 'amber'],
   ['on-amber', 'amber-hover'],
   ['on-amber', 'amber-pressed'],
@@ -59,6 +64,10 @@ const TEXT_PAIRS: [Token, Token][] = [
 const UI_PAIRS: [Token, Token][] = [
   ['rule-strong', 'ground'],
   ['rule-strong', 'panel'],
+  ['rule-strong', 'panel-raised'],
+  ['rule-strong', 'amber-wash'],
+  ['focus', 'amber-wash'],
+  ['amber-dim', 'panel-raised'],
   ['focus', 'ground'],
   ['focus', 'panel'],
   ['focus', 'panel-raised'],
@@ -68,7 +77,10 @@ const UI_PAIRS: [Token, Token][] = [
   ['link-cyan', 'panel'],
   ['link-magenta', 'panel'],
   ['link-lime', 'panel'],
-  ['heat-6', 'panel'],
+  ...(['link-amber', 'link-cyan', 'link-magenta', 'link-lime'] as const).flatMap((fg) =>
+    (['ground', 'panel-raised'] as const).map((bg): [Token, Token] => [fg, bg]),
+  ),
+  ...([1, 2, 3, 4, 5, 6] as const).map((n): [Token, Token] => [`heat-${n}`, 'panel']),
 ];
 
 interface Block {
@@ -149,6 +161,10 @@ describe('themes.css', () => {
       expect(new Set(steps).size, ls.map((l) => l.toFixed(3)).join(' ')).toBe(1);
       expect(steps[0]).not.toBe(0);
     });
+
+    it('keeps the strongest heat band apart from the text colour', () => {
+      expect(color('heat-6')).not.toBe(color('text'));
+    });
   });
 });
 
@@ -156,5 +172,17 @@ describe('contrast', () => {
   it('matches the WCAG reference values', () => {
     expect(contrast('#ffffff', '#000000')).toBeCloseTo(21, 5);
     expect(contrast('#777777', '#ffffff')).toBeCloseTo(4.48, 2);
+  });
+});
+
+describe('theme-boot.js', () => {
+  it('reads the prefs key the app writes', () => {
+    expect(bootScript).toContain(`getItem('${PREFS_KEY}')`);
+  });
+
+  it('accepts every theme id', () => {
+    const pattern = /\/(\^\[a-z\]\{1,24\}\$)\//.exec(bootScript)?.[1];
+    expect(pattern).toBeDefined();
+    for (const t of THEMES) expect(t.id).toMatch(new RegExp(pattern!));
   });
 });

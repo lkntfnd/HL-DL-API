@@ -193,18 +193,21 @@
         <div class="ptoolbar" {@attach fit}>
           <span class="legend" data-fit="3">
             <i class="buy" aria-hidden="true"></i>BUY
-            <i class="sell" aria-hidden="true"></i>SELL
+            <svg class="sell" viewBox="0 0 10 8" width="10" height="8" aria-hidden="true">
+              <rect width="10" height="8" />
+              <path d="M-1 3l4-4M1 9l8-8M7 9l4-4" />
+            </svg>SELL
             <i class="va" aria-hidden="true"></i>VALUE AREA 70%
           </span>
-          <label data-fit="4">
-            Buckets
+          <span class="buckets" data-fit="4">
+            <span aria-hidden="true">Buckets</span>
             <Segmented
               label="Price buckets"
               value={String(buckets)}
               options={COUNT_OPTIONS}
               onchange={(v) => save({ buckets: Number(v) })}
             />
-          </label>
+          </span>
           <span class="count">{usd(data.bucketSize)} per bucket</span>
         </div>
         <div class="readout" {@attach fit}>
@@ -285,14 +288,23 @@
     width: 10px;
     height: 8px;
   }
-  .legend i:not(:first-child) {
+  .legend > :not(:first-child) {
     margin-left: var(--space-4);
   }
   .legend .buy {
     background: var(--up);
   }
-  .legend .sell {
-    background: var(--down);
+  .legend .sell rect {
+    fill: var(--down);
+  }
+  .legend .sell path {
+    stroke: var(--panel);
+    stroke-width: 1.5;
+  }
+  .buckets {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
   }
   .legend .va {
     width: 3px;
@@ -322,8 +334,8 @@
     cursor: crosshair;
   }
   .plot:focus-visible {
-    outline: 1px solid var(--amber);
-    outline-offset: -1px;
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
   canvas {
     position: absolute;

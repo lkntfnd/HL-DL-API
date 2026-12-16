@@ -32,7 +32,7 @@ const MAX_COOLDOWN_SECS: u64 = 7 * 24 * 3600;
 const MAX_COIN: usize = 40;
 const DISCOVER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const DISCOVER_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_UPDATES_BYTES: usize = 2 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHATS: usize = 50;
 const MAX_CHAT_TITLE: usize = 128;
 
@@ -651,7 +651,51 @@ struct Envelope {
     description: Option<String>,
 }
 
-/// GET `<base>/bot<token>/<method>`; the URL holds the token and never reaches an error or log.
+enum FetchError {
+    Timeout,
+    Failed(String),
+}
+
+impl From<FetchError> for DiscoverError {
+    fn from(e: FetchError) -> Self {
+        match e {
+            FetchError::Timeout => Self::Timeout,
+            FetchError::Failed(m) => Self::Upstream(m),
+        }
+    }
+}
+
+impl From<FetchError> for WebhookError {
+    fn from(e: FetchError) -> Self {
+        match e {
+            FetchError::Timeout => Self::Timeout,
+            FetchError::Failed(m) => Self::Upstream(m),
+        }
+    }
+}
+
+/// Status and body, at most `MAX_RESPONSE_BYTES`. The URL may hold a secret, so no error carries it.
+async fn get_capped(client: &reqwest::Client, url: String) -> Result<(u16, Vec<u8>), FetchError> {
+    let failed = |e: reqwest::Error| {
+        if e.is_timeout() {
+            FetchError::Timeout
+        } else {
+            FetchError::Failed(e.without_url().to_string())
+        }
+    };
+    let mut resp = client.get(url).send().await.map_err(failed)?;
+    let status = resp.status().as_u16();
+    let mut body = Vec::new();
+    while let Some(c) = resp.chunk().await.map_err(failed)? {
+        if body.len() + c.len() > MAX_RESPONSE_BYTES {
+            return Err(FetchError::Failed("response too large".to_owned()));
+        }
+        body.extend_from_slice(&c);
+    }
+    Ok((status, body))
+}
+
+/// GET `<base>/bot<token>/<method>`.
 async fn telegram_call(
     client: &reqwest::Client,
     token: &Secret,
@@ -659,28 +703,7 @@ async fn telegram_call(
     method: &str,
 ) -> Result<serde_json::Value, DiscoverError> {
     let url = format!("{}/bot{}/{method}", ep.telegram, token.expose());
-    let mut resp = client.get(url).send().await.map_err(|e| {
-        if e.is_timeout() {
-            DiscoverError::Timeout
-        } else {
-            DiscoverError::Upstream(e.without_url().to_string())
-        }
-    })?;
-    let status = resp.status().as_u16();
-    let mut body = Vec::new();
-    loop {
-        match resp.chunk().await {
-            Ok(Some(c)) => {
-                if body.len() + c.len() > MAX_UPDATES_BYTES {
-                    return Err(DiscoverError::Upstream("response too large".to_owned()));
-                }
-                body.extend_from_slice(&c);
-            }
-            Ok(None) => break,
-            Err(e) if e.is_timeout() => return Err(DiscoverError::Timeout),
-            Err(e) => return Err(DiscoverError::Upstream(e.without_url().to_string())),
-        }
-    }
+    let (status, body) = get_capped(client, url).await?;
     let env: Option<Envelope> = serde_json::from_slice(&body).ok();
     match status {
         200 => match env {
@@ -704,14 +727,14 @@ async fn telegram_call(
     }
 }
 
-fn discover_client() -> Result<reqwest::Client, DiscoverError> {
+fn discover_client() -> Result<reqwest::Client, FetchError> {
     reqwest::Client::builder()
         .timeout(DISCOVER_REQUEST_TIMEOUT)
         .connect_timeout(DISCOVER_REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("hldl-alerts/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| DiscoverError::Upstream(e.without_url().to_string()))
+        .map_err(|e| FetchError::Failed(e.without_url().to_string()))
 }
 
 async fn get_me(
@@ -750,6 +773,36 @@ pub async fn discover(token: &Secret, ep: &Endpoints) -> Result<Discovered, Disc
     tokio::time::timeout(DISCOVER_TOTAL_TIMEOUT, run)
         .await
         .map_err(|_| DiscoverError::Timeout)?
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WebhookError {
+    #[error("Discord does not recognise this webhook URL")]
+    Rejected,
+    #[error("Discord did not answer in time")]
+    Timeout,
+    #[error("Discord request failed: {0}")]
+    Upstream(String),
+}
+
+/// GET on the webhook URL, which Discord answers with the webhook's details; nothing is posted. At most 10 s.
+pub async fn check_webhook(url: &Secret, ep: &Endpoints) -> Result<(), WebhookError> {
+    let client = discover_client()?;
+    let run = async {
+        let (status, body) = get_capped(&client, ep.discord_url(url).expose().to_owned()).await?;
+        match status {
+            200 => serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .filter(|v| v.get("id").is_some_and(serde_json::Value::is_string))
+                .map(|_| ())
+                .ok_or_else(|| WebhookError::Upstream("unexpected response".to_owned())),
+            401 | 403 | 404 => Err(WebhookError::Rejected),
+            s => Err(WebhookError::Upstream(format!("HTTP {s}"))),
+        }
+    };
+    tokio::time::timeout(DISCOVER_TOTAL_TIMEOUT, run)
+        .await
+        .map_err(|_| WebhookError::Timeout)?
 }
 
 /// Every `chat` object one level inside each update (message, channel_post, my_chat_member, ...).

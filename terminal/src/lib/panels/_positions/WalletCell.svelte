@@ -86,12 +86,18 @@
     vertical-align: middle;
   }
   .addr {
+    position: relative;
     flex: none;
     padding: 0;
     background: transparent;
     border: 0;
     color: var(--text);
     text-align: left;
+  }
+  button.addr::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
   }
   button.addr:hover {
     color: var(--amber);

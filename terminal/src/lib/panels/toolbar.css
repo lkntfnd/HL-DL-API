@@ -53,6 +53,7 @@
   border-color: var(--amber);
   background: var(--amber-wash);
   color: var(--amber);
+  font-weight: 700;
 }
 .ptoolbar button:hover:not(:disabled) {
   color: var(--text);

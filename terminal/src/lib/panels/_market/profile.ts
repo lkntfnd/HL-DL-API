@@ -4,6 +4,12 @@ export type ProfileWindow = NonNullable<
   NonNullable<operations['getVolumeProfile']['parameters']['query']>['window']
 >;
 export const PROFILE_WINDOWS: readonly ProfileWindow[] = ['15m', '1h', '4h', '24h'];
+export const PROFILE_WINDOW_MS: Readonly<Record<ProfileWindow, number>> = {
+  '15m': 15 * 60_000,
+  '1h': 60 * 60_000,
+  '4h': 4 * 60 * 60_000,
+  '24h': 24 * 60 * 60_000,
+};
 
 export interface ProfileRow {
   /** Bucket low edge. */
@@ -18,6 +24,8 @@ export interface Profile {
   mark: number | null;
   bucketSize: number;
   rows: ProfileRow[];
+  /** Time in ms of the oldest trade the server holds for the window, null when it holds none. */
+  coveredFrom: number | null;
 }
 
 export interface ProfileStats {
@@ -58,7 +66,41 @@ export function parseProfile(raw: unknown): Profile {
     mark: num(r['mark']),
     bucketSize,
     rows,
+    coveredFrom: num(r['covered_from']),
   };
+}
+
+/** Minutes of the window the server's data covers, or null when it covers the whole window. */
+export function coveredMinutes(profile: Profile, windowMs: number, now: number): number | null {
+  if (profile.coveredFrom === null) return null;
+  const covered = now - profile.coveredFrom;
+  // A minute of slack: the oldest trade in a full window sits just after its start.
+  if (covered >= windowMs - 60_000) return null;
+  return Math.max(0, Math.floor(covered / 60_000));
+}
+
+/** Merges each run of `factor` buckets into one, on a grid anchored at the lowest bucket. */
+export function rebin(profile: Profile, factor: number): Profile {
+  const k = Math.max(1, Math.floor(factor));
+  const first = profile.rows[0];
+  if (k === 1 || !first) return profile;
+  const size = profile.bucketSize * k;
+  const merged = new Map<number, ProfileRow>();
+  for (const row of profile.rows) {
+    const group = Math.floor(Math.round((row.price - first.price) / profile.bucketSize) / k);
+    const into = merged.get(group);
+    if (into) {
+      into.buyUsd += row.buyUsd;
+      into.sellUsd += row.sellUsd;
+    } else {
+      merged.set(group, {
+        price: first.price + group * size,
+        buyUsd: row.buyUsd,
+        sellUsd: row.sellUsd,
+      });
+    }
+  }
+  return { ...profile, bucketSize: size, rows: [...merged.values()] };
 }
 
 export const rowTotal = (row: ProfileRow) => row.buyUsd + row.sellUsd;

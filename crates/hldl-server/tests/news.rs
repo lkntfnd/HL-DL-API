@@ -160,10 +160,17 @@ async fn x_posts_report_no_token_then_rank() {
 
 #[tokio::test]
 async fn volume_profile_rebuckets_seeded_trades() {
+    let start = now_ms();
     let t = app();
     let j = get(&t.router, "/api/volume_profile/BTC?window=15m&buckets=10")
         .await
         .json();
+    let end = now_ms();
+    let covered = j["covered_from"].as_i64().unwrap();
+    assert!(
+        (start - 3_000..=end - 3_000).contains(&covered),
+        "the oldest seeded trade is 3 s before seeding: {covered}"
+    );
     assert_eq!(j["coin"], "BTC");
     assert_eq!(j["window"], "15m");
     assert_eq!(j["mark"], 100_000.0);
@@ -187,6 +194,7 @@ async fn volume_profile_rebuckets_seeded_trades() {
     );
     assert_eq!(j["rows"], serde_json::json!([]));
     assert_eq!(j["bucket_size"], 0.0);
+    assert!(j["covered_from"].is_null());
 
     for (uri, status, code) in [
         ("/api/volume_profile/BTC?buckets=9", 400, "invalid_param"),

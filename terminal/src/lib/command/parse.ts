@@ -4,7 +4,7 @@ import { templateFromWord, type NewTemplate } from '../state/manage';
 import { isCoin, LINK_COLORS, type LinkColor, normalizeCoin } from '../state/links';
 
 export type Command =
-  | { type: 'function'; kind: PanelKind; symbol: string | null; args: string[] }
+  | { type: 'function'; kind: PanelKind; symbol: string | null }
   | { type: 'symbol'; symbol: string }
   | { type: 'help' }
   | { type: 'layout'; name: string }
@@ -23,6 +23,8 @@ export type Command =
   | { type: 'import' }
   | { type: 'key' }
   | { type: 'logout' };
+
+export const TYPED_IN_FULL: ReadonlySet<Command['type']> = new Set(['logout', 'close-workspace']);
 
 export type ParseResult = { ok: true; command: Command } | { ok: false; error: string };
 
@@ -66,6 +68,10 @@ export function resolveCoin(token: string, ctx: ParseContext): string | null {
   if (!isCoin(token)) return null;
   if (ctx.coins === null || ctx.coins.size === 0) return normalizeCoin(token);
   return ctx.coins.get(token.toLowerCase()) ?? null;
+}
+
+export function listedCoin(token: string, ctx: ParseContext): string | null {
+  return ctx.coins?.get(token.toLowerCase()) ?? null;
 }
 
 export function linkFromWord(word: string): LinkColor | null | undefined {
@@ -145,8 +151,7 @@ function parseKeyword(word: Keyword, rest: string[]): ParseResult {
       return ok({ type: 'split', dir: dir === 'H' ? 'row' : 'col' });
     }
     case 'WALLET':
-      if (arg === undefined)
-        return ok({ type: 'function', kind: 'WALLET', symbol: null, args: [] });
+      if (arg === undefined) return ok({ type: 'function', kind: 'WALLET', symbol: null });
       if (extra.length > 0 || !ADDRESS.test(arg)) {
         return fail('A wallet address is 0x followed by 40 hex characters.');
       }
@@ -154,30 +159,44 @@ function parseKeyword(word: Keyword, rest: string[]): ParseResult {
   }
 }
 
-function functionCommand(kind: PanelKind, symbol: string | null, args: string[]): ParseResult {
+function functionCommand(
+  kind: PanelKind,
+  symbol: string | null,
+  extra: string[],
+  ctx: ParseContext,
+): ParseResult {
   const def = panelDef(kind);
   if (symbol !== null && !def.symbolScoped) {
     return fail(`${def.mnemonic} shows every coin; type ${def.mnemonic} without ${symbol}.`);
   }
-  return ok({ type: 'function', kind, symbol, args });
+  if (extra.length > 0) {
+    const coin = symbol === null && extra.length === 1 ? resolveCoin(extra[0]!, ctx) : null;
+    if (coin !== null && def.symbolScoped)
+      return fail(`Put the coin first: ${coin} ${def.mnemonic}.`);
+    const typed = symbol === null ? def.mnemonic : `${symbol} ${def.mnemonic}`;
+    return fail(`${typed} takes nothing after it; remove ${extra.join(' ')}.`);
+  }
+  return ok({ type: 'function', kind, symbol });
 }
 
 export function parseCommand(input: string, ctx: ParseContext): ParseResult {
   const tokens = tokenize(input);
   const [first, second, ...rest] = tokens;
   if (first === undefined) return fail('Type a coin, a function or HELP.');
+  const secondKind = second === undefined ? null : kindForMnemonic(second);
+  const listed = listedCoin(first, ctx);
+  if (listed !== null && secondKind) return functionCommand(secondKind, listed, rest, ctx);
   const upper = first.toUpperCase();
   if (Object.hasOwn(KEYWORDS, upper)) {
     return parseKeyword(upper as Keyword, tokens.slice(1));
   }
   const kind = kindForMnemonic(first);
-  if (kind) return functionCommand(kind, null, tokens.slice(1));
+  if (kind) return functionCommand(kind, null, tokens.slice(1), ctx);
   const symbol = resolveCoin(first, ctx);
   if (symbol === null) {
     return fail(`${first} is not a known coin or function. Type HELP for the list.`);
   }
   if (second === undefined) return ok({ type: 'symbol', symbol });
-  const secondKind = kindForMnemonic(second);
   if (!secondKind) return fail(`${second} is not a function. Type HELP for the list.`);
-  return functionCommand(secondKind, symbol, rest);
+  return functionCommand(secondKind, symbol, rest, ctx);
 }

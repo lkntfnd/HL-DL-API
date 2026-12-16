@@ -50,7 +50,8 @@
             {#each p.wallets as w, i (i)}
               {#if w.kind === 'address'}
                 <span class="wallet">
-                  <span class="role" title={w.role}>{ROLE[w.role]}</span>
+                  <span class="role" title={w.role} aria-hidden="true">{ROLE[w.role]}</span>
+                  <span class="visually-hidden">{w.role}</span>
                   <WalletCell
                     address={w.address}
                     identity={identities.get(w.address.toLowerCase()) ?? NO_IDENTITY}

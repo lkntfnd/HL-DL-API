@@ -18,6 +18,8 @@
 
   const cards = () => [...(group?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])];
 
+  $effect(() => () => previewTheme(null));
+
   function choose(id: string) {
     setTheme(id);
     announcement = `${themeName(id)} theme applied.`;
@@ -45,6 +47,14 @@
     const els = cards();
     const at = els.indexOf(document.activeElement as HTMLElement);
     if (at === -1) return;
+    if (e.key === 'Escape' && theme.preview !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      previewTheme(null);
+      announcement = `Preview cancelled. ${themeName(theme.id)} stays.`;
+      els.find((el) => el.dataset['themeId'] === theme.id)?.focus();
+      return;
+    }
     const step: Record<string, number> = {
       ArrowRight: 1,
       ArrowLeft: -1,
@@ -80,7 +90,7 @@
       class="card"
       data-theme-id={def.id}
       aria-checked={theme.id === def.id}
-      aria-label="{def.name}, {def.scheme}. {def.note}"
+      aria-label="{def.name}{theme.id === def.id ? ' IN USE' : ''}, {def.scheme}. {def.note}"
       tabindex={theme.id === def.id || (!list.some((t) => t.id === theme.id) && def === list[0])
         ? 0
         : -1}
@@ -128,6 +138,11 @@
   }
   .card:hover {
     border-color: var(--amber-dim);
+  }
+  @media (forced-colors: active) {
+    .card[aria-checked='true'] {
+      outline: 2px solid Highlight;
+    }
   }
   .card[aria-checked='true'] {
     padding: calc(var(--space-2) - 1px);

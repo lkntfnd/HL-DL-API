@@ -22,7 +22,8 @@
   let current = $state<SettingsSection>('appearance');
   let confirmReset = $state(false);
   let workspaceNote = $state('');
-  let resetTimer: ReturnType<typeof setTimeout> | null = null;
+  let jumping = false;
+  const SPY_SLACK_PX = 24;
 
   const sectionId = (id: SettingsSection) => `settings-${id}`;
 
@@ -30,7 +31,11 @@
     await tick();
     const section = document.getElementById(sectionId(id));
     // Scroll only this pane; scrollIntoView would also scroll the clipped workspace around it.
-    if (content && section) content.scrollTop = Math.max(0, section.offsetTop - 12);
+    if (content && section) {
+      const before = content.scrollTop;
+      content.scrollTop = Math.max(0, section.offsetTop - 12);
+      jumping = content.scrollTop !== before;
+    }
     if (focus) document.getElementById(`${sectionId(id)}-title`)?.focus({ preventScroll: true });
     current = id;
   }
@@ -42,15 +47,23 @@
     void go(target);
   });
 
-  /** The last section whose top has passed the upper third of the pane. */
+  /** The section at the top of the pane, or the last one once the pane is scrolled to the end. */
   function onscroll() {
     const root = content;
     if (!root) return;
-    const line = root.scrollTop + root.clientHeight / 3;
+    if (jumping) {
+      jumping = false;
+      return;
+    }
+    if (root.scrollTop + root.clientHeight >= root.scrollHeight - 2) {
+      current = SECTIONS.at(-1)!.id;
+      return;
+    }
+    const line = root.scrollTop + SPY_SLACK_PX;
     let at: SettingsSection = SECTIONS[0]!.id;
     for (const s of SECTIONS) {
       const el = document.getElementById(sectionId(s.id));
-      if (el && el.offsetTop <= line) at = s.id;
+      if (el && el.offsetTop - 12 <= line) at = s.id;
     }
     current = at;
   }
@@ -68,10 +81,8 @@
   function reset() {
     if (!confirmReset) {
       confirmReset = true;
-      resetTimer = setTimeout(() => (confirmReset = false), 5000);
       return;
     }
-    if (resetTimer) clearTimeout(resetTimer);
     confirmReset = false;
     workspaces.resetToPresets();
     workspaceNote = `Workspaces reset to the presets: ${presetNames}.`;
@@ -161,13 +172,18 @@
           <button type="button" class="settings-btn" onclick={pickWorkspaceFile}>
             Import file
           </button>
-          <button type="button" class="settings-btn" onclick={reset}>
+          <button
+            type="button"
+            class="settings-btn"
+            onclick={reset}
+            onblur={() => (confirmReset = false)}
+          >
             {confirmReset ? 'Confirm: replace all with presets' : 'Reset to presets'}
           </button>
         </div>
         <p class="settings-help" role="status">
           {confirmReset
-            ? `Reset replaces all ${workspaces.workspaces.length} workspaces with the presets: ${presetNames}. Export first to keep them.`
+            ? `Reset replaces all ${workspaces.workspaces.length} workspaces with the presets: ${presetNames}. Press again to confirm; moving away cancels. Export first to keep them.`
             : workspaceNote}
         </p>
       </section>
@@ -274,7 +290,7 @@
   .content {
     position: relative;
     overflow: auto;
-    padding: var(--space-5) var(--space-7) 40vh;
+    padding: var(--space-5) var(--space-7) var(--space-7);
     scroll-padding-top: var(--space-5);
   }
   section + section {
@@ -290,8 +306,14 @@
     font-size: var(--fs-4);
     font-weight: 700;
   }
-  h3:focus-visible {
-    outline-offset: 2px;
+  h3:focus {
+    outline: none;
+  }
+  @media (forced-colors: active) {
+    nav a[aria-current] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
   @media (max-width: 899px) {
     .layout {
@@ -306,12 +328,13 @@
     }
     ul {
       display: flex;
+      flex-wrap: wrap;
     }
     nav a {
       white-space: nowrap;
     }
     .content {
-      padding: var(--space-5) var(--space-4) 40vh;
+      padding: var(--space-5) var(--space-4) var(--space-7);
     }
   }
 </style>

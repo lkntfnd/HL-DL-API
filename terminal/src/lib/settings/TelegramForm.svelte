@@ -10,6 +10,7 @@
   } from '../api/notify';
   import ActionNote from './ActionNote.svelte';
   import { attempt, IDLE, notifySettings, type ActionState } from './notify.svelte';
+  import { tick } from 'svelte';
   import './settings.css';
 
   let { config }: { config: NotifyConfig } = $props();
@@ -22,13 +23,13 @@
   let action = $state<ActionState>(IDLE);
   let confirmRemove = $state(false);
   let tried = $state(false);
-  let removeTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect.pre(() => {
     if (chatId === '' && tg.chat_id) chatId = tg.chat_id;
   });
 
   const busy = $derived(action.phase === 'busy');
+  const locked = $derived(!config.editable);
   const tokenError = $derived(
     token !== '' && !PATTERNS.botToken.test(token.trim())
       ? 'A bot token is digits, a colon, then 30 to 64 letters, digits, _ or -.'
@@ -51,7 +52,13 @@
     return list;
   });
 
+  async function focusFirstError() {
+    await tick();
+    document.getElementById(tokenError ? 'tg-token' : 'tg-chat')?.focus();
+  }
+
   async function discover() {
+    if (busy || locked) return;
     tried = false;
     if (token.trim() === '' || !PATTERNS.botToken.test(token.trim())) {
       action = { phase: 'failed', message: 'Paste a valid bot token, then press Find my chat.' };
@@ -74,8 +81,13 @@
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
+    if (busy || locked) return;
     tried = true;
-    if (tokenError || chatError) return;
+    if (tokenError || chatError) {
+      action = { phase: 'failed', message: 'Fix the marked field.' };
+      void focusFirstError();
+      return;
+    }
     const saved = await attempt(
       'Saving',
       (s) => (action = s),
@@ -90,6 +102,11 @@
   }
 
   async function test() {
+    if (busy || locked) return;
+    if (!tg.configured) {
+      action = { phase: 'failed', message: 'Save a bot token and chat first, then send a test.' };
+      return;
+    }
     await attempt(
       'Sending a test message',
       (s) => (action = s),
@@ -102,12 +119,12 @@
   }
 
   async function remove() {
+    if (busy || locked) return;
     if (!confirmRemove) {
       confirmRemove = true;
-      removeTimer = setTimeout(() => (confirmRemove = false), 5000);
+      action = { phase: 'idle' };
       return;
     }
-    if (removeTimer) clearTimeout(removeTimer);
     confirmRemove = false;
     const cleared = await attempt(
       'Removing',
@@ -119,12 +136,14 @@
     chatId = '';
     chats = null;
     notifySettings.accept(cleared);
+    await tick();
+    document.getElementById('tg-token')?.focus();
   }
 </script>
 
 <form class="settings-form" aria-labelledby="tg-title" onsubmit={save} novalidate>
-  <h3 id="tg-title" class="title">Telegram</h3>
-  <p class="settings-state" role="status">
+  <h4 id="tg-title" class="title">Telegram</h4>
+  <p class="settings-state">
     {#if tg.configured}
       <b>Connected</b> to chat {tg.chat_id ?? 'unknown'} through @{tg.bot_username ?? 'unknown'},
       token ending {tg.token_hint ?? '????'}.
@@ -143,7 +162,7 @@
   </ol>
   <div class="settings-field">
     <label for="tg-token">
-      Bot token{tg.configured ? ' (leave empty to keep the saved one)' : ''}
+      Bot token{tg.configured ? ' (leave empty to keep the saved one)' : ' (required)'}
     </label>
     <input
       id="tg-token"
@@ -151,6 +170,8 @@
       type="password"
       autocomplete="off"
       spellcheck="false"
+      aria-required={!tg.configured}
+      readonly={locked}
       placeholder={tg.configured ? `Saved, ending ${tg.token_hint ?? '????'}` : '123456789:AA...'}
       aria-invalid={tokenError !== null}
       aria-describedby={tokenError ? 'tg-token-error' : undefined}
@@ -159,17 +180,19 @@
     {#if tokenError}<p class="settings-error" id="tg-token-error">{tokenError}</p>{/if}
   </div>
   <div class="settings-actions">
-    <button type="button" class="settings-btn" disabled={busy} onclick={discover}>
+    <button type="button" class="settings-btn" aria-disabled={busy || locked} onclick={discover}>
       Find my chat
     </button>
     {#if botName}<span class="settings-help">Bot @{botName}</span>{/if}
   </div>
   <div class="settings-field">
     {#if chatOptions.length > 0}
-      <label for="tg-chat">Chat</label>
+      <label for="tg-chat">Chat (required)</label>
       <select
         id="tg-chat"
         class="settings-select"
+        aria-required="true"
+        aria-disabled={locked}
         aria-invalid={chatError !== null}
         aria-describedby={chatError ? 'tg-chat-error' : undefined}
         bind:value={chatId}
@@ -182,13 +205,14 @@
         {/each}
       </select>
     {:else}
-      <label for="tg-chat">Chat ID</label>
+      <label for="tg-chat">Chat ID (required)</label>
       <input
         id="tg-chat"
         class="settings-input"
         type="text"
-        inputmode="numeric"
         autocomplete="off"
+        aria-required="true"
+        readonly={locked}
         placeholder="Filled by Find my chat"
         aria-invalid={chatError !== null}
         aria-describedby={chatError ? 'tg-chat-error' : undefined}
@@ -198,17 +222,38 @@
     {#if chatError}<p class="settings-error" id="tg-chat-error">{chatError}</p>{/if}
   </div>
   <div class="settings-actions">
-    <button type="submit" class="settings-btn primary" disabled={busy}>Save</button>
-    <button type="button" class="settings-btn" disabled={busy || !tg.configured} onclick={test}>
+    <button type="submit" class="settings-btn primary" aria-disabled={busy || locked}>Save</button>
+    <button
+      type="button"
+      class="settings-btn"
+      aria-disabled={busy || locked || !tg.configured}
+      aria-describedby={tg.configured ? undefined : 'tg-test-hint'}
+      onclick={test}
+    >
       Send test
     </button>
     {#if tg.configured}
-      <button type="button" class="settings-btn" disabled={busy} onclick={remove}>
+      <button
+        type="button"
+        class="settings-btn"
+        aria-disabled={busy || locked}
+        onclick={remove}
+        onblur={() => (confirmRemove = false)}
+      >
         {confirmRemove ? 'Confirm remove' : 'Remove'}
       </button>
+    {:else}
+      <span class="settings-help" id="tg-test-hint">Send test works once Telegram is saved.</span>
     {/if}
   </div>
-  <ActionNote state={action} />
+  <ActionNote
+    state={confirmRemove
+      ? {
+          phase: 'ask',
+          message: 'Press Confirm remove to delete the saved bot token. Moving away cancels.',
+        }
+      : action}
+  />
 </form>
 
 <style>

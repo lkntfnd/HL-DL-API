@@ -22,7 +22,8 @@ export function heatScale(maxUsd: number): HeatScale {
   };
 }
 
-export const BAND_ALPHA_MIN = 0.06;
+// High enough that the weakest band still reads over the panel; low enough that candles show through the strongest.
+export const BAND_ALPHA_MIN = 0.1;
 export const BAND_ALPHA_MAX = 0.6;
 
 // Geometric so weak levels recede and clusters stand out.

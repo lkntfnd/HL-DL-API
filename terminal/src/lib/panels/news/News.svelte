@@ -10,7 +10,12 @@
   import type { PanelProps } from '../define';
   import { resourceState, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
-  import { HeldList, ScrollPin } from '../_feeds/scroll-pin.svelte';
+  import {
+    countLabel,
+    HeldList,
+    ScrollPin,
+    ThrottledAnnouncement,
+  } from '../_feeds/scroll-pin.svelte';
   import Segmented from '../_market/Segmented.svelte';
   import { rowTarget } from '../_positions/table';
   import '../toolbar.css';
@@ -48,7 +53,7 @@
   });
 
   const all = $derived(mergeNews(feed.data ?? [], live));
-  const pin = new ScrollPin();
+  const pin = new ScrollPin('calc(var(--bar-h) + max(var(--row-h), 24px))');
   const held = new HeldList(
     () => all,
     (i) => i.id,
@@ -57,6 +62,10 @@
   const filter = $derived({ category, text });
   const items = $derived(filterNews(held.shown, filter));
   const fresh = $derived(filterNews(held.fresh, filter).length);
+  const announcement = new ThrottledAnnouncement(
+    () => fresh,
+    (n) => countLabel(n, 'headline', 'headlines'),
+  );
 
   let activeId = $state<string | null>(null);
   const activeIndex = $derived(
@@ -73,6 +82,12 @@
     activeId = item.id;
     await tick();
     list?.querySelector<HTMLElement>(`a[data-id="${CSS.escape(item.id)}"]`)?.focus();
+  }
+
+  async function showFresh() {
+    held.release();
+    await tick();
+    list?.querySelector<HTMLElement>('a')?.focus();
   }
 
   function onItemKey(e: KeyboardEvent, index: number) {
@@ -128,7 +143,7 @@
         <span class="count" data-fit="1">{items.length} of {all.length}</span>
       </div>
       {#if fresh > 0}
-        <button type="button" class="fresh" onclick={() => held.release()}>
+        <button type="button" class="fresh" onclick={showFresh}>
           {fresh} new {fresh === 1 ? 'headline' : 'headlines'}. Show them
         </button>
       {/if}
@@ -139,37 +154,36 @@
             : `No ${category === 'all' ? '' : `${category} `}headlines yet.`}
         </p>
       {:else}
-        <ol bind:this={list} aria-label="Headlines, newest first">
+        <ol bind:this={list} role="list" aria-label="Headlines, newest first">
           {#each items as item, i (item.id)}
-            <li>
-              <div class="meta">
-                <time datetime={isoTime(item.published)} title="{utcDateTime(item.published)} UTC">
-                  {age(item.published, clock.now)}
-                </time>
-                <span class="source">{item.source}</span>
+            <li class:tagged={category === 'all'}>
+              <time datetime={isoTime(item.published)} title="{utcDateTime(item.published)} UTC">
+                {age(item.published, clock.now)}
+              </time>
+              <span class="source">{item.source}</span>
+              {#if category === 'all'}
                 <span class="cat">{item.category === 'crypto' ? 'CRYPTO' : 'MARKETS'}</span>
-              </div>
+              {/if}
               <a
                 href={item.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 data-id={item.id}
                 tabindex={i === activeIndex ? 0 : -1}
+                aria-describedby={item.summary ? `${panel.id}-sum-${i}` : undefined}
                 onkeydown={(e) => onItemKey(e, i)}
                 onfocus={() => (activeId = item.id)}
               >
                 {item.title}<span class="visually-hidden">, {item.source}, opens in a new tab</span>
               </a>
               {#if item.summary}
-                <p class="summary">{item.summary}</p>
+                <p class="summary" id="{panel.id}-sum-{i}">{item.summary}</p>
               {/if}
             </li>
           {/each}
         </ol>
       {/if}
-      <p class="visually-hidden" role="status">
-        {fresh > 0 ? `${fresh} new headlines above` : ''}
-      </p>
+      <p class="visually-hidden" role="status">{announcement.text}</p>
     </div>
   {/snippet}
 </PanelFrame>
@@ -217,34 +231,43 @@
   }
   li {
     display: grid;
-    gap: var(--space-1);
-    padding: var(--space-3) var(--space-4);
+    grid-template-columns: 5ch minmax(0, 16ch) minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: var(--space-4);
+    min-height: var(--row-h);
+    padding: 0 var(--space-4);
     border-bottom: 1px solid var(--rule);
+    font-size: var(--fs-2);
   }
-  li:hover {
+  li.tagged {
+    grid-template-columns: 5ch minmax(0, 16ch) 7ch minmax(0, 1fr);
+  }
+  li:hover,
+  li:focus-within {
     background: var(--panel-raised);
   }
-  .meta {
-    display: flex;
-    gap: var(--space-4);
-    font-size: var(--fs-1);
-    color: var(--text-3);
-    white-space: nowrap;
-    overflow: hidden;
-  }
   time {
-    min-width: 4ch;
     color: var(--amber);
+    white-space: nowrap;
   }
-  .source {
-    color: var(--text-2);
+  .source,
+  .cat {
+    color: var(--text-3);
+    font-size: var(--fs-1);
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .source {
+    color: var(--text-2);
+  }
   a {
+    display: block;
     color: var(--text);
     text-decoration: none;
-    max-width: 90ch;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   a:hover {
     color: var(--amber);
@@ -255,14 +278,24 @@
     color: var(--text-2);
   }
   a:focus-visible {
-    outline-offset: 1px;
+    outline-offset: -1px;
   }
   .summary {
+    grid-column: 1 / -1;
     max-width: 90ch;
-    font-size: var(--fs-2);
+    padding-bottom: var(--space-2);
     color: var(--text-2);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+  }
+  /* Clipped, not hidden, so the text stays in the accessibility tree for aria-describedby. */
+  li:not(:hover, :focus-within) .summary {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 </style>

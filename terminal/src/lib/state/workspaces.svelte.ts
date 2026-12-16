@@ -36,6 +36,7 @@ import {
 const STORAGE_KEY = 'hldl.workspaces';
 const SAVE_DELAY_MS = 300;
 const UNDO_MS = 10_000;
+const NOTICE_MS = 15_000;
 
 class WorkspaceStore {
   workspaces = $state.raw<Workspace[]>(defaultWorkspaces());
@@ -43,7 +44,7 @@ class WorkspaceStore {
   notice = $state<string | null>(null);
   undoable = $state(false);
   #closed: Removed | null = null;
-  #undoTimer: ReturnType<typeof setTimeout> | null = null;
+  #noticeTimer: ReturnType<typeof setTimeout> | null = null;
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   get active(): Workspace {
@@ -55,8 +56,7 @@ class WorkspaceStore {
     try {
       raw = window.localStorage.getItem(STORAGE_KEY);
     } catch {
-      this.notice =
-        'This browser blocks local storage; workspace changes last until the tab closes.';
+      this.say('This browser blocks local storage; workspace changes last until the tab closes.');
       return;
     }
     if (raw === null) return;
@@ -67,7 +67,7 @@ class WorkspaceStore {
       parsed = null;
     }
     if (!parsed) {
-      this.notice = 'Saved workspaces could not be read, so the presets were loaded.';
+      this.say('Saved workspaces could not be read, so the presets were loaded.');
       return;
     }
     this.workspaces = parsed.workspaces;
@@ -86,7 +86,7 @@ class WorkspaceStore {
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
       } catch {
-        this.notice = 'Workspaces could not be saved: local storage is full or blocked.';
+        this.say('Workspaces could not be saved: local storage is full or blocked.');
       }
     }, SAVE_DELAY_MS);
   }
@@ -176,7 +176,7 @@ class WorkspaceStore {
 
   /** Replaces every workspace with the presets. */
   resetToPresets(): void {
-    this.#clearUndo();
+    this.dismissNotice();
     this.workspaces = defaultWorkspaces();
     this.activeId = this.workspaces[0]!.id;
     this.#save();
@@ -195,10 +195,7 @@ class WorkspaceStore {
     if (!removed.ok) return removed.error;
     this.workspaces = removed.workspaces;
     this.activeId = removed.activeId;
-    this.#closed = removed.removed;
-    this.undoable = true;
-    this.notice = `Closed workspace ${removed.removed.workspace.name}.`;
-    this.#armUndo();
+    this.#show(`Closed workspace ${removed.removed.workspace.name}.`, removed.removed);
     this.#save();
     return null;
   }
@@ -209,40 +206,37 @@ class WorkspaceStore {
     if (!closed) return null;
     const restored = restoreWorkspace(this.workspaces, this.activeId, closed, Date.now());
     if (!restored.ok) {
-      this.#clearUndo();
-      this.notice = restored.error;
+      this.say(restored.error);
       return null;
     }
     const before = new Set(this.workspaces.map((w) => w.id));
     this.workspaces = restored.workspaces;
     this.activeId = restored.activeId;
-    this.#clearUndo();
-    this.notice = `Restored workspace ${closed.workspace.name}.`;
+    this.say(`Restored workspace ${closed.workspace.name}.`);
     this.#save();
     return restored.workspaces.find((w) => !before.has(w.id))?.id ?? null;
   }
 
-  pauseUndo(): void {
-    if (this.#undoTimer !== null) clearTimeout(this.#undoTimer);
-    this.#undoTimer = null;
+  /** Holds the notice (and its undo window) while the pointer or focus is on it. */
+  pauseNotice(): void {
+    if (this.#noticeTimer !== null) clearTimeout(this.#noticeTimer);
+    this.#noticeTimer = null;
   }
 
-  resumeUndo(): void {
-    if (this.undoable) this.#armUndo();
+  resumeNotice(): void {
+    if (this.notice !== null) this.#arm();
   }
 
-  #armUndo(): void {
-    this.pauseUndo();
-    this.#undoTimer = setTimeout(() => {
-      this.#clearUndo();
-      this.notice = null;
-    }, UNDO_MS);
+  #show(message: string, closed: Removed | null = null): void {
+    this.#closed = closed;
+    this.undoable = closed !== null;
+    this.notice = message;
+    this.#arm();
   }
 
-  #clearUndo(): void {
-    this.pauseUndo();
-    this.#closed = null;
-    this.undoable = false;
+  #arm(): void {
+    this.pauseNotice();
+    this.#noticeTimer = setTimeout(() => this.dismissNotice(), this.undoable ? UNDO_MS : NOTICE_MS);
   }
 
   /** Moves a workspace to `to`; returns its new index, or -1 when it does not exist. */
@@ -285,12 +279,13 @@ class WorkspaceStore {
   }
 
   say(message: string): void {
-    this.#clearUndo();
-    this.notice = message;
+    this.#show(message);
   }
 
   dismissNotice(): void {
-    this.#clearUndo();
+    this.pauseNotice();
+    this.#closed = null;
+    this.undoable = false;
     this.notice = null;
   }
 }

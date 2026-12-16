@@ -5,12 +5,15 @@
   import { useResource } from '../data/resource.svelte';
   import { age } from '../format';
   import { workspaces } from '../state/workspaces.svelte';
-  import { feedStatuses, outageText } from './health';
+  import { feedStatuses, outageSummary, outageText } from './health';
   import { ui } from './ui.svelte';
 
   const status = useResource(() => ({ endpoint: '/api/status.json' }), { everyMs: 15_000 });
   const health = useResource(() => ({ endpoint: '/health' }), { everyMs: 10_000 });
-  const outages = $derived(outageText(feedStatuses(health.data?.feeds ?? [], clock.now)));
+  const feeds = $derived(feedStatuses(health.data?.feeds ?? [], clock.now));
+  const outages = $derived(outageText(feeds));
+  const outageShort = $derived(outageSummary(feeds));
+  let openDetail = $state<'stream' | 'feeds' | null>(null);
 
   const streamText = $derived.by(() => {
     const s = stream.status;
@@ -20,13 +23,16 @@
       case 'connecting':
         return 'STREAM CONNECTING';
       case 'open':
-        return `STREAM LIVE ${s.topics.join(',').toUpperCase()}`;
+        return `STREAM LIVE ${s.topics.length} ${s.topics.length === 1 ? 'TOPIC' : 'TOPICS'}`;
       case 'waiting':
         return `STREAM RETRY ${Math.max(0, Math.ceil((s.until - clock.now) / 1000))}s: ${s.reason}`;
       case 'unauthorized':
         return 'STREAM REFUSED: key not accepted';
     }
   });
+  const streamDetail = $derived(
+    stream.status.phase === 'open' ? stream.status.topics.join(', ').toUpperCase() : null,
+  );
   const streamTone = $derived(
     stream.status.phase === 'open' ? 'ok' : stream.status.phase === 'idle' ? 'quiet' : 'warn',
   );
@@ -44,10 +50,37 @@
   });
 </script>
 
+{#snippet disclosure(id: 'stream' | 'feeds', short: string, full: string | null, tone: string)}
+  {#if full}
+    <span class="item shrink">
+      <button
+        type="button"
+        class="disclose"
+        data-tone={tone}
+        aria-expanded={openDetail === id}
+        aria-controls="status-{id}"
+        onclick={() => (openDetail = openDetail === id ? null : id)}
+        onblur={() => (openDetail = null)}
+        onkeydown={(e) => {
+          if (e.key === 'Escape' && openDetail === id) {
+            e.stopPropagation();
+            openDetail = null;
+          }
+        }}
+      >
+        {short}
+      </button>
+      <span id="status-{id}" class="detail" hidden={openDetail !== id}>{full}</span>
+    </span>
+  {:else}
+    <span class="item shrink" data-tone={tone}>{short}</span>
+  {/if}
+{/snippet}
+
 <footer class="status-line">
-  <span class="item" data-tone={streamTone}>{streamText}</span>
-  {#if outages}
-    <span class="item" data-tone="warn">{outages}</span>
+  {@render disclosure('stream', streamText, streamDetail, streamTone)}
+  {#if outages && outageShort}
+    {@render disclosure('feeds', outageShort, outages, 'warn')}
   {/if}
   <span class="item">{stream.eventsPerSecond.toFixed(1)} EV/S</span>
   <span class="item">
@@ -64,10 +97,10 @@
     class="item notice"
     data-tone="warn"
     role="status"
-    onmouseenter={() => workspaces.pauseUndo()}
-    onmouseleave={() => workspaces.resumeUndo()}
-    onfocusin={() => workspaces.pauseUndo()}
-    onfocusout={() => workspaces.resumeUndo()}
+    onmouseenter={() => workspaces.pauseNotice()}
+    onmouseleave={() => workspaces.resumeNotice()}
+    onfocusin={() => workspaces.pauseNotice()}
+    onfocusout={() => workspaces.resumeNotice()}
   >
     {#if workspaces.notice}
       {workspaces.notice}
@@ -97,6 +130,7 @@
 
 <style>
   .status-line {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--space-6);
@@ -107,7 +141,40 @@
     color: var(--text-2);
     font-size: var(--fs-2);
     white-space: nowrap;
+  }
+  .item {
+    flex: 0 0 auto;
+  }
+  .shrink,
+  .notice {
+    flex: 0 1 auto;
+    min-width: 0;
     overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .disclose {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    font: inherit;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .detail {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    right: 0;
+    z-index: var(--z-listbox);
+    padding: var(--space-2) var(--space-4);
+    background: var(--panel-raised);
+    border-top: 1px solid var(--rule-strong);
+    color: var(--text);
+    white-space: normal;
+  }
+  .detail[hidden] {
+    display: none;
   }
   .attribution {
     margin-left: auto;
@@ -120,10 +187,10 @@
     text-decoration: underline;
     text-underline-offset: 3px;
   }
-  .item[data-tone='ok'] {
+  [data-tone='ok'] {
     color: var(--amber);
   }
-  .item[data-tone='warn'] {
+  [data-tone='warn'] {
     color: var(--text);
     text-decoration: underline;
     text-decoration-color: var(--amber);
@@ -159,6 +226,10 @@
       row-gap: 0;
       height: auto;
       min-height: max(var(--bar-h), 24px);
+    }
+    .notice {
+      flex: 1 1 100%;
+      white-space: normal;
     }
   }
 </style>

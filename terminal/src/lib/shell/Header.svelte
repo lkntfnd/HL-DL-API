@@ -53,7 +53,7 @@
 <style>
   .header {
     display: grid;
-    grid-template-columns: minmax(20rem, 1fr) minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(20rem, 1fr) minmax(0, max-content) auto auto;
     align-items: stretch;
     gap: var(--space-5);
     height: calc(var(--bar-h) + 6px);
@@ -63,6 +63,9 @@
   }
   .command-slot {
     min-width: 0;
+  }
+  .header > :global(.tabbar) {
+    max-width: 55vw;
   }
   .clock {
     display: flex;
@@ -107,6 +110,7 @@
     .command-slot,
     .header > :global(.tabbar) {
       grid-column: 1 / -1;
+      max-width: none;
     }
     .clock {
       grid-column: 1;

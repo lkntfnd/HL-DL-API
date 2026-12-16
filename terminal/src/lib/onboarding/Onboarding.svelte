@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import ThemeGallery from '../settings/ThemeGallery.svelte';
+  import { modal } from '../shell/modal';
   import { ui, type SettingsSection } from '../shell/ui.svelte';
   import { writePrefs } from '../state/prefs';
   import { workspaces } from '../state/workspaces.svelte';
@@ -15,8 +16,10 @@
   ];
 
   let heading = $state<HTMLElement>();
+  let opener: Element | null = null;
 
   onMount(() => {
+    opener = document.activeElement;
     heading?.focus();
   });
 
@@ -28,7 +31,9 @@
       return;
     }
     await tick();
-    ui.focusPanel(workspaces.active.focused);
+    if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected)
+      opener.focus();
+    else ui.focusPanel(workspaces.active.focused);
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -42,10 +47,11 @@
 <div
   class="sheet"
   role="dialog"
-  aria-modal="false"
+  aria-modal="true"
   aria-labelledby="onboarding-title"
   tabindex="-1"
   {onkeydown}
+  {@attach modal}
 >
   <header>
     <h2 id="onboarding-title" tabindex="-1" bind:this={heading}>Set up the terminal</h2>
@@ -120,8 +126,8 @@
     align-items: center;
     padding-left: var(--space-4);
   }
-  h2:focus-visible {
-    outline-color: var(--on-amber);
+  h2:focus {
+    outline: none;
   }
   header button {
     padding: 0 var(--space-5);

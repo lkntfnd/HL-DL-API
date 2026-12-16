@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{extract::State, response::Response};
-use hldl_core::{Coin, ProfileRow, Window, now_ms};
+use hldl_core::{Coin, Millis, ProfileRow, Window, now_ms};
 use serde::{Deserialize, Serialize};
 
 use super::cached_view;
@@ -27,6 +27,7 @@ struct VolumeProfile {
     window: &'static str,
     mark: Option<f64>,
     bucket_size: f64,
+    covered_from: Option<Millis>,
     rows: Vec<ProfileRow>,
 }
 
@@ -64,6 +65,7 @@ pub async fn volume_profile(
             window: window.label(),
             mark,
             bucket_size: profile.bucket_size,
+            covered_from: profile.covered_from,
             rows: profile.rows,
         })
     })

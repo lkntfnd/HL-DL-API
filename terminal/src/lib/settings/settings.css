@@ -65,10 +65,11 @@
 }
 
 .settings-input:disabled,
-.settings-select:disabled {
+.settings-input:read-only,
+.settings-select:disabled,
+.settings-select[aria-disabled='true'] {
   color: var(--text-3);
   border-style: dotted;
-  cursor: not-allowed;
 }
 
 .settings-actions {
@@ -87,7 +88,7 @@
   font-weight: 700;
 }
 
-.settings-btn:hover:not(:disabled) {
+.settings-btn:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--amber);
   color: var(--amber);
 }
@@ -98,13 +99,13 @@
   color: var(--on-amber);
 }
 
-.settings-btn.primary:hover:not(:disabled) {
+.settings-btn.primary:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--amber-hover);
   border-color: var(--amber-hover);
   color: var(--on-amber);
 }
 
-.settings-btn.primary:active:not(:disabled) {
+.settings-btn.primary:active:not(:disabled, [aria-disabled='true']) {
   background: var(--amber-pressed);
 }
 
@@ -113,12 +114,14 @@
   outline-offset: 1px;
 }
 
-.settings-btn:disabled {
+.settings-btn:disabled,
+.settings-btn[aria-disabled='true'] {
   color: var(--text-3);
   border-style: dotted;
 }
 
-.settings-btn.primary:disabled {
+.settings-btn.primary:disabled,
+.settings-btn.primary[aria-disabled='true'] {
   background: transparent;
   border-color: var(--rule-strong);
 }

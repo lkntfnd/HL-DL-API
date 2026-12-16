@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkRegistry } from '../panels/registry';
 import { leaf, split } from './layout';
-import { defaultWorkspaces, findPreset, presetWorkspace, shortName } from './presets';
+import { defaultWorkspaces, findPreset, presetWorkspace, shortName, shortNames } from './presets';
 import {
   addPanel,
   closePanel,
@@ -276,6 +276,13 @@ describe('presets', () => {
       'NWS',
     ]);
     expect(shortName('my desk')).toBe('MYD');
+    expect(shortNames(['Main', 'Main 2', 'Liquidations', 'Liq desk', 'Main'])).toEqual([
+      'MAI',
+      'MA2',
+      'LIQ',
+      'LI2',
+      'MA3',
+    ]);
   });
 
   it('finds presets by key or display name', () => {

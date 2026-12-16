@@ -49,6 +49,8 @@ type Handler<E extends StreamEventName> = (data: StreamEventMap[E]) => void;
 const POLICY = { baseMs: 1_000, maxMs: 30_000 };
 const TOPIC_DEBOUNCE_MS = 250;
 const SILENCE_LIMIT_MS = 45_000;
+/** One id per tab: the server lets a tab's new stream take over its old one's slot at once. */
+const CLIENT_ID = crypto.randomUUID().replaceAll('-', '');
 
 export class StreamHub {
   status = $state.raw<StreamStatus>({ phase: 'idle' });
@@ -144,12 +146,15 @@ export class StreamHub {
     };
     try {
       resetSilence();
-      const response = await fetch(buildUrl('/api/stream', { query: { topics } }), {
-        headers: { Accept: 'text/event-stream', ...authHeaders() },
-        signal: controller.signal,
-        credentials: 'omit',
-        cache: 'no-store',
-      });
+      const response = await fetch(
+        buildUrl('/api/stream', { query: { topics, client: CLIENT_ID } }),
+        {
+          headers: { Accept: 'text/event-stream', ...authHeaders() },
+          signal: controller.signal,
+          credentials: 'omit',
+          cache: 'no-store',
+        },
+      );
       if (!response.ok || !response.body) {
         const error = await errorFromResponse(response);
         if (response.status === 401) {

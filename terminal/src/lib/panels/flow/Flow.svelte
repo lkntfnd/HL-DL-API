@@ -226,7 +226,7 @@
     min-height: 0;
   }
   .plot:focus-visible {
-    outline: 1px solid var(--amber);
-    outline-offset: -1px;
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
 </style>

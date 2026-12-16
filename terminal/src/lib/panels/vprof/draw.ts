@@ -8,7 +8,9 @@ const PAD_BOTTOM = 18;
 const PAD_RIGHT = 40;
 const VA_STRIP = 3;
 const FONT_PX = 11;
-const DIM_ALPHA = 0.4;
+// Outside the value area, still at least 3:1 against the panel in every theme.
+const DIM_ALPHA = 0.7;
+const HATCH_PX = 4;
 
 export interface Geometry {
   plot: Plot;
@@ -82,6 +84,7 @@ export function drawProfile(
     ctx.fillStyle = p.down;
     ctx.fillRect(g.left + 2 + buyLen, y, len - buyLen, inner);
     ctx.globalAlpha = 1;
+    hatch(ctx, g.left + 2 + buyLen, y, len - buyLen, inner, p.panel);
     if (i === stats.poc) {
       ctx.strokeStyle = p.amber;
       ctx.lineWidth = 1;
@@ -151,4 +154,30 @@ export function drawProfile(
     ctx.textAlign = 'right';
     ctx.fillText(usd(stats.maxRow), g.right, axisY);
   }
+}
+
+// Diagonal stripes mark sell volume, so buy and sell differ by more than hue.
+function hatch(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color: string,
+): void {
+  if (w < 2 || h < 2) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const start = Math.floor((x - h) / HATCH_PX) * HATCH_PX;
+  for (let sx = start; sx < x + w; sx += HATCH_PX) {
+    ctx.moveTo(sx, y + h);
+    ctx.lineTo(sx + h, y);
+  }
+  ctx.stroke();
+  ctx.restore();
 }

@@ -10,6 +10,7 @@ export type ActionState =
   | { phase: 'idle' }
   | { phase: 'busy'; what: string }
   | { phase: 'done'; message: string }
+  | { phase: 'ask'; message: string }
   | { phase: 'failed'; message: string };
 
 export const IDLE: ActionState = { phase: 'idle' };
