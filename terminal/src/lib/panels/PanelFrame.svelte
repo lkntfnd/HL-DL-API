@@ -9,6 +9,7 @@
   import type { PanelInstance } from '../state/workspace';
   import { workspaces } from '../state/workspaces.svelte';
   import { ui } from '../shell/ui.svelte';
+  import { fit } from '../ui/fit';
   import Icon from '../ui/Icon.svelte';
   import type { BodyState } from './frame';
   import { panelDef } from './registry';
@@ -21,6 +22,7 @@
     body: BodyState;
     updated?: number | null;
     stale?: boolean;
+    /** Title-bar controls. Items may drop whole with data-fit from 2 up; step 1 is the frame's own status. */
     controls?: Snippet;
     children?: Snippet;
   }
@@ -146,7 +148,7 @@
   onpointerdowncapture={() => workspaces.focus(panel.id)}
   onfocusin={() => workspaces.focus(panel.id)}
 >
-  <header class="bar" class:flashing>
+  <header class="bar" class:flashing {@attach fit}>
     <h2 id={titleId} title="{def.mnemonic} {def.title}">
       <span class="mnemonic">{def.mnemonic}</span>
       <span class="title">{def.title}</span>
@@ -167,9 +169,15 @@
       {panel.link ? LINK_LETTER[panel.link] : '-'}
     </button>
     {#if controls}
-      <div class="controls">{@render controls()}</div>
+      <div class="controls" data-fit-box>{@render controls()}</div>
     {/if}
-    <span class="status" data-tone={status.tone}>{status.text}</span>
+    <span
+      class="status"
+      data-tone={status.tone}
+      data-fit={status.tone === 'ok' || status.tone === 'quiet' ? 1 : undefined}
+    >
+      {status.text}
+    </span>
     <div class="actions">
       <button
         type="button"
@@ -378,6 +386,9 @@
   .actions {
     display: flex;
     height: 100%;
+  }
+  .status:global([data-fit-hidden]) + .actions {
+    margin-left: auto;
   }
   .actions button {
     width: max(var(--bar-h), 24px);

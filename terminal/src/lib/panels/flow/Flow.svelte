@@ -6,6 +6,7 @@
   import type { PanelProps } from '../define';
   import { resourceState, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
+  import { fit } from '../../ui/fit';
   import { CURSOR_KEYS } from '../_market/cursor';
   import Segmented from '../_market/Segmented.svelte';
   import {
@@ -109,11 +110,12 @@
       value={flowWindow}
       options={WINDOW_OPTIONS}
       onchange={(v) => workspaces.updateSettings(panel.id, { window: v })}
+      fit={2}
     />
   {/snippet}
   {#snippet children()}
     <div class="layout">
-      <div class="readout">
+      <div class="readout" {@attach fit}>
         {#if hover}
           <span class="when">{utcDateTime(hover.time * 1000).slice(5, 16)}</span>
           <span><b>DELTA</b>{signedUsd(hover.delta)}</span>
@@ -122,10 +124,11 @@
           <span><b>BUY</b>{usd(flow.buy_usd)}</span>
           <span><b>SELL</b>{usd(flow.sell_usd)}</span>
           <span><b>NET</b>{signedUsd(flow.net_usd)}</span>
-          <span><b>IMB</b>{signedPercent(flow.imbalance * 100, 1)}</span>
+          <span data-fit="3"><b>IMB</b>{signedPercent(flow.imbalance * 100, 1)}</span>
           {#if share !== null}
             <span
               class="split"
+              data-fit="2"
               role="img"
               aria-label="Buys {Math.round(share * 100)} percent, sells {Math.round(
                 (1 - share) * 100,
@@ -138,7 +141,7 @@
         {:else}
           <span class="dim">No {flowWindow} flow summary for {symbol} yet.</span>
         {/if}
-        <span class="dim key">LINE CVD · BARS NET PER MINUTE</span>
+        <span class="dim key" data-fit="1">LINE CVD · BARS NET PER MINUTE</span>
       </div>
       <div
         class="plot"
@@ -179,6 +182,9 @@
     white-space: nowrap;
     overflow: hidden;
   }
+  .readout > * {
+    flex-shrink: 0;
+  }
   .readout b {
     margin-right: var(--space-2);
     color: var(--text-3);
@@ -194,11 +200,6 @@
     flex: none;
     margin-left: auto;
     font-size: var(--fs-1);
-  }
-  @container (width < 100ch) {
-    .key {
-      display: none;
-    }
   }
   .split {
     display: inline-flex;

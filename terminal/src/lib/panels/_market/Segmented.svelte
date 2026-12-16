@@ -4,9 +4,11 @@
     value: V;
     options: readonly { value: V; label: string }[];
     onchange: (value: V) => void;
+    /** Fit step at which the buttons give way to a compact select (see lib/ui/fit.ts). */
+    fit?: number;
   }
 
-  let { label, value, options, onchange }: Props = $props();
+  let { label, value, options, onchange, fit }: Props = $props();
   let group = $state<HTMLElement>();
   const tabStop = $derived(
     Math.max(
@@ -26,7 +28,7 @@
   }
 </script>
 
-<span class="seg" role="radiogroup" aria-label={label} bind:this={group}>
+<span class="seg" role="radiogroup" aria-label={label} bind:this={group} data-fit={fit}>
   {#each options as option, i (option.value)}
     <button
       type="button"
@@ -41,6 +43,18 @@
     </button>
   {/each}
 </span>
+{#if fit !== undefined}
+  <select
+    aria-label={label}
+    data-fit-alt={fit}
+    {value}
+    onchange={(e) => onchange(e.currentTarget.value as V)}
+  >
+    {#each options as option (option.value)}
+      <option value={option.value}>{option.label}</option>
+    {/each}
+  </select>
+{/if}
 
 <style>
   .seg {
@@ -69,8 +83,23 @@
     text-decoration: underline;
     text-underline-offset: 3px;
   }
-  button:focus-visible {
+  button:focus-visible,
+  select:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
+  }
+  select {
+    height: calc(var(--bar-h) - 6px);
+    padding: 0 var(--space-1);
+    background: transparent;
+    border: 1px solid currentColor;
+    color: inherit;
+    font-size: var(--fs-2);
+    font-weight: 700;
+  }
+  option {
+    background: var(--panel);
+    color: var(--text);
+    font-weight: 400;
   }
 </style>

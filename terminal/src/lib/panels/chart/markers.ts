@@ -1,4 +1,4 @@
-import type { SeriesMarkerBar, UTCTimestamp } from 'lightweight-charts';
+import type { SeriesMarkerPrice, UTCTimestamp } from 'lightweight-charts';
 import { signedUsd, usd } from '../../format';
 
 export type ChartEvent =
@@ -7,17 +7,17 @@ export type ChartEvent =
 
 export type MarkerKey = 'liq-long' | 'liq-short' | 'whale-buy' | 'whale-sell';
 type Tone = 'up' | 'down' | 'amber';
-type Position = 'aboveBar' | 'belowBar';
+type Position = 'atPriceTop' | 'atPriceBottom';
 
 // Long liquidations are forced sells, short liquidations forced buys: shape and letter say which.
 const STYLE: Record<
   MarkerKey,
-  { position: Position; shape: SeriesMarkerBar<UTCTimestamp>['shape']; tone: Tone }
+  { position: Position; shape: SeriesMarkerPrice<UTCTimestamp>['shape']; tone: Tone }
 > = {
-  'liq-long': { position: 'aboveBar', shape: 'arrowDown', tone: 'down' },
-  'liq-short': { position: 'belowBar', shape: 'arrowUp', tone: 'up' },
-  'whale-buy': { position: 'belowBar', shape: 'circle', tone: 'amber' },
-  'whale-sell': { position: 'aboveBar', shape: 'square', tone: 'amber' },
+  'liq-long': { position: 'atPriceTop', shape: 'arrowDown', tone: 'down' },
+  'liq-short': { position: 'atPriceBottom', shape: 'arrowUp', tone: 'up' },
+  'whale-buy': { position: 'atPriceBottom', shape: 'circle', tone: 'amber' },
+  'whale-sell': { position: 'atPriceTop', shape: 'square', tone: 'amber' },
 };
 
 const KEYS: readonly MarkerKey[] = ['liq-long', 'liq-short', 'whale-buy', 'whale-sell'];
@@ -48,13 +48,21 @@ export function markerSize(notional: number): number {
 
 export type BarTotals = Record<MarkerKey, number>;
 
-export interface LabelRule {
-  minUsd: number;
-  gapBars: number;
+export interface Bar {
+  time: number;
+  high: number;
+  low: number;
+}
+
+export interface MarkerLayout {
+  /** Pixels between neighbouring bars. */
+  spacing: number;
+  labelMinUsd: number;
+  labelPx: number;
 }
 
 export interface MarkerPlan {
-  markers: SeriesMarkerBar<UTCTimestamp>[];
+  markers: SeriesMarkerPrice<UTCTimestamp>[];
   totals: Map<number, BarTotals>;
 }
 
@@ -63,22 +71,34 @@ interface Slot {
   position: Position;
   lead: MarkerKey;
   total: number;
+  width: number;
 }
 
-// One marker per bar and side of the bar. Text goes on the largest prints first, at least
-// `gapBars` apart and never on the newest `gapBars` bars; everything else is in the readout.
+const MARKER_GAP_PX = 2;
+
+/** Width in px lightweight-charts gives a marker of `size` at this bar spacing, rounded up. */
+export function markerPx(spacing: number, size: number): number {
+  return Math.ceil(Math.min(Math.max(spacing, 12), 30) * size) + 2;
+}
+
+// One marker per bar and side. Markers on a side never overlap: the largest print in a crowd keeps
+// its marker and the rest stay in the readout. Each marker sits above the highest high (or below the
+// lowest low) of every bar it or its label spans, so no candle, the newest included, is covered.
+// Text goes on the largest prints first, `labelPx` apart and never on the newest bars it would span.
 export function buildMarkers(
   events: Iterable<ChartEvent>,
   intervalMs: number,
-  range: { first: number; last: number } | null,
+  bars: readonly Bar[],
   colors: Record<Tone, string>,
-  label: LabelRule,
+  layout: MarkerLayout,
 ): MarkerPlan {
   const totals = new Map<number, BarTotals>();
-  if (range === null) return { markers: [], totals };
+  const first = bars[0];
+  const last = bars[bars.length - 1];
+  if (!first || !last) return { markers: [], totals };
   for (const e of events) {
     const time = (Math.floor(e.time / intervalMs) * intervalMs) / 1000;
-    if (time < range.first || time > range.last) continue;
+    if (time < first.time || time > last.time) continue;
     let bar = totals.get(time);
     if (!bar) {
       bar = { 'liq-long': 0, 'liq-short': 0, 'whale-buy': 0, 'whale-sell': 0 };
@@ -87,42 +107,63 @@ export function buildMarkers(
     bar[`${e.kind}-${e.side}` as MarkerKey] += e.notional;
   }
 
+  const spacing = Math.max(1, layout.spacing);
+  const barS = intervalMs / 1000;
+  const px = (a: number, b: number) => (Math.abs(a - b) / barS) * spacing;
+
   const slots: Slot[] = [];
   for (const [time, bar] of [...totals].sort(([a], [b]) => a - b)) {
-    for (const position of ['aboveBar', 'belowBar'] as const) {
+    for (const position of ['atPriceTop', 'atPriceBottom'] as const) {
       const keys = KEYS.filter((k) => STYLE[k].position === position && bar[k] > 0);
       if (keys.length === 0) continue;
       const lead = keys.reduce((a, b) => (bar[b] > bar[a] ? b : a));
-      slots.push({ time, position, lead, total: keys.reduce((sum, k) => sum + bar[k], 0) });
+      const total = keys.reduce((sum, k) => sum + bar[k], 0);
+      slots.push({ time, position, lead, total, width: markerPx(spacing, markerSize(total)) });
     }
   }
 
-  const barS = intervalMs / 1000;
-  const gap = Math.max(1, label.gapBars);
+  const bySize = [...slots].sort((a, b) => b.total - a.total || a.time - b.time);
+  const kept = new Set<Slot>();
+  for (const s of bySize) {
+    const clear = [...kept].every(
+      (k) =>
+        k.position !== s.position || px(k.time, s.time) >= (k.width + s.width) / 2 + MARKER_GAP_PX,
+    );
+    if (clear) kept.add(s);
+  }
+
   const labelled = new Set<Slot>();
-  const taken: Record<Position, number[]> = { aboveBar: [], belowBar: [] };
-  const candidates = slots
-    .filter((s) => s.total >= label.minUsd && (range.last - s.time) / barS >= gap)
-    .sort((a, b) => b.total - a.total || a.time - b.time);
-  for (const s of candidates) {
-    if (taken[s.position].every((t) => Math.abs(t - s.time) / barS >= gap)) {
-      labelled.add(s);
-      taken[s.position].push(s.time);
+  for (const s of bySize) {
+    if (!kept.has(s) || s.total < layout.labelMinUsd || px(last.time, s.time) < layout.labelPx) {
+      continue;
     }
+    const apart = [...labelled].every(
+      (l) => l.position !== s.position || px(l.time, s.time) >= layout.labelPx,
+    );
+    if (apart) labelled.add(s);
   }
 
-  const markers = slots.map((s) => {
+  const markers: SeriesMarkerPrice<UTCTimestamp>[] = [];
+  for (const s of slots) {
+    if (!kept.has(s)) continue;
+    const reach = Math.max(s.width, labelled.has(s) ? layout.labelPx : 0) / 2;
+    const near = bars.filter((b) => px(b.time, s.time) <= reach);
+    if (near.length === 0) continue;
     const style = STYLE[s.lead];
     const bar = totals.get(s.time)!;
-    return {
+    markers.push({
       id: `${s.time}|${s.position}`,
       time: s.time as UTCTimestamp,
       position: s.position,
+      price:
+        s.position === 'atPriceTop'
+          ? Math.max(...near.map((b) => b.high))
+          : Math.min(...near.map((b) => b.low)),
       shape: style.shape,
       color: colors[style.tone],
       text: labelled.has(s) ? markerText(s.lead, bar[s.lead]) : '',
       size: markerSize(s.total),
-    };
-  });
+    });
+  }
   return { markers, totals };
 }

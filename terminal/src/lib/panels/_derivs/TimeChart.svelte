@@ -14,6 +14,7 @@
   } from 'lightweight-charts';
   import { onMount } from 'svelte';
   import { utcDateTime } from '../../format';
+  import { TickClearance } from '../_market/tick-clearance';
   import { summarize, toSeries, type ChartPane } from './chart';
 
   let { panes, label }: { panes: readonly ChartPane[]; label: string } = $props();
@@ -32,28 +33,37 @@
     if (!chart) return;
     for (const s of series) chart.removeSeries(s);
     series = current.map((pane, index) => {
-      const priceFormat = { type: 'custom' as const, formatter: pane.format, minMove: 1e-9 };
+      const clearance = new TickClearance(token('--panel'));
+      const priceFormat = {
+        type: 'custom' as const,
+        formatter: pane.format,
+        tickmarksFormatter: clearance.tickmarks(pane.format),
+        minMove: 1e-9,
+      };
       const common = { priceFormat, priceLineVisible: false, lineWidth: 2 as const };
-      return pane.kind === 'baseline'
-        ? chart!.addSeries(
-            BaselineSeries,
-            {
-              ...common,
-              baseValue: { type: 'price', price: 0 },
-              topLineColor: token('--up'),
-              topFillColor1: token('--up-wash'),
-              topFillColor2: token('--up-wash'),
-              bottomLineColor: token('--down'),
-              bottomFillColor1: token('--down-wash'),
-              bottomFillColor2: token('--down-wash'),
-            },
-            index,
-          )
-        : chart!.addSeries(
-            LineSeries,
-            { ...common, color: index === 0 ? token('--amber') : token('--text-2') },
-            index,
-          );
+      const added: ISeriesApi<SeriesType> =
+        pane.kind === 'baseline'
+          ? chart!.addSeries(
+              BaselineSeries,
+              {
+                ...common,
+                baseValue: { type: 'price', price: 0 },
+                topLineColor: token('--up'),
+                topFillColor1: token('--up-wash'),
+                topFillColor2: token('--up-wash'),
+                bottomLineColor: token('--down'),
+                bottomFillColor1: token('--down-wash'),
+                bottomFillColor2: token('--down-wash'),
+              },
+              index,
+            )
+          : chart!.addSeries(
+              LineSeries,
+              { ...common, color: index === 0 ? token('--amber') : token('--text-2') },
+              index,
+            );
+      added.attachPrimitive(clearance);
+      return added;
     });
     chart.panes().forEach((pane, i) => pane.setStretchFactor(current[i]?.weight ?? 1));
   }

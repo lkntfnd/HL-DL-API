@@ -13,6 +13,7 @@
   import { bandAlpha, HEAT_STEPS } from '../_market/heat';
   import Segmented from '../_market/Segmented.svelte';
   import { Visibility } from '../_market/visible.svelte';
+  import { fit } from '../../ui/fit';
   import { CandleChart } from './candle-chart';
   import {
     candleStart,
@@ -26,7 +27,7 @@
   } from './candles';
   import type { ChartSettings } from './def';
   import { heatBands } from './liqmap';
-  import { buildMarkers, markerText, type ChartEvent, type MarkerKey } from './markers';
+  import { buildMarkers, markerText, type Bar, type ChartEvent, type MarkerKey } from './markers';
 
   let { panel, symbol, focused }: PanelProps<'CHART', ChartSettings> = $props();
 
@@ -234,14 +235,26 @@
     });
   });
 
+  const lastTime = $derived(last?.time);
+  const lastHigh = $derived(last?.high);
+  const lastLow = $derived(last?.low);
+  const bars = $derived.by((): Bar[] => {
+    const data = range ? (candles.data ?? []) : [];
+    if (lastTime === undefined || lastHigh === undefined || lastLow === undefined) return data;
+    const live = { time: lastTime, high: lastHigh, low: lastLow };
+    const tail = data[data.length - 1];
+    if (!tail || tail.time < lastTime) return [...data, live];
+    return tail.time === lastTime ? [...data.slice(0, -1), live] : data;
+  });
+
   const plan = $derived(
     chart
       ? buildMarkers(
           events,
           spec.ms,
-          range,
+          bars,
           { up: chart.palette.up, down: chart.palette.down, amber: chart.palette.amber },
-          { minUsd: LABEL_MIN_USD, gapBars: Math.ceil(LABEL_PX / Math.max(1, spacing)) },
+          { spacing, labelMinUsd: LABEL_MIN_USD, labelPx: LABEL_PX },
         )
       : null,
   );
@@ -321,21 +334,24 @@
         value={interval}
         options={INTERVAL_OPTIONS}
         onchange={(v) => save({ interval: v })}
+        fit={2}
       />
     {/snippet}
     {#snippet children()}
       <div class="layout">
-        <div class="readout" aria-live="off">
+        <div class="readout" aria-live="off" {@attach fit}>
           {#if shown}
-            <span class="when">{hover ? utcDateTime(shown.time * 1000).slice(5, 16) : 'LAST'}</span>
-            <span><b>O</b>{price(shown.open)}</span>
-            <span><b>H</b>{price(shown.high)}</span>
-            <span><b>L</b>{price(shown.low)}</span>
+            <span class="when" data-fit="5">
+              {hover ? utcDateTime(shown.time * 1000).slice(5, 16) : 'LAST'}
+            </span>
+            <span data-fit="4"><b>O</b>{price(shown.open)}</span>
+            <span data-fit="3"><b>H</b>{price(shown.high)}</span>
+            <span data-fit="3"><b>L</b>{price(shown.low)}</span>
             <span><b>C</b>{price(shown.close)}</span>
             <span class={direction(changePct(shown))}>{signedPercent(changePct(shown))}</span>
-            <span><b>V</b>{size(shown.volume)}</span>
+            <span data-fit="2"><b>V</b>{size(shown.volume)}</span>
             {#each shownFlow as text (text)}
-              <span class="flow">{text}</span>
+              <span class="flow" data-fit="1">{text}</span>
             {/each}
           {/if}
         </div>
@@ -425,6 +441,9 @@
   .readout {
     border-bottom: 1px solid var(--rule);
     color: var(--text);
+  }
+  .readout > * {
+    flex-shrink: 0;
   }
   .readout b {
     margin-right: var(--space-2);

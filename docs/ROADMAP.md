@@ -39,10 +39,19 @@ Needs a full Hyperliquid node or an indexer: positions of all wallets, HyperEVM 
 
 ## 2. Terminal
 
-Open questions before design starts:
+### Done
 
-- Form: web app (browser, self-hosted next to the server) or desktop app.
-- Layout model: free grid of panels the user arranges and saves, or fixed workspaces with presets (scalper, whale watcher, liquidation hunter).
-- Panels: chart with liquidation map overlay, whale position table, live liquidation tape, order-flow and CVD, funding and OI heatmaps, HLP sentiment gauge, smart-money signals, wallet inspector, Polymarket whales.
-- Customisation: per-panel filters (coins, size thresholds, tags), saved layouts, themes, alert rules created from the UI.
-- Access: one server per user, or one shared server with per-user keys.
+| Area | Where |
+|---|---|
+| Web app served by `hldl-server` at `/`, strict CSP, no external hosts | `terminal/`, `HLDL_TERMINAL_DIR` |
+| Command line with mnemonics and completions, keyboard focus model, help sheet | `terminal/src/lib/command`, `terminal/src/lib/shell` |
+| Tiled, resizable workspaces with presets, saved in the browser; link groups that make panels follow one coin | `terminal/src/lib/state` |
+| Panels: chart with liquidation map, liquidation map, liquidation tape and totals, whale positions, position changes, whale trades, near liquidation, order flow and CVD, order book, open interest, funding matrix, movers, HLP, smart money, wallet inspector, Polymarket, alerts, quote monitor | `terminal/src/lib/panels` |
+| Phone layout (stacked panels), WCAG 2.2 AA contrast, keyboard paths, reduced motion | |
+| CI, Docker image and release tarballs include the built terminal | `.github/workflows`, `Dockerfile` |
+
+### Next
+
+- Rename, close and reorder workspace tabs; export and import layouts as JSON.
+- Per-panel alert previews from the server's rules (still view-only).
+- Desktop wrapper, if users ask for one.

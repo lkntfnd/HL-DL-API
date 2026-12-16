@@ -7,6 +7,7 @@ type Slot = [kind: PanelKind, link: LinkColor | null];
 
 interface PresetSpec {
   name: string;
+  short: string;
   slots: Slot[];
   layout: (ids: string[]) => LayoutNode;
 }
@@ -16,6 +17,7 @@ const at = (ids: string[], i: number) => leaf(ids[i]!);
 export const PRESETS = {
   overview: {
     name: 'Overview',
+    short: 'OVR',
     slots: [
       ['CHART', 'amber'],
       ['POS', 'amber'],
@@ -39,6 +41,7 @@ export const PRESETS = {
   },
   liquidations: {
     name: 'Liquidations',
+    short: 'LIQ',
     slots: [
       ['LIQ', null],
       ['LMAP', 'amber'],
@@ -59,6 +62,7 @@ export const PRESETS = {
   },
   whales: {
     name: 'Whales',
+    short: 'WHL',
     slots: [
       ['WHALES', null],
       ['POS', 'amber'],
@@ -77,6 +81,7 @@ export const PRESETS = {
   },
   scalper: {
     name: 'Scalper',
+    short: 'SCP',
     slots: [
       ['CHART', 'amber'],
       ['BOOK', 'amber'],
@@ -123,6 +128,12 @@ export function presetWorkspace(preset: PresetName, id: string, name?: string): 
 
 export function defaultWorkspaces(): Workspace[] {
   return PRESET_NAMES.map((preset) => presetWorkspace(preset, preset));
+}
+
+/** Three-letter tab label for narrow headers. */
+export function shortName(name: string): string {
+  const preset = findPreset(name);
+  return preset ? PRESETS[preset].short : name.replace(/\s+/g, '').slice(0, 3).toUpperCase();
 }
 
 export function findPreset(name: string): PresetName | null {

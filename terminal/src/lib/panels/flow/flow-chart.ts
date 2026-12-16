@@ -12,6 +12,7 @@ import { signedUsd } from '../../format';
 import { chartOptions } from '../_market/chart';
 import { cursorIndex, placeCursor, type CursorMove } from '../_market/cursor';
 import { readPalette, type Palette } from '../_market/palette';
+import { TickClearance } from '../_market/tick-clearance';
 import { cvdLine, deltaBars, type FlowPoint } from './cvd';
 
 export class FlowChart {
@@ -31,19 +32,26 @@ export class FlowChart {
     const font = getComputedStyle(el).getPropertyValue('--font-mono').trim() || 'monospace';
     this.#chart = createChart(el, {
       ...chartOptions(p, font),
-      localization: { priceFormatter: (v: number) => signedUsd(v) },
       rightPriceScale: {
         borderColor: p.rule,
         entireTextOnly: true,
         scaleMargins: { top: 0.12, bottom: 0.08 },
       },
     });
+    const clearance = new TickClearance(p.panel);
     this.#cvd = this.#chart.addSeries(LineSeries, {
+      priceFormat: {
+        type: 'custom',
+        minMove: 1,
+        formatter: signedUsd,
+        tickmarksFormatter: clearance.tickmarks(signedUsd),
+      },
       color: p.text,
       lineWidth: 2,
       priceLineColor: p.amber,
       priceLineStyle: LineStyle.Dashed,
     });
+    this.#cvd.attachPrimitive(clearance);
     this.#cvd.createPriceLine({
       price: 0,
       color: p.text3,
@@ -54,7 +62,11 @@ export class FlowChart {
     });
     this.#delta = this.#chart.addSeries(
       HistogramSeries,
-      { priceLineVisible: false, lastValueVisible: false },
+      {
+        priceFormat: { type: 'custom', minMove: 1, formatter: signedUsd },
+        priceLineVisible: false,
+        lastValueVisible: false,
+      },
       1,
     );
     const panes = this.#chart.panes();

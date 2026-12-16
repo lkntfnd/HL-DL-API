@@ -15,6 +15,8 @@
   import { rowTarget } from '../_positions/table';
   import WalletCell from '../_positions/WalletCell.svelte';
   import '../_positions/table.css';
+  import '../toolbar.css';
+  import { fit } from '../../ui/fit';
   import {
     CHANGE_KINDS,
     describeChange,
@@ -173,7 +175,7 @@
 >
   {#snippet children()}
     <div class="pcontain">
-      <div class="ptoolbar" role="group" aria-label="Position change filters">
+      <div class="ptoolbar" role="group" aria-label="Position change filters" {@attach fit}>
         <label>
           <span>MIN</span>
           <select
@@ -201,7 +203,7 @@
             </button>
           {/each}
         </span>
-        <span class="group" role="group" aria-label="Wallet tags">
+        <span class="group" role="group" aria-label="Wallet tags" data-fit="3">
           {#each TAG_FILTERS as tag (tag.value)}
             <button
               type="button"
@@ -217,11 +219,12 @@
           type="button"
           aria-pressed={settings.linkedOnly}
           disabled={symbol === null}
+          data-fit="2"
           onclick={() => save({ linkedOnly: !settings.linkedOnly })}
         >
           {symbol ?? 'COIN'} ONLY
         </button>
-        <span class="count">
+        <span class="count" data-fit={notice ? undefined : 1}>
           <span class="pnotice" role="status">{notice}</span>{#if !notice}{rows.length} SHOWN{/if}
         </span>
       </div>

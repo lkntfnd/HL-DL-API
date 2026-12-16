@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkRegistry } from '../panels/registry';
 import { leaf, split } from './layout';
-import { defaultWorkspaces, findPreset, presetWorkspace } from './presets';
+import { defaultWorkspaces, findPreset, presetWorkspace, shortName } from './presets';
 import {
   closePanel,
   createPanel,
@@ -194,6 +194,11 @@ describe('persistence boundary', () => {
 });
 
 describe('presets', () => {
+  it('gives each workspace a three-letter tab label', () => {
+    expect(defaultWorkspaces().map((w) => shortName(w.name))).toEqual(['OVR', 'LIQ', 'WHL', 'SCP']);
+    expect(shortName('my desk')).toBe('MYD');
+  });
+
   it('finds presets by key or display name', () => {
     expect([findPreset('Overview'), findPreset('scalper'), findPreset('nope')]).toEqual([
       'overview',

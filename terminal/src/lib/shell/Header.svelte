@@ -2,7 +2,9 @@
   import { clock } from '../data/clock.svelte';
   import { useResource } from '../data/resource.svelte';
   import { utcTime } from '../format';
+  import { shortName } from '../state/presets';
   import { workspaces } from '../state/workspaces.svelte';
+  import { fit } from '../ui/fit';
   import CommandLine from './CommandLine.svelte';
   import { feedStatuses } from './health';
 
@@ -16,6 +18,18 @@
     return `${down.length} of ${feeds.length} feeds unhealthy: ${down
       .map((f) => `${f.label} ${f.state === 'down' ? 'disconnected' : 'silent'}`)
       .join(', ')}.`;
+  });
+
+  let tabRow = $state<HTMLElement>();
+  $effect(() => {
+    const id = workspaces.activeId;
+    const row = tabRow;
+    if (!row) return;
+    requestAnimationFrame(() =>
+      row
+        .querySelector(`#tab-${CSS.escape(id)}`)
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+    );
   });
 
   function onTabKey(e: KeyboardEvent, index: number) {
@@ -38,7 +52,7 @@
   <div class="command-slot">
     <CommandLine />
   </div>
-  <div class="tabs" role="tablist" aria-label="Workspaces">
+  <div class="tabs" role="tablist" aria-label="Workspaces" bind:this={tabRow} {@attach fit}>
     {#each workspaces.workspaces as ws, i (ws.id)}
       <button
         type="button"
@@ -46,11 +60,13 @@
         id="tab-{ws.id}"
         aria-selected={ws.id === workspaces.activeId}
         aria-controls="workspace"
+        aria-label={ws.name}
+        title={ws.name}
         tabindex={ws.id === workspaces.activeId ? 0 : -1}
         onclick={() => workspaces.activate(ws.id)}
         onkeydown={(e) => onTabKey(e, i)}
       >
-        {ws.name}
+        <span data-fit="1">{ws.name}</span><span data-fit-alt="1">{shortName(ws.name)}</span>
       </button>
     {/each}
   </div>

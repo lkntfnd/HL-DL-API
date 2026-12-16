@@ -10,6 +10,8 @@
   import type { PanelProps } from '../define';
   import type { BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
+  import '../toolbar.css';
+  import { fit } from '../../ui/fit';
   import { VENUES, type LiqSettings, type Venue } from './def';
   import { liquidationFeed, type TapeRow } from './feed.svelte';
   import { heatFraction, heatRange, heatStep, maxOf } from './heat';
@@ -128,7 +130,7 @@
   updated={liquidationFeed.backfilledAt}
 >
   {#snippet children()}
-    <div class="toolbar" role="group" aria-label="Liquidation filters">
+    <div class="ptoolbar" role="group" aria-label="Liquidation filters" {@attach fit}>
       <label>
         <span>MIN</span>
         <select
@@ -144,7 +146,7 @@
           {/if}
         </select>
       </label>
-      <span class="venues">
+      <span class="group" data-fit="3">
         {#each VENUES as venue (venue.value)}
           {@const down = downVenues.has(venue.value)}
           <button
@@ -162,11 +164,12 @@
         type="button"
         aria-pressed={settings.linkedOnly}
         disabled={symbol === null}
+        data-fit="2"
         onclick={() => save({ linkedOnly: !settings.linkedOnly })}
       >
         {symbol ?? 'COIN'} ONLY
       </button>
-      <span class="count">{rows.length} SHOWN</span>
+      <span class="count" data-fit="1">{rows.length} SHOWN</span>
     </div>
     <table>
       <caption class="visually-hidden">
@@ -222,67 +225,8 @@
 </PanelFrame>
 
 <style>
-  .toolbar {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    display: flex;
-    align-items: center;
-    gap: var(--space-5);
-    height: var(--bar-h);
-    padding: 0 var(--space-4);
-    background: var(--panel);
-    border-bottom: 1px solid var(--rule);
-    color: var(--text-2);
-    font-size: var(--fs-2);
-    white-space: nowrap;
-  }
-  .toolbar label {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-  }
-  select {
-    height: calc(var(--bar-h) - 6px);
-    padding: 0 var(--space-2);
-    background: var(--ground);
-    border: 1px solid var(--rule-strong);
-    color: var(--text);
-  }
-  .venues {
-    display: flex;
-    gap: var(--space-1);
-  }
-  .toolbar button {
-    position: relative;
-    height: calc(var(--bar-h) - 6px);
-    padding: 0 var(--space-3);
-    background: transparent;
-    border: 1px solid var(--rule-strong);
-    color: var(--text-3);
-  }
-  .toolbar button::after {
-    content: '';
-    position: absolute;
-    inset: -4px 0;
-  }
-  .toolbar button[aria-pressed='true'] {
-    border-color: var(--amber);
-    background: var(--amber-wash);
-    color: var(--amber);
-  }
-  .toolbar button.down {
+  button.down {
     text-decoration: line-through;
-  }
-  .toolbar button:hover:not(:disabled) {
-    color: var(--text);
-  }
-  .toolbar button:disabled {
-    opacity: 0.5;
-  }
-  .count {
-    margin-left: auto;
-    color: var(--text-3);
   }
 
   table {

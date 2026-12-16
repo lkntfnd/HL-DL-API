@@ -6,7 +6,6 @@ import {
   type DeepPartial,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { price } from '../../format';
 import type { Palette } from './palette';
 
 export function chartOptions(p: Palette, fontFamily: string): DeepPartial<ChartOptions> {
@@ -33,7 +32,6 @@ export function chartOptions(p: Palette, fontFamily: string): DeepPartial<ChartO
     crosshair: { mode: CrosshairMode.Normal, vertLine: line, horzLine: line },
     rightPriceScale: { borderColor: p.rule },
     timeScale: { borderColor: p.rule, timeVisible: true, secondsVisible: false },
-    localization: { priceFormatter: (value: number) => price(value) },
   };
 }
 

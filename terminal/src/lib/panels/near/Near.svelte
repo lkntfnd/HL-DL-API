@@ -17,6 +17,8 @@
   import WalletCell from '../_positions/WalletCell.svelte';
   import { shortAddress } from '../_positions/wallet';
   import '../_positions/table.css';
+  import '../toolbar.css';
+  import { fit } from '../../ui/fit';
   import type { NearSettings, NearSortKey } from './def';
   import { buildSeries } from './history';
   import NearChart from './NearChart.svelte';
@@ -101,14 +103,21 @@
     save({ sortKey: next.key, sortDir: next.dir });
   }
 
-  const columns: { key: NearSortKey | null; label: string; numeric: boolean; title?: string }[] = [
+  // `drop` orders which columns go first when the panel narrows; DIST % and its bar stay longest.
+  const columns: {
+    key: NearSortKey | null;
+    label: string;
+    numeric: boolean;
+    title?: string;
+    drop?: number;
+  }[] = [
     { key: 'wallet', label: 'WALLET', numeric: false },
     { key: 'coin', label: 'COIN', numeric: false },
     { key: null, label: 'SIDE', numeric: false },
     { key: 'notional', label: 'NOTIONAL', numeric: true },
-    { key: null, label: 'MARK', numeric: true },
-    { key: null, label: 'LIQ PX', numeric: true, title: 'Liquidation price' },
-    { key: 'leverage', label: 'LEV ×', numeric: true, title: 'Leverage' },
+    { key: null, label: 'MARK', numeric: true, drop: 1 },
+    { key: null, label: 'LIQ PX', numeric: true, title: 'Liquidation price', drop: 3 },
+    { key: 'leverage', label: 'LEV ×', numeric: true, title: 'Leverage', drop: 2 },
     {
       key: 'distance',
       label: 'DIST %',
@@ -173,7 +182,7 @@
 >
   {#snippet children()}
     <div class="near pcontain">
-      <div class="ptoolbar" role="group" aria-label="Near-liquidation filters">
+      <div class="ptoolbar" role="group" aria-label="Near-liquidation filters" {@attach fit}>
         <label>
           <span>WITHIN</span>
           <select
@@ -204,11 +213,12 @@
           type="button"
           aria-pressed={settings.linkedOnly}
           disabled={symbol === null}
+          data-fit="2"
           onclick={() => save({ linkedOnly: !settings.linkedOnly })}
         >
           {symbol ?? 'COIN'} ONLY
         </button>
-        <span class="count">
+        <span class="count" data-fit={notice ? undefined : 1}>
           <span class="pnotice" role="status">{notice}</span>{#if !notice}{rows.length} SHOWN{/if}
         </span>
       </div>
@@ -228,11 +238,11 @@
               <col class="c-coin" />
               <col class="c-side" />
               <col class="c-usd" />
-              <col class="c-px" />
-              <col class="c-px" />
-              <col class="c-lev" />
+              <col class="c-px" data-drop="1" />
+              <col class="c-px" data-drop="3" />
+              <col class="c-lev" data-drop="2" />
               <col class="c-dist" />
-              <col class="c-bar" />
+              <col class="c-bar" data-drop="4" />
             </colgroup>
             <thead>
               <tr>
@@ -245,14 +255,22 @@
                       numeric={column.numeric}
                       sort={ariaSort(sort, key)}
                       onsort={() => sortOn(key)}
+                      drop={column.drop}
                     />
                   {:else}
-                    <th scope="col" class:num={column.numeric} title={column.title}>
+                    <th
+                      scope="col"
+                      class:num={column.numeric}
+                      title={column.title}
+                      data-drop={column.drop}
+                    >
                       {column.label}
                     </th>
                   {/if}
                 {/each}
-                <th scope="col"><span class="visually-hidden">Closeness to liquidation</span></th>
+                <th scope="col" data-drop="4">
+                  <span class="visually-hidden">Closeness to liquidation</span>
+                </th>
               </tr>
             </thead>
             <tbody bind:this={tbody}>
@@ -278,13 +296,15 @@
                     {row.side === 'long' ? 'LONG' : 'SHORT'}
                   </td>
                   <td class="num strong">{usd(row.notional)}</td>
-                  <td class="num">{price(row.mark)}</td>
-                  <td class="num">{price(row.liq)}</td>
-                  <td class="num">{row.leverage === null ? '--' : row.leverage.toFixed(1)}</td>
+                  <td class="num" data-drop="1">{price(row.mark)}</td>
+                  <td class="num" data-drop="3">{price(row.liq)}</td>
+                  <td class="num" data-drop="2">
+                    {row.leverage === null ? '--' : row.leverage.toFixed(1)}
+                  </td>
                   <td class="num strong">
                     {row.distance === null ? '--' : row.distance.toFixed(2)}
                   </td>
-                  <td class="bar-cell" aria-hidden="true">
+                  <td class="bar-cell" aria-hidden="true" data-drop="4">
                     <span class="prox-track">
                       <span
                         class="bar"
@@ -349,6 +369,42 @@
   }
   table {
     min-width: calc(88ch + 16 * var(--space-3) + var(--space-4));
+  }
+  /* Whole columns go, then the wallet column narrows, before any number leaves the panel. */
+  @container (width < calc(88ch + 16 * 6px + 8px)) {
+    table {
+      min-width: calc(78ch + 14 * 6px + 8px);
+    }
+    table :global([data-drop='1']) {
+      display: none;
+    }
+  }
+  @container (width < calc(78ch + 14 * 6px + 8px)) {
+    table {
+      min-width: calc(72ch + 12 * 6px + 8px);
+    }
+    table :global([data-drop='2']) {
+      display: none;
+    }
+  }
+  @container (width < calc(72ch + 12 * 6px + 8px)) {
+    table {
+      min-width: calc(50ch + 10 * 6px + 8px);
+    }
+    table :global([data-drop='3']) {
+      display: none;
+    }
+    table .c-wallet {
+      width: auto;
+    }
+  }
+  @container (width < calc(50ch + 10 * 6px + 8px)) {
+    table {
+      min-width: calc(42ch + 8 * 6px);
+    }
+    table :global([data-drop='4']) {
+      display: none;
+    }
   }
   .c-wallet {
     width: calc(24ch + 2 * var(--space-3));

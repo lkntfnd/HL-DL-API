@@ -7,6 +7,8 @@
   import type { PanelProps } from '../define';
   import { resourceState, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
+  import '../toolbar.css';
+  import { fit } from '../../ui/fit';
   import { Visibility } from '../_market/visible.svelte';
   import {
     aggregate,
@@ -97,13 +99,13 @@
   >
     {#snippet controls()}
       {#if top}
-        <span class="quote"><b>MID</b>{price(top.mid)}</span>
-        <span class="quote"><b>SPR</b>{fmtBase(top.spread)}</span>
+        <span class="quote" data-fit="3"><b>MID</b>{price(top.mid)}</span>
+        <span class="quote" data-fit="2"><b>SPR</b>{fmtBase(top.spread)}</span>
       {/if}
     {/snippet}
     {#snippet children()}
       <div class="ladder" bind:this={scroller}>
-        <div class="toolbar">
+        <div class="ptoolbar" {@attach fit}>
           <label>
             <span>GROUP</span>
             <select
@@ -118,7 +120,7 @@
               {/each}
             </select>
           </label>
-          <span class="count">{asks.length} ASK / {bids.length} BID LEVELS</span>
+          <span class="count" data-fit="1">{asks.length} ASK / {bids.length} BID LEVELS</span>
         </div>
         <table>
           <caption class="visually-hidden">
@@ -194,37 +196,6 @@
   }
   .quote {
     font-weight: 700;
-  }
-  .toolbar {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    gap: var(--space-5);
-    height: var(--bar-h);
-    padding: 0 var(--space-4);
-    background: var(--panel);
-    border-bottom: 1px solid var(--rule);
-    color: var(--text-2);
-    font-size: var(--fs-2);
-    white-space: nowrap;
-  }
-  .toolbar label {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-  }
-  select {
-    height: calc(var(--bar-h) - 6px);
-    padding: 0 var(--space-2);
-    background: var(--ground);
-    border: 1px solid var(--rule-strong);
-    color: var(--text);
-  }
-  .count {
-    margin-left: auto;
-    color: var(--text-3);
   }
   .ladder {
     height: 100%;

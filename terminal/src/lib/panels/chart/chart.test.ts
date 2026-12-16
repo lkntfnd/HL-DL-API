@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMid, candleStart, parseCandles, pollMs, type Candle } from './candles';
 import { heatBands } from './liqmap';
-import { buildMarkers, markerSize } from './markers';
+import { buildMarkers, markerPx, markerSize } from './markers';
 
 describe('candle transforms', () => {
   it('parses upstream candles into sorted numeric bars, last duplicate wins', () => {
@@ -71,33 +71,42 @@ describe('chart markers', () => {
     { kind: 'liq', side: 'short', notional: 90_000, time: 1_000 },
   ] as const;
 
-  const wide = { minUsd: 0, gapBars: 1 };
+  const bars = [
+    { time: 60, high: 10, low: 5 },
+    { time: 120, high: 12, low: 6 },
+    { time: 180, high: 11, low: 4 },
+    { time: 240, high: 20, low: 3 },
+  ];
+  const wide = { spacing: 40, labelMinUsd: 0, labelPx: 40 };
 
   it('merges each side of a bar into one marker led by its largest print', () => {
-    const plan = buildMarkers(events, 60_000, { first: 60, last: 240 }, colors, wide);
+    const plan = buildMarkers(events, 60_000, bars, colors, wide);
     expect(plan.markers).toEqual([
       {
-        id: '60|aboveBar',
+        id: '60|atPriceTop',
         time: 60,
-        position: 'aboveBar',
+        position: 'atPriceTop',
+        price: 10,
         shape: 'arrowDown',
         color: 'D',
         text: 'L $50.0K',
         size: 0.8,
       },
       {
-        id: '120|belowBar',
+        id: '120|atPriceBottom',
         time: 120,
-        position: 'belowBar',
+        position: 'atPriceBottom',
+        price: 6,
         shape: 'circle',
         color: 'A',
         text: '+$2.00M',
         size: 1.3,
       },
       {
-        id: '180|aboveBar',
+        id: '180|atPriceTop',
         time: 180,
-        position: 'aboveBar',
+        position: 'atPriceTop',
+        price: 11,
         shape: 'square',
         color: 'A',
         text: '−$400K',
@@ -112,33 +121,61 @@ describe('chart markers', () => {
     });
   });
 
-  it('labels the largest prints first, keeps labels apart and off the newest bars', () => {
+  it('keeps the larger of two touching markers and lifts it clear of every candle it spans', () => {
     const crowded = [
-      ...events,
       { kind: 'whale', side: 'sell', notional: 45_000, time: 121_000 },
+      { kind: 'whale', side: 'sell', notional: 400_000, time: 181_000 },
+      { kind: 'liq', side: 'short', notional: 90_000, time: 125_000 },
     ] as const;
-    const plan = buildMarkers(crowded, 60_000, { first: 60, last: 240 }, colors, {
-      minUsd: 40_000,
-      gapBars: 2,
+    const plan = buildMarkers(crowded, 60_000, bars, colors, {
+      spacing: 6,
+      labelMinUsd: 0,
+      labelPx: 64,
+    });
+    expect(plan.markers.map((m) => [m.time, m.position, m.price, m.text])).toEqual([
+      [120, 'atPriceBottom', 4, ''],
+      [180, 'atPriceTop', 20, ''],
+    ]);
+    expect(plan.totals.get(120)?.['whale-sell']).toBe(45_000);
+  });
+
+  it('labels the largest prints first, keeps labels apart and off the newest bars', () => {
+    const flat = Array.from({ length: 8 }, (_, i) => ({ time: 60 * (i + 1), high: 10, low: 5 }));
+    const crowded = [
+      { kind: 'liq', side: 'long', notional: 50_000, time: 61_000 },
+      { kind: 'whale', side: 'sell', notional: 400_000, time: 121_000 },
+      { kind: 'whale', side: 'buy', notional: 2_000_000, time: 130_000 },
+      { kind: 'whale', side: 'sell', notional: 45_000, time: 181_000 },
+      { kind: 'whale', side: 'sell', notional: 1_000_000, time: 241_000 },
+      { kind: 'liq', side: 'long', notional: 90_000, time: 421_000 },
+    ] as const;
+    const plan = buildMarkers(crowded, 60_000, flat, colors, {
+      spacing: 10,
+      labelMinUsd: 40_000,
+      labelPx: 30,
     });
     expect(plan.markers.map((m) => [m.time, m.position, m.text])).toEqual([
-      [60, 'aboveBar', 'L $50.0K'],
-      [120, 'aboveBar', ''],
-      [120, 'belowBar', '+$2.00M'],
-      [180, 'aboveBar', ''],
+      [120, 'atPriceTop', ''],
+      [120, 'atPriceBottom', '+$2.00M'],
+      [240, 'atPriceTop', '−$1.00M'],
+      [420, 'atPriceTop', ''],
     ]);
   });
 
   it('drops labels below the notional threshold', () => {
-    const plan = buildMarkers(events, 60_000, { first: 60, last: 240 }, colors, {
-      minUsd: 1_000_000,
-      gapBars: 1,
-    });
+    const plan = buildMarkers(events, 60_000, bars, colors, { ...wide, labelMinUsd: 1_000_000 });
     expect(plan.markers.map((m) => m.text)).toEqual(['', '+$2.00M', '']);
   });
 
   it('draws nothing without candles', () => {
-    expect(buildMarkers(events, 60_000, null, colors, wide).markers).toEqual([]);
+    expect(buildMarkers(events, 60_000, [], colors, wide).markers).toEqual([]);
+  });
+
+  it.each([
+    [6, 1, 14],
+    [40, 1.5, 47],
+  ])('spacing %s px, size %s -> marker %s px wide', (spacing, size, px) => {
+    expect(markerPx(spacing, size)).toBe(px);
   });
 
   it.each([

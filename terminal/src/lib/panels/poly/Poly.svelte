@@ -9,6 +9,8 @@
   import { rowKeydown } from '../_misc/nav';
   import Tabs from '../_misc/Tabs.svelte';
   import '../_misc/table.css';
+  import '../toolbar.css';
+  import { fit } from '../../ui/fit';
   import type { PanelProps } from '../define';
   import { resourceState, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
@@ -151,7 +153,7 @@
   {#snippet children()}
     <div id="poly-{panel.id}-panel" role="tabpanel" aria-labelledby="poly-{panel.id}-tab-{tab}">
       {#if tab === 'tape'}
-        <div class="toolbar" role="group" aria-label="Polymarket filters">
+        <div class="ptoolbar" role="group" aria-label="Polymarket filters" {@attach fit}>
           <label>
             <span>MIN</span>
             <select
@@ -180,7 +182,7 @@
               spellcheck="false"
             />
           </label>
-          <span class="count">{rows.length} SHOWN</span>
+          <span class="count" data-fit="1">{rows.length} SHOWN</span>
         </div>
         <table class="misc-table tape" style:--head-top="var(--bar-h)">
           <caption class="visually-hidden">
@@ -289,40 +291,8 @@
 </PanelFrame>
 
 <style>
-  .toolbar {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    gap: var(--space-5);
-    height: var(--bar-h);
-    padding: 0 var(--space-4);
-    background: var(--panel);
-    border-bottom: 1px solid var(--rule);
-    color: var(--text-2);
-    font-size: var(--fs-2);
-    white-space: nowrap;
-  }
-  .toolbar label {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-  }
-  select,
-  input {
-    height: calc(var(--bar-h) - 6px);
-    padding: 0 var(--space-2);
-    background: var(--ground);
-    border: 1px solid var(--rule-strong);
-    color: var(--text);
-  }
   input {
     width: 24ch;
-  }
-  .count {
-    margin-left: auto;
-    color: var(--text-3);
   }
 
   .tape {

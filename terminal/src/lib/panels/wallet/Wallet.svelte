@@ -26,6 +26,8 @@
   import WalletCell from '../_positions/WalletCell.svelte';
   import { addressProblem, NO_IDENTITY, parseAddress } from '../_positions/wallet';
   import '../_positions/table.css';
+  import '../toolbar.css';
+  import { fit } from '../../ui/fit';
   import {
     parseAccount,
     parseOrders,
@@ -282,7 +284,7 @@
       {/if}
       {#if address !== null && account.data}
         {@const s = account.data.summary}
-        <div class="ptoolbar head">
+        <div class="ptoolbar head" {@attach fit}>
           <WalletCell {address} identity={NO_IDENTITY} tabbable />
           <button type="button" id="wallet-change-{panel.id}" onclick={startEditing}>
             CHANGE
@@ -290,7 +292,7 @@
           <button type="button" aria-keyshortcuts="R" onclick={refresh} disabled={account.loading}>
             {account.loading ? 'LOADING' : 'REFRESH (R)'}
           </button>
-          <span class="count">
+          <span class="count" data-fit={account.error ? undefined : 1}>
             {#if account.error}
               <span class="problem">
                 {upstreamErrorMessage(account.error, account.failedAt ?? clock.now)}

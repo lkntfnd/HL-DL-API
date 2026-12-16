@@ -14,6 +14,8 @@
   import { rowTarget } from '../_positions/table';
   import WalletCell from '../_positions/WalletCell.svelte';
   import '../_positions/table.css';
+  import '../toolbar.css';
+  import { fit } from '../../ui/fit';
   import type { WhalesSettings } from './def';
   import { whaleFeed } from './feed.svelte';
   import { passesTrade, type Trade } from './trades';
@@ -142,7 +144,7 @@
 >
   {#snippet children()}
     <div class="pcontain">
-      <div class="ptoolbar" role="group" aria-label="Whale trade filters">
+      <div class="ptoolbar" role="group" aria-label="Whale trade filters" {@attach fit}>
         <label>
           <span>MIN</span>
           <select
@@ -162,11 +164,12 @@
           type="button"
           aria-pressed={settings.linkedOnly}
           disabled={symbol === null}
+          data-fit="2"
           onclick={() => save({ linkedOnly: !settings.linkedOnly })}
         >
           {symbol ?? 'COIN'} ONLY
         </button>
-        <span class="count">{rows.length} SHOWN</span>
+        <span class="count" data-fit="1">{rows.length} SHOWN</span>
       </div>
       {#if note}
         <p class="pempty">{note}</p>

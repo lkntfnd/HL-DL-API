@@ -8,21 +8,23 @@ import {
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type MouseEventParams,
-  type SeriesMarkerBar,
+  type SeriesMarkerPrice,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { priceDecimals } from '../../format';
+import { price, priceDecimals } from '../../format';
 import { chartOptions } from '../_market/chart';
 import { cursorIndex, placeCursor, type CursorMove } from '../_market/cursor';
 import { bandAlpha } from '../_market/heat';
 import { readPalette, withAlpha, type Palette } from '../_market/palette';
+import { TickClearance } from '../_market/tick-clearance';
 import { applyMid, type Candle } from './candles';
 import { LiqMapPrimitive, type HeatBand } from './liqmap';
 
 const INITIAL_BARS = 160;
 const VOLUME_ALPHA = 0.45;
 const VOLUME_TOP = 0.84;
+const MARKER_MARGIN_PX = 3;
 
 export interface CandleChartEvents {
   onHover(candle: Candle | null): void;
@@ -37,6 +39,7 @@ export class CandleChart {
   readonly #volume: ISeriesApi<'Histogram'>;
   readonly #markers: ISeriesMarkersPluginApi<Time>;
   readonly #liqMap: LiqMapPrimitive;
+  readonly #clearance: TickClearance;
   readonly #byTime = new Map<number, Candle>();
   readonly #events: CandleChartEvents;
   #last: Candle | undefined;
@@ -51,7 +54,9 @@ export class CandleChart {
     this.#events = events;
     const font = getComputedStyle(el).getPropertyValue('--font-mono').trim() || 'monospace';
     this.#chart = createChart(el, chartOptions(p, font));
+    this.#clearance = new TickClearance(p.panel);
     this.#candles = this.#chart.addSeries(CandlestickSeries, {
+      priceFormat: this.#priceFormat(2),
       upColor: 'rgba(0, 0, 0, 0)',
       borderUpColor: p.up,
       wickUpColor: p.up,
@@ -75,6 +80,7 @@ export class CandleChart {
       VOLUME_TOP,
     );
     this.#candles.attachPrimitive(this.#liqMap);
+    this.#candles.attachPrimitive(this.#clearance);
     this.#chart.subscribeCrosshairMove(this.#onCrosshair);
     this.#chart.timeScale().subscribeVisibleLogicalRangeChange(this.#onRange);
   }
@@ -137,8 +143,13 @@ export class CandleChart {
     this.#events.onHover(null);
   }
 
-  setMarkers(markers: SeriesMarkerBar<UTCTimestamp>[]) {
-    this.#markers.setMarkers(markers);
+  setMarkers(markers: SeriesMarkerPrice<UTCTimestamp>[]) {
+    const top = this.#candles.coordinateToPrice(0);
+    const below = this.#candles.coordinateToPrice(MARKER_MARGIN_PX);
+    const pad = top === null || below === null ? 0 : Math.abs(top - below);
+    this.#markers.setMarkers(
+      markers.map((m) => ({ ...m, price: m.price + (m.position === 'atPriceTop' ? pad : -pad) })),
+    );
   }
 
   setBands(bands: readonly HeatBand[]) {
@@ -162,9 +173,16 @@ export class CandleChart {
     const decimals = priceDecimals(ref);
     if (decimals === this.#decimals) return;
     this.#decimals = decimals;
-    this.#candles.applyOptions({
-      priceFormat: { type: 'price', precision: decimals, minMove: 10 ** -decimals },
-    });
+    this.#candles.applyOptions({ priceFormat: this.#priceFormat(decimals) });
+  }
+
+  #priceFormat(decimals: number) {
+    return {
+      type: 'custom' as const,
+      minMove: 10 ** -decimals,
+      formatter: price,
+      tickmarksFormatter: this.#clearance.tickmarks(price),
+    };
   }
 
   readonly #onRange = () => {

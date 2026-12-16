@@ -123,6 +123,11 @@ table {
   border-spacing: 0;
 }
 
+[data-fit-hidden],
+[data-fit-alt]:not([data-fit-shown]) {
+  display: none !important;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

@@ -164,6 +164,7 @@
       value={String(query.range_pct)}
       options={RANGE_OPTIONS}
       onchange={(v) => workspaces.updateSettings(panel.id, { rangePct: Number(v) })}
+      fit={2}
     />
   {/snippet}
   {#snippet children()}

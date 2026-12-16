@@ -1,6 +1,6 @@
 # HL-DL-API
 
-A self-hosted Hyperliquid data layer written in Rust: whale positions, liquidations, order flow, funding and live streams behind an authenticated HTTP API.
+A self-hosted Hyperliquid data layer written in Rust, and a keyboard-driven web terminal on top of it: whale positions, liquidations, order flow, funding and live streams.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/lkntfnd/HL-DL-API/ci.yml?branch=main&label=CI)](https://github.com/lkntfnd/HL-DL-API/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
@@ -15,6 +15,20 @@ It reads Hyperliquid's public REST and WebSocket APIs, the liquidation streams o
 *Upstream feeds flow through the source tasks into a bounded in-memory store, which the HTTP server exposes to clients.*
 
 Maintained by [lkntfnd](https://github.com/lkntfnd).
+
+## Terminal
+
+![HL-DL-API terminal, Overview workspace](docs/terminal.png)
+
+The server ships a web terminal at `/`, in the tradition of classic financial terminals: amber on black, one monospace face, dense tables and tiled panels. It is read-only. It never holds wallet keys and cannot place orders.
+
+- **Command line.** Type a coin and a function, then Enter: `BTC CHART`, `ETH LIQ`, `WALLET 0x…`, `LAYOUT whales`. `HELP` lists every function. Typing anywhere jumps to the command line, and `?` shows every key.
+- **Linked panels.** Panels in the same colour group follow one coin. Pick a row in the quote monitor and the chart, positions and order flow switch with it.
+- **Workspaces.** Overview, Liquidations, Whales and Scalper presets as tabs. Split, resize, close and replace panels; the layout is saved in the browser.
+- **Panels.** Price chart with the liquidation map behind the candles and liquidation and whale prints as markers, liquidation map, liquidation tape and totals, whale positions sorted by distance to liquidation, position changes, whale trades, near-liquidation scanner, order flow and CVD, order book, open interest, funding matrix across venues, movers, HLP, smart and dumb money, wallet inspector, Polymarket whales and alerts.
+- **Honest data.** Every panel shows the age of its data and says when it is loading, warming up, stale or empty, and which upstream feeds are down.
+
+Sign in with an API key from your server. The key stays in the browser and is sent only to your server in the `X-API-Key` header.
 
 ## Features
 
@@ -37,6 +51,7 @@ Maintained by [lkntfnd](https://github.com/lkntfnd).
 | Alerts | Rules in a TOML file (liquidation size, whale and large trades, position changes, near-liquidation, funding, open-interest moves, HLP flips, Polymarket whales) send to Telegram, Discord or signed webhooks. Read-only views at `/api/alerts/*`. |
 | Client SDK and CLI | `hldl-client`, a typed async Rust client with live-stream reconnect, and `hldl`, a command line client built on it. |
 | OpenAPI | An OpenAPI 3.1 description at `/api/openapi.json` (no key needed) and in `docs/openapi.json`, for generated clients. |
+| Web terminal | A keyboard-driven terminal at `/` with linked, tiled panels for every data set above. See [Terminal](#terminal). |
 | Monitoring | `hldl-monitor` checks the API endpoints and alerts a Telegram chat on failure and recovery. Optional Prometheus `/metrics`. |
 
 ## Quick start
@@ -81,6 +96,18 @@ Stream liquidations and whale trades:
 curl -N -H "X-API-Key: $HLDL_KEY" "http://127.0.0.1:8080/api/stream?topics=liquidations,whales"
 ```
 
+To use the web terminal, build it once (Node 22.12 or newer and pnpm):
+
+```bash
+cd terminal && pnpm install --frozen-lockfile && pnpm build && cd ..
+```
+
+Start the server with the terminal and open http://127.0.0.1:8080/ in a browser:
+
+```bash
+HLDL_TERMINAL_DIR=terminal/dist ./target/release/hldl-server serve
+```
+
 The `hldl` command line client reads `HLDL_URL` and `HLDL_KEY`. Install it:
 
 ```bash
@@ -109,7 +136,7 @@ docker build -t hl-dl-api .
 docker run --rm -p 127.0.0.1:8080:8080 --env-file .env -e HLDL_BIND=0.0.0.0:8080 hl-dl-api
 ```
 
-The image is distroless and runs as a non-root user. Inside the container the server must listen on `HLDL_BIND=0.0.0.0:8080`; the value in `.env` is for native installs. The port is published on loopback only. For production, use the Compose setup in [docs/DEPLOY.md](docs/DEPLOY.md), which puts Caddy with automatic HTTPS in front.
+The image is distroless, runs as a non-root user and serves the web terminal at `/`. Inside the container the server must listen on `HLDL_BIND=0.0.0.0:8080`; the value in `.env` is for native installs. The port is published on loopback only. For production, use the Compose setup in [docs/DEPLOY.md](docs/DEPLOY.md), which puts Caddy with automatic HTTPS in front.
 
 ### Monitor
 
@@ -139,6 +166,7 @@ upstreams ──► hldl-sources ──► hldl-core::Store ──► hldl-serve
 | `hldl-client` | Typed async Rust client for the HTTP API and the live stream. See [crates/hldl-client/README.md](crates/hldl-client/README.md). |
 | `hldl-cli` | The `hldl` command line client. |
 | `hldl-monitor` | Health monitor binary with Telegram alerts. |
+| `terminal/` | The web terminal: Svelte 5, TypeScript and Vite, built to static files that `hldl-server` serves. See [terminal/README.md](terminal/README.md). |
 
 Implementation notes:
 
@@ -233,7 +261,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Roadmap
 
-[docs/ROADMAP.md](docs/ROADMAP.md) lists what the data layer does today and the open questions for the planned terminal client.
+[docs/ROADMAP.md](docs/ROADMAP.md) lists what the data layer and the terminal do today and what comes next.
 
 ## Contributing
 
@@ -250,6 +278,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```bash
 cargo test --workspace
 ```
+
+For changes in `terminal/` (Node 22.12 or newer and pnpm), run `pnpm check`, `pnpm test` and `pnpm build` in that directory.
 
 CI runs the same checks plus `cargo deny`. Report security problems through [SECURITY.md](SECURITY.md), not a public issue.
 

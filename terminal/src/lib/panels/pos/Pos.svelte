@@ -21,6 +21,8 @@
   import { ariaSort, nextSort, rowTarget } from '../_positions/table';
   import WalletCell from '../_positions/WalletCell.svelte';
   import '../_positions/table.css';
+  import '../toolbar.css';
+  import { fit } from '../../ui/fit';
   import type { PosSettings, PosSortKey } from './def';
   import { filterRows, rowsFromBooks, sortPositions, type PosRow } from './rows';
 
@@ -228,7 +230,7 @@
 >
   {#snippet children()}
     <div class="pcontain">
-      <div class="ptoolbar" role="group" aria-label="Position filters">
+      <div class="ptoolbar" role="group" aria-label="Position filters" {@attach fit}>
         <span class="group" role="group" aria-label="Side">
           {#each [['all', 'ALL'], ['long', 'LONG'], ['short', 'SHORT']] as const as [value, text] (value)}
             <button
@@ -240,7 +242,7 @@
             </button>
           {/each}
         </span>
-        <label>
+        <label data-fit="3">
           <span>MKT</span>
           <select
             value={settings.market}
@@ -272,11 +274,12 @@
           aria-pressed={coin !== null}
           disabled={symbol === null}
           title={symbol === null ? 'Set a coin to narrow the table' : `Show only ${symbol}`}
+          data-fit="2"
           onclick={() => save({ linkedOnly: !settings.linkedOnly })}
         >
           {symbol ?? 'COIN'} ONLY
         </button>
-        <span class="count">
+        <span class="count" data-fit={notice ? undefined : 1}>
           <span class="pnotice" role="status">{notice}</span>{#if !notice}{rows.length <
             matching.length
               ? `${rows.length} OF ${matching.length}`
