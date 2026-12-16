@@ -148,6 +148,8 @@ pub struct PublicFeed {
     pub messages: u64,
     pub reconnects: u64,
     pub errors: u64,
+    pub silent_after_ms: Option<Millis>,
+    pub core: bool,
 }
 
 impl From<FeedHealth> for PublicFeed {
@@ -159,6 +161,8 @@ impl From<FeedHealth> for PublicFeed {
             messages: f.messages,
             reconnects: f.reconnects,
             errors: f.errors,
+            silent_after_ms: silent_after_ms(f.name),
+            core: counts_toward_status(f.name),
         }
     }
 }
@@ -184,7 +188,7 @@ fn counts_toward_status(feed: &str) -> bool {
 fn overall(feeds: &[PublicFeed], now: Millis, started: Millis) -> &'static str {
     if feeds
         .iter()
-        .filter(|f| counts_toward_status(f.name))
+        .filter(|f| f.core)
         .all(|f| feed_is_healthy(f, now, started))
     {
         "ok"
@@ -280,6 +284,8 @@ mod cadence_tests {
             messages: 1,
             reconnects: 0,
             errors: 0,
+            silent_after_ms: silent_after_ms(name),
+            core: true,
         }
     }
 
@@ -292,6 +298,8 @@ mod cadence_tests {
             messages: 1,
             reconnects: 0,
             errors: 0,
+            silent_after_ms: None,
+            core: counts_toward_status(name),
         };
         let feeds = [
             feed("hyperliquid_trades", true),

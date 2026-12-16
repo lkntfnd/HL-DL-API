@@ -2242,6 +2242,10 @@ export interface components {
       reconnects: number;
       /** Format: int64 */
       errors: number;
+      /** @description Silence limit for this feed; null means it is never marked silent. */
+      silent_after_ms: components['schemas']['Millis'] | null;
+      /** @description Whether the feed counts toward the server status. News and X feeds do not. */
+      core: boolean;
     };
     /** @description Health of one upstream feed, including the sanitized last error. */
     FeedHealth: components['schemas']['PublicFeed'] & {

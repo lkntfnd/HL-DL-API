@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { downNote, nameList, venueFeeds } from './venues';
 
+const LIMITS: Record<string, number> = {
+  hyperliquid_whales: 300_000,
+  hyperliquid_trades: 60_000,
+  polymarket: 300_000,
+};
 const feed = (name: string, connected: boolean, last: number | null) => ({
   name,
   connected,
@@ -8,6 +13,8 @@ const feed = (name: string, connected: boolean, last: number | null) => ({
   messages: 1,
   reconnects: 0,
   errors: 0,
+  silent_after_ms: LIMITS[name] ?? null,
+  core: true,
 });
 
 describe('liquidation venue feeds', () => {

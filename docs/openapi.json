@@ -10032,6 +10032,21 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "silent_after_ms": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Millis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Silence limit for this feed; null means it is never marked silent."
+          },
+          "core": {
+            "type": "boolean",
+            "description": "Whether the feed counts toward the server status. News and X feeds do not."
           }
         },
         "required": [
@@ -10040,7 +10055,9 @@
           "last_message",
           "messages",
           "reconnects",
-          "errors"
+          "errors",
+          "silent_after_ms",
+          "core"
         ],
         "description": "Health of one upstream feed, without error text."
       },
