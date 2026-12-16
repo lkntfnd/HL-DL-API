@@ -156,6 +156,34 @@ pub fn fill_pages(info: &InfoClient) -> u32 {
     (info.max_reservation() / FILLS_PAGE_COST).clamp(1, MAX_PAGES)
 }
 
+/// Longest a coalesced fills fetch waits for the shared budget to refill
+/// before answering 503; kept well under the 30 s request timeout.
+const MAX_RESERVE_WAIT: Duration = Duration::from_secs(10);
+
+/// Reserves `want` weight, waiting for the bucket to refill when the wait is
+/// at most `max_wait` in total. Returns the wait to advertise on failure.
+async fn reserve_within(
+    info: &InfoClient,
+    want: u32,
+    max_wait: Duration,
+) -> Result<hldl_sources::info::Reservation<'_>, Duration> {
+    let mut waited = Duration::ZERO;
+    loop {
+        match info.reserve(want) {
+            Ok(r) => return Ok(r),
+            Err(ReserveError::NeverFits) => return Err(Duration::from_secs(60)),
+            Err(ReserveError::Wait(wait)) => {
+                let wait = wait.max(Duration::from_millis(10));
+                if waited + wait > max_wait {
+                    return Err(wait);
+                }
+                tokio::time::sleep(wait).await;
+                waited += wait;
+            }
+        }
+    }
+}
+
 fn budget_busy(wait: Duration) -> ApiError {
     ApiError::from(SourceError::BudgetExhausted).with_retry_after(wait)
 }
@@ -171,10 +199,9 @@ async fn fetch_fills(info: &InfoClient, user: Address, start: Millis) -> (ApiRes
     let want = pages
         .saturating_mul(FILLS_PAGE_COST)
         .min(info.max_reservation());
-    let mut res = match info.reserve(want) {
+    let mut res = match reserve_within(info, want, MAX_RESERVE_WAIT).await {
         Ok(r) => r,
-        Err(ReserveError::Wait(wait)) => return (Err(budget_busy(wait)), 0),
-        Err(ReserveError::NeverFits) => return (Err(budget_busy(Duration::from_secs(60))), 0),
+        Err(wait) => return (Err(budget_busy(wait)), 0),
     };
     let mut fills: Vec<UserFill> = Vec::new();
     let mut seen: HashSet<(u64, Millis, bool, String)> = HashSet::new();
@@ -422,4 +449,38 @@ pub async fn flow(
         timestamp: now,
     };
     Ok(json_response(to_json(&body)?))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use hldl_sources::SourcesConfig;
+
+    use super::*;
+
+    fn client(weight_per_min: u32) -> InfoClient {
+        InfoClient::with_budget(&SourcesConfig::default(), weight_per_min).expect("client")
+    }
+
+    #[tokio::test]
+    async fn reservation_waits_for_a_short_refill() {
+        // 1200/min refills 20 weight per second.
+        let info = client(1_200);
+        // Held for the whole test so its weight is not handed back.
+        let _held = info.reserve(info.max_reservation()).expect("drain");
+        let started = std::time::Instant::now();
+        let r = reserve_within(&info, 20, Duration::from_secs(5)).await;
+        assert!(r.is_ok());
+        assert!(started.elapsed() >= Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn reservation_gives_up_beyond_the_wait_limit() {
+        // 60/min refills 1 weight per second; 20 weight needs about 20 s.
+        let info = client(60);
+        let _held = info.reserve(info.max_reservation()).expect("drain");
+        let r = reserve_within(&info, 20, Duration::from_millis(200)).await;
+        assert!(r.is_err());
+    }
 }

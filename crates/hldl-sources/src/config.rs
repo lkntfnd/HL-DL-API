@@ -18,7 +18,7 @@ pub const HL_WEIGHT_LIMIT_PER_MIN: u32 = 1200;
 ///   leaves less: asset contexts of every dex.
 /// - `proxy` = the rest: the server's on-demand calls ([`crate::InfoClient::new`]).
 ///
-/// With the defaults (800, 0.5) this is 400 / 200 / 200 weight per minute.
+/// With the defaults (800, 0.25) this is 200 / 200 / 400 weight per minute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BudgetSplit {
     pub whale_poll: u32,
@@ -133,9 +133,9 @@ mod tests {
         assert_eq!(
             s,
             BudgetSplit {
-                whale_poll: 400,
+                whale_poll: 200,
                 market_ctx: 200,
-                proxy: 200
+                proxy: 400
             }
         );
     }

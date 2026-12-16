@@ -79,7 +79,7 @@ impl Default for SourcesConfig {
             hl_info_url: "https://api.hyperliquid.xyz/info".into(),
             hl_ws_url: "wss://api.hyperliquid.xyz/ws".into(),
             hl_weight_per_min: 800,
-            whale_poll_share: 0.5,
+            whale_poll_share: 0.25,
             whale_poll_min_interval_ms: 30_000,
             watchlist: Vec::new(),
             binance: true,

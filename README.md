@@ -122,6 +122,8 @@ HLDL_MONITOR_API_KEY=$HLDL_KEY TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... ./tar
 
 Use `--once` for a single pass that exits non-zero on any failure (cron or CI).
 
+Give the monitor its own API key. Each key has its own share of the upstream budget, and a monitor pass spends part of it; checking more often than every few minutes with a shared key can trip `429 key_upstream_quota` on the wallet endpoints.
+
 ## Configuration
 
 All settings are environment variables (a `.env` file is loaded if present). See [.env.example](.env.example) for the full list with comments.
@@ -134,7 +136,7 @@ All settings are environment variables (a `.env` file is loaded if present). See
 | `HLDL_WATCHLIST` | none | Wallets that are always tracked |
 | `HLDL_WHALE_USD` | `25000` | Whale trade threshold |
 | `HLDL_HL_WEIGHT_PER_MIN` | `800` | Hyperliquid REST weight budget (HL allows 1200 per IP) |
-| `HLDL_UPSTREAM_SHARE_PER_KEY` | `0.25` | Share of the proxy budget one key may spend per minute |
+| `HLDL_UPSTREAM_SHARE_PER_KEY` | `0.5` | Share of the proxy budget one key may spend per minute |
 | `HLDL_TRUST_PROXY`, `HLDL_TRUSTED_PROXIES` | `false`, loopback | Use `X-Forwarded-For` only from these proxies |
 | `HLDL_MAX_CONNECTIONS` | `4096` | Open connection cap |
 | `HLDL_BINANCE`, `HLDL_BYBIT`, `HLDL_OKX`, `HLDL_POLYMARKET` | `true` | Optional sources |

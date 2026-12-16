@@ -107,10 +107,10 @@ pub struct ServeArgs {
     #[arg(long, env = "HLDL_API_IP_RATE_BURST", default_value_t = 1_000)]
     pub api_ip_rate_burst: u32,
     /// Share of the proxy upstream budget one API key may spend per minute (0 < x <= 1).
-    #[arg(long, env = "HLDL_UPSTREAM_SHARE_PER_KEY", default_value_t = 0.25)]
+    #[arg(long, env = "HLDL_UPSTREAM_SHARE_PER_KEY", default_value_t = 0.5)]
     pub upstream_share_per_key: f64,
     /// Share of HLDL_HL_WEIGHT_PER_MIN reserved for whale position polling (0..=1).
-    #[arg(long, env = "HLDL_WHALE_POLL_SHARE", default_value_t = 0.5)]
+    #[arg(long, env = "HLDL_WHALE_POLL_SHARE", default_value_t = 0.25)]
     pub whale_poll_share: f64,
     /// Use `X-Forwarded-For` when the TCP peer is in HLDL_TRUSTED_PROXIES.
     #[arg(long, env = "HLDL_TRUST_PROXY", default_value = "false", action = ArgAction::Set,
@@ -271,7 +271,7 @@ impl Default for ServerConfig {
                 per_min: nz(12_000),
                 burst: nz(1_000),
             },
-            upstream_share_per_key: 0.25,
+            upstream_share_per_key: 0.5,
             trust_proxy: false,
             trusted_proxies: default_trusted_proxies(),
             max_connections: 4096,

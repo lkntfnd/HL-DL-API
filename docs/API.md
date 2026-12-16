@@ -42,8 +42,8 @@ hldl-server serve                       # `serve` is the default command
 | `HLDL_AUTH_FAIL_PER_MIN` | `10` | Failed authentications per IP per minute before 429 |
 | `HLDL_AUTH_FAIL_GLOBAL_PER_MIN` | `600` | Failed authentications per minute across all clients before 429 |
 | `HLDL_API_IP_RATE_PER_MIN` / `HLDL_API_IP_RATE_BURST` | `12000` / `1000` | Per-IP limit on authenticated routes, with or without a key |
-| `HLDL_UPSTREAM_SHARE_PER_KEY` | `0.25` | Share of the proxy upstream budget one key may spend per minute (0 < x <= 1) |
-| `HLDL_WHALE_POLL_SHARE` | `0.5` | Share of `HLDL_HL_WEIGHT_PER_MIN` reserved for whale position polling (0..=1) |
+| `HLDL_UPSTREAM_SHARE_PER_KEY` | `0.5` | Share of the proxy upstream budget one key may spend per minute (0 < x <= 1) |
+| `HLDL_WHALE_POLL_SHARE` | `0.25` | Share of `HLDL_HL_WEIGHT_PER_MIN` reserved for whale position polling (0..=1) |
 | `HLDL_TRUST_PROXY` | `false` | Use `X-Forwarded-For` when the TCP peer is a trusted proxy |
 | `HLDL_TRUSTED_PROXIES` | `127.0.0.1/32,::1/128` | Comma-separated CIDRs of reverse proxies whose `X-Forwarded-For` is believed |
 | `HLDL_MAX_CONNECTIONS` | `4096` | Open TCP connections; further connections are closed at once |
@@ -129,8 +129,8 @@ shutdown the server stops accepting, lets requests in flight finish for up to
 
 Proxy endpoints (order book, candles, wallet data, fills, flow) spend the
 Hyperliquid REST weight of this server. `HLDL_HL_WEIGHT_PER_MIN` (default 800)
-is split into whale polling (`HLDL_WHALE_POLL_SHARE`, default half), market
-contexts (a quarter) and the proxy budget (the rest: 200/min by default). Each
+is split into whale polling (`HLDL_WHALE_POLL_SHARE`, default a quarter), market
+contexts (a quarter) and the proxy budget (the rest: 400/min by default). Each
 API key may spend `HLDL_UPSTREAM_SHARE_PER_KEY` of the proxy budget per minute.
 A request may start while the key's balance covers its first upstream call;
 what it actually spent is deducted afterwards, and the key then waits

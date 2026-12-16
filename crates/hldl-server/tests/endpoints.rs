@@ -451,11 +451,12 @@ async fn upstream_failures_are_remembered_briefly() {
 
 #[tokio::test]
 async fn per_key_upstream_quota() {
-    // Proxy budget 200/min (defaults); 1% of it is 2 weight per key.
-    let cfg = ServerConfig {
+    // Proxy budget 200/min with whale share 0.5; 1% of it is 2 weight per key.
+    let mut cfg = ServerConfig {
         upstream_share_per_key: 0.01,
         ..test_config()
     };
+    cfg.sources.whale_poll_share = 0.5;
     let t = app_with(cfg, true);
     // The first call is admitted (and fails upstream: no server listens).
     assert_eq!(
@@ -485,6 +486,7 @@ async fn fills_refused_up_front_when_the_budget_cannot_cover_them() {
         ..test_config()
     };
     cfg.sources.hl_weight_per_min = 40;
+    cfg.sources.whale_poll_share = 0.5;
     let t = app_with(cfg, true);
     // Spend 6 of 10 with failing order book calls (weight 2 each).
     for coin in ["BTC", "ETH", "xyz:TSLA"] {

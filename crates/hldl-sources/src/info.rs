@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn default_client_gets_proxy_share() {
         let c = InfoClient::new(&SourcesConfig::default()).expect("client");
-        assert_eq!(c.budget_per_min(), 200);
+        assert_eq!(c.budget_per_min(), 400);
     }
 
     #[tokio::test]
