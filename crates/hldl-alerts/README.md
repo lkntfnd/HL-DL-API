@@ -1,0 +1,245 @@
+# hldl-alerts
+
+Alert rules for HL-DL-API. Rules live in a TOML file. The server evaluates
+them against live data and sends messages to Telegram, Discord or generic
+webhooks.
+
+The server reads the file path from `HLDL_ALERTS_FILE`. With the variable
+unset, alerts are off.
+
+## Example
+
+```toml
+# Channels: where alerts go. Secrets come from environment variables only.
+
+[[channel]]
+name = "tg-desk"
+kind = "telegram"
+bot_token_env = "HLDL_TG_TOKEN"   # variable that holds the bot token
+chat_id = -1001234567890            # or: chat_id_env = "HLDL_TG_CHAT"
+
+[[channel]]
+name = "discord-alerts"
+kind = "discord"
+url_env = "HLDL_DISCORD_WEBHOOK_URL"
+
+[[channel]]
+name = "my-bot"
+kind = "webhook"
+url_env = "HLDL_HOOK_URL"
+secret_env = "HLDL_HOOK_SECRET"     # optional: sign every request
+rate_per_min = 120                  # webhook default 60, max 600
+queue_size = 512                    # default 256
+
+# Rules: what to watch.
+
+[[rule]]
+name = "big-liquidations"
+kind = "liquidation"
+channels = ["tg-desk", "discord-alerts"]
+min_usd = 1_000_000
+coins = ["BTC", "ETH"]
+exchanges = ["hyperliquid", "binance", "bybit", "okx"]
+side = "long"                       # long | short
+cooldown_secs = 60
+
+[[rule]]
+name = "smart-whale-buys"
+kind = "whale_trade"
+channels = ["tg-desk"]
+min_usd = 250_000
+side = "buy"                        # aggressor side: buy | sell
+tags = ["smart", "watchlist"]
+
+[[rule]]
+name = "large-trades"
+kind = "large_trade"
+channels = ["my-bot"]
+min_usd = 1_000_000
+coins = ["BTC"]
+
+[[rule]]
+name = "watchlist-moves"
+kind = "position_change"
+channels = ["tg-desk", "my-bot"]
+kinds = ["opened", "closed", "flipped"]
+min_usd = 100_000
+wallets = ["0x0123456789abcdef0123456789abcdef01234567"]
+
+[[rule]]
+name = "whales-near-liq"
+kind = "near_liquidation"
+channels = ["discord-alerts"]
+max_distance_pct = 3
+min_usd = 500_000
+tags = ["whale", "smart"]
+cooldown_secs = 1800
+
+[[rule]]
+name = "extreme-funding"
+kind = "funding"
+channels = ["tg-desk"]
+min_abs_hourly = 0.0005             # 0.05 % per hour
+coins = ["BTC", "ETH", "SOL"]
+cooldown_secs = 3600
+
+[[rule]]
+name = "oi-spikes"
+kind = "oi_change"
+channels = ["discord-alerts"]
+window = "1h"
+min_pct = 10
+min_oi_usd = 5_000_000
+
+[[rule]]
+name = "hlp-flip"
+kind = "hlp_flip"
+channels = ["tg-desk"]
+
+[[rule]]
+name = "hlp-extremes"
+kind = "hlp_sentiment"
+channels = ["tg-desk"]
+min_abs_z = 2
+hours = 24
+cooldown_secs = 21600
+
+[[rule]]
+name = "polymarket-whales"
+kind = "poly_whale"
+channels = ["my-bot"]
+min_usd = 100_000
+enabled = false
+```
+
+A test parses this block, so it stays valid.
+
+## Channels
+
+| Key | Kinds | Required | Meaning |
+|---|---|---|---|
+| `name` | all | yes | 1-64 characters of `A-Z a-z 0-9 _ - .`, unique |
+| `kind` | all | yes | `telegram`, `discord` or `webhook` |
+| `bot_token_env` | telegram | yes | Variable holding the bot token |
+| `chat_id` | telegram | one of | Numeric chat id (integer or string) or `@channel` |
+| `chat_id_env` | telegram | one of | Variable holding the chat id |
+| `url_env` | discord, webhook | yes | Variable holding the URL |
+| `secret_env` | webhook | no | Variable holding the HMAC key, at least 16 bytes |
+| `rate_per_min` | all | no | Telegram 1-20 (default 20), Discord 1-25 (default 25), webhook 1-600 (default 60) |
+| `queue_size` | all | no | 1-10,000, default 256 |
+
+- Secrets never go in the file. A missing or blank variable is a load error
+  that names the variable. A set but unusable value is described (for
+  example "is an http URL") and never echoed.
+- URLs must be `https`. Plain `http` is accepted only for `localhost`,
+  `127.0.0.0/8` and `::1`, for local tests.
+- Telegram tokens must look like `<digits>:<token>`.
+
+## Rules
+
+Every rule has:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | Unique, same character set as channel names |
+| `kind` | required | See below |
+| `channels` | required | Channel names, at least one, no repeats |
+| `cooldown_secs` | 300 | Per rule and subject; 0 sends every match; max 604,800 |
+| `enabled` | true | A disabled rule is validated but never evaluated |
+
+Filters by kind. A key that does not apply to the kind is a load error.
+List filters must not be empty; leave the key out to match everything.
+`coins` compare without case.
+
+| Kind | Source | Filters | Subject (cooldown key) |
+|---|---|---|---|
+| `liquidation` | stream | `min_usd`, `coins`, `exchanges` (hyperliquid, binance, bybit, okx), `side` (long, short) | `exchange:coin:side` |
+| `whale_trade` | stream | `min_usd`, `coins`, `side` (buy, sell), `tags` | `coin:side` |
+| `large_trade` | stream | same as `whale_trade` | `coin:side` |
+| `position_change` | stream | `kinds` (opened, increased, reduced, closed, flipped), `min_usd` (on the size change), `coins`, `tags`, `wallets` | `wallet:coin:kind` |
+| `near_liquidation` | every 60 s | `max_distance_pct` (default 5), `min_usd` (position value), `coins`, `tags` | `wallet:coin` |
+| `funding` | every 60 s | `min_abs_hourly` (required, fraction, e.g. 0.0005 = 0.05 %/h), `coins` | `coin` |
+| `oi_change` | every 60 s | `window` (required: 5m, 10m, 15m, 1h, 2h, 3h, 4h, 12h, 24h), `min_pct` (required, absolute change), `min_oi_usd` (larger of start and end OI), `coins` | `coin` |
+| `hlp_flip` | stream | none | `hlp` |
+| `hlp_sentiment` | every 60 s | `min_abs_z` (default 2), `hours` (1-168, default 24) | the signal name |
+| `poly_whale` | stream | `min_usd` | `wallet:market` |
+
+- `tags` match when the wallet (for trades: buyer or seller) carries any
+  listed tag in the whale registry: `whale`, `watchlist`, `smart`, `dumb`,
+  `hlp`, `liquidator`.
+- `whale_trade` sees trades at or above the server's whale threshold
+  (default $25,000); `large_trade` sees trades at or above the large-trade
+  threshold (default $100,000).
+- `near_liquidation` uses the mark price of the wallet's last snapshot. A
+  position that stays near liquidation fires once per wallet and coin per
+  cooldown.
+- `hlp_sentiment` fires only with at least 30 one-minute samples in the window.
+
+Limits: at most 200 rules and 20 channels, file at most 1 MiB, regular file
+only (a symlink to a regular file is fine). Unknown keys anywhere are a load
+error. Numbers must be finite and in range (for example `min_usd` 0 to 1e12,
+`max_distance_pct` above 0 and at most 100, `min_abs_hourly` above 0 and at
+most 1).
+
+## Messages
+
+Messages are short, with USD amounts grouped by thousands, prices to about
+five significant digits, wallets shortened to `0x1234…abcd` plus the
+operator label and registry tags. Example:
+
+```
+Liquidation: BTC long $2,000,000
+Hyperliquid · 20 BTC @ $100,000
+Wallet 0x1234…abcd (Desk A) [whale, smart]
+rule: big-liquidations
+```
+
+- Telegram: `parse_mode = HTML`; every dynamic value is HTML-escaped; link
+  previews off; capped at 4,000 characters on line boundaries.
+- Discord: plain `content` with markdown escaped, `@` followed by a
+  zero-width space, and `allowed_mentions: {"parse": []}`; capped at 1,900
+  characters.
+- Webhook: `POST` with `Content-Type: application/json` and body
+  `{"rule", "kind", "time", "subject", "text", "data"}`. `time` is epoch
+  milliseconds; `data` is the matched event or state as JSON plus wallet
+  label and tags.
+
+## Webhook signatures
+
+With `secret_env` set, each request carries:
+
+- `X-HLDL-Timestamp`: Unix seconds.
+- `X-HLDL-Signature`: `sha256=` + lowercase hex of
+  HMAC-SHA256(key, `<timestamp>.<raw body>`).
+
+To verify: recompute over the exact received body, compare in constant
+time, and reject timestamps more than 5 minutes from your clock (replays).
+
+```python
+import hmac, hashlib, time
+def verify(key: bytes, ts: str, body: bytes, sig: str) -> bool:
+    if abs(time.time() - int(ts)) > 300:
+        return False
+    mac = hmac.new(key, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest("sha256=" + mac, sig)
+```
+
+## Delivery
+
+- One bounded queue per channel. A full queue drops the alert and counts it.
+- Sliding one-minute rate limit per channel (`rate_per_min`).
+- Up to 4 attempts on HTTP 429, 5xx and transport errors. The wait is
+  `Retry-After` (header, or Telegram `parameters.retry_after`, or Discord
+  `retry_after`), else 1 s, 2 s, 4 s; every wait is capped at 60 s. Other
+  4xx responses are not retried.
+- 10 s request timeout. Redirects are not followed.
+- Errors are logged with the channel name and HTTP status or a transport
+  error with the URL removed. Tokens and URLs are never logged; `Debug`
+  output of the config prints `Secret(***)`.
+- At shutdown, alerts still queued are counted as dropped.
+
+## Read-only views
+
+`Alerts::rules()`, `Alerts::channels()`, `Alerts::recent(n)` (newest first,
+last 1,000 kept) and `Alerts::stats()` serialize to JSON and hold no secret
+or URL.
