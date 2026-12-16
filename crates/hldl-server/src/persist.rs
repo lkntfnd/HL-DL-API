@@ -8,9 +8,15 @@
 //! file is renamed into place and the directory is synced. A file of an
 //! unknown format, a newer version or over a size limit is renamed to
 //! `state.json.gz.rejected-<ms>`; an unreadable one to
-//! `state.json.gz.corrupt-<ms>`. The server then restores
+//! `state.json.gz.corrupt-<ms>`; anything that is not a regular file is
+//! moved aside as rejected without being opened. The server then restores
 //! `state.json.gz.prev` if that is usable, else starts empty. Nothing about
 //! the state file stops the server.
+//!
+//! A state file that could not be read (permissions, I/O error) and was not
+//! moved aside is never replaced: [`RestoreOutcome::write_guard`] returns
+//! `None` and [`start`] leaves snapshots off for the run. The writer itself
+//! also replaces only a state file this process read or wrote ([`WriteGuard`]).
 
 use std::{
     cell::{Cell, RefCell},
@@ -19,7 +25,7 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
@@ -46,7 +52,7 @@ pub const DEFAULT_FINAL_TIMEOUT: Duration = Duration::from_secs(20);
 /// Default largest state file read (compressed bytes).
 pub const DEFAULT_MAX_COMPRESSED: u64 = 512 << 20;
 /// Default largest decompressed JSON read.
-pub const DEFAULT_MAX_DECOMPRESSED: u64 = 2 << 30;
+pub const DEFAULT_MAX_DECOMPRESSED: u64 = 1 << 30;
 /// gzip level: snapshot time matters more than a few percent of file size.
 const COMPRESSION: u32 = 1;
 const IO_BUFFER: usize = 256 << 10;
@@ -67,7 +73,7 @@ pub struct PersistConfig {
 }
 
 impl PersistConfig {
-    /// Defaults: 60 s interval, 20 s shutdown bound, 512 MiB / 2 GiB read limits.
+    /// Defaults: 60 s interval, 20 s shutdown bound, 512 MiB / 1 GiB read limits.
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -93,7 +99,55 @@ impl PersistConfig {
     }
 }
 
+/// Identity of a file on disk: device, inode, size and modification time.
+/// A file replaced or rewritten by anyone else gets a different stamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn of(m: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (m.dev(), m.ino())
+        };
+        #[cfg(not(unix))]
+        let (dev, ino) = (0, 0);
+        Self {
+            dev,
+            ino,
+            len: m.len(),
+            mtime: m.modified().ok(),
+        }
+    }
+}
+
+/// Which state file the writer may rotate to `.prev`: only one this process
+/// read at startup or wrote since. Get it from [`RestoreOutcome::write_guard`]
+/// (or [`WriteGuard::empty_dir`] for a directory known to hold no state file).
+#[derive(Debug, PartialEq, Eq)]
+pub struct WriteGuard {
+    /// `None`: no state file is expected at the main path.
+    expect: Option<FileStamp>,
+}
+
+impl WriteGuard {
+    /// For a directory with no state file: the writer refuses to replace any
+    /// state file that appears there.
+    #[must_use]
+    pub fn empty_dir() -> Self {
+        Self { expect: None }
+    }
+}
+
 /// Result of [`restore`]. Every variant leaves a usable store.
+// Made once at startup; boxing the large variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RestoreOutcome {
     /// No state file: first start.
@@ -101,6 +155,8 @@ pub enum RestoreOutcome {
     Restored {
         /// The file that was read: the state file, or `.prev`.
         path: PathBuf,
+        /// Identity of `state.json.gz` when that is the file read, else `None`.
+        main_file: Option<FileStamp>,
         /// When `.prev` was used because the state file was rejected or
         /// corrupt: why, and where that file was moved.
         fallback: Option<Fallback>,
@@ -111,8 +167,9 @@ pub enum RestoreOutcome {
         duration_ms: u64,
         report: ImportReport,
     },
-    /// Unknown format, newer version or over a size limit. Moved aside to
-    /// `moved_to` (None when the rename failed); the store stays empty.
+    /// Unknown format, newer version, over a size limit or not a regular
+    /// file. Moved aside to `moved_to` (None when the rename failed); the
+    /// store stays empty.
     Rejected {
         reason: String,
         moved_to: Option<PathBuf>,
@@ -122,8 +179,45 @@ pub enum RestoreOutcome {
         reason: String,
         moved_to: Option<PathBuf>,
     },
-    /// The directory or file could not be read; left in place.
+    /// The directory or a state file could not be read; left in place.
+    /// Snapshots must not run, or they would replace that file.
     Unavailable { reason: String },
+}
+
+impl RestoreOutcome {
+    /// The guard for the snapshot writer, or `None` when a state file was
+    /// left in place unread (unreadable, or a failed move aside): writing
+    /// would rotate it to `.prev` and then overwrite it.
+    #[must_use]
+    pub fn write_guard(&self) -> Option<WriteGuard> {
+        match self {
+            Self::Missing => Some(WriteGuard::empty_dir()),
+            Self::Restored {
+                main_file,
+                fallback,
+                ..
+            } => {
+                if fallback.as_ref().is_some_and(|f| f.moved_to.is_none()) {
+                    None
+                } else {
+                    Some(WriteGuard { expect: *main_file })
+                }
+            }
+            Self::Rejected { moved_to, .. } | Self::Corrupt { moved_to, .. } => {
+                moved_to.as_ref().map(|_| WriteGuard::empty_dir())
+            }
+            Self::Unavailable { .. } => None,
+        }
+    }
+
+    /// A state file was left in place without being read.
+    fn left_unread(&self) -> bool {
+        match self {
+            Self::Missing | Self::Restored { .. } => false,
+            Self::Rejected { moved_to, .. } | Self::Corrupt { moved_to, .. } => moved_to.is_none(),
+            Self::Unavailable { .. } => true,
+        }
+    }
 }
 
 /// Why the state file was set aside before `.prev` was restored.
@@ -156,6 +250,8 @@ pub struct PersistStatus {
 
 #[derive(Debug, Default)]
 struct StatusInner {
+    /// Snapshots are off for this run (the state file could not be read).
+    disabled: bool,
     last: Option<SnapshotInfo>,
     snapshots: u64,
     failures: u64,
@@ -172,6 +268,23 @@ pub struct PersistReport {
 }
 
 impl PersistStatus {
+    /// Status of a run whose snapshots are off; `reason` is reported as
+    /// `last_error` and should be short (no paths).
+    #[must_use]
+    pub fn disabled(reason: &str) -> Self {
+        let s = Self::default();
+        {
+            let mut i = s.inner.lock();
+            i.disabled = true;
+            i.last_error = Some(reason.to_owned());
+        }
+        s
+    }
+    /// False when snapshots are off for this run.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        !self.inner.lock().disabled
+    }
     #[must_use]
     pub fn last_snapshot(&self) -> Option<SnapshotInfo> {
         self.inner.lock().last
@@ -199,9 +312,20 @@ impl PersistStatus {
             }
             Err(e) => {
                 s.failures = s.failures.saturating_add(1);
-                s.last_error = Some(e.to_string());
+                s.last_error = Some(short_reason(e));
             }
         }
+    }
+}
+
+/// Text for `last_error`: the error kind or one of this module's own
+/// messages, never a path.
+fn short_reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::Other | io::ErrorKind::TimedOut | io::ErrorKind::AlreadyExists => {
+            e.to_string()
+        }
+        kind => kind.to_string(),
     }
 }
 
@@ -230,6 +354,7 @@ pub fn restore(store: &Store, cfg: &PersistConfig) -> RestoreOutcome {
             bytes,
             duration_ms,
             report,
+            ..
         } => tracing::info!(
             path = %path.display(),
             fell_back = fallback.is_some(),
@@ -253,7 +378,10 @@ pub fn restore(store: &Store, cfg: &PersistConfig) -> RestoreOutcome {
             "state file is corrupt; starting empty"
         ),
         RestoreOutcome::Unavailable { reason } => {
-            tracing::error!(reason, "state file could not be read; starting empty");
+            tracing::error!(
+                reason,
+                "state file could not be read; starting empty and leaving it in place"
+            );
         }
     }
     outcome
@@ -283,6 +411,8 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
             | RestoreOutcome::Corrupt { reason, moved_to } => (reason.clone(), moved_to.clone()),
             _ => return first,
         };
+        // A main file that could not be moved aside still lets `.prev` be
+        // restored; `write_guard` then keeps snapshots off.
         if !exists(&prev) {
             return first;
         }
@@ -303,12 +433,22 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
                 ..
             } => RestoreOutcome::Restored {
                 path,
+                main_file: None,
                 fallback: Some(Fallback { reason, moved_to }),
                 created,
                 bytes,
                 duration_ms,
                 report,
             },
+            // `.prev` is still there unread: a later rotation would overwrite it.
+            other if other.left_unread() => {
+                tracing::error!(outcome = ?other, "the previous snapshot could not be read either");
+                RestoreOutcome::Unavailable {
+                    reason: format!(
+                        "state file set aside ({reason}); previous snapshot: {other:?}"
+                    ),
+                }
+            }
             other => {
                 tracing::error!(outcome = ?other, "the previous snapshot is not usable either");
                 first
@@ -317,18 +457,55 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
     }
     if exists(&prev) {
         tracing::warn!(path = %prev.display(), "state file missing; restoring the previous snapshot");
-        return restore_file(store, cfg, prev, start);
+        return match restore_file(store, cfg, prev, start) {
+            RestoreOutcome::Restored {
+                path,
+                fallback,
+                created,
+                bytes,
+                duration_ms,
+                report,
+                ..
+            } => RestoreOutcome::Restored {
+                path,
+                main_file: None,
+                fallback,
+                created,
+                bytes,
+                duration_ms,
+                report,
+            },
+            other => other,
+        };
     }
     RestoreOutcome::Missing
 }
 
 /// Reads one state file into `store`; moves it aside when rejected or corrupt.
+/// `main_file` of a `Restored` result is the stamp of the file read.
 fn restore_file(
     store: &Store,
     cfg: &PersistConfig,
     path: PathBuf,
     start: Instant,
 ) -> RestoreOutcome {
+    // Check before opening: opening a FIFO would block startup. A symlink,
+    // directory, socket or device is not a state file this server wrote.
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => {
+            return RestoreOutcome::Rejected {
+                reason: "not a regular file".to_owned(),
+                moved_to: move_aside(&path, "rejected"),
+            };
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return RestoreOutcome::Missing,
+        Err(e) => {
+            return RestoreOutcome::Unavailable {
+                reason: format!("{}: {e}", path.display()),
+            };
+        }
+    }
     let file = match File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return RestoreOutcome::Missing,
@@ -338,8 +515,9 @@ fn restore_file(
             };
         }
     };
-    let bytes = match file.metadata() {
-        Ok(m) if m.is_file() => m.len(),
+    // Re-check on the handle in case the path was swapped after the first check.
+    let (bytes, stamp) = match file.metadata() {
+        Ok(m) if m.is_file() => (m.len(), FileStamp::of(&m)),
         Ok(_) => {
             return RestoreOutcome::Unavailable {
                 reason: format!("{} is not a regular file", path.display()),
@@ -366,6 +544,7 @@ fn restore_file(
             let report = store.import_state(env.state, now_ms());
             RestoreOutcome::Restored {
                 path,
+                main_file: Some(stamp),
                 fallback: None,
                 created: env.created,
                 bytes,
@@ -572,18 +751,25 @@ struct EnvelopeOut<'a> {
 }
 
 /// Export the store and write it atomically. Blocking: call from a blocking
-/// thread (the task in [`spawn`] does).
+/// thread (the task in [`spawn`] does). The current state file is rotated to
+/// `.prev` only when `guard` knows it (this process read or wrote it);
+/// `guard` then records the new file.
 ///
 /// # Errors
-/// The directory cannot be created, is not a directory, or a write, sync or
-/// rename fails. The previous state file is then left in place.
-pub fn snapshot(store: &Store, cfg: &PersistConfig) -> io::Result<SnapshotInfo> {
+/// The directory cannot be created, is not a directory, a write, sync or
+/// rename fails, or the state file there is not the one `guard` expects. The
+/// existing state file is then left in place.
+pub fn snapshot(
+    store: &Store,
+    cfg: &PersistConfig,
+    guard: &mut WriteGuard,
+) -> io::Result<SnapshotInfo> {
     let start = Instant::now();
     let state = store.export_state();
     let export_ms = elapsed_ms(start);
     let items = state.item_count();
     let created = now_ms();
-    let bytes = write_state(cfg, &state, created)?;
+    let bytes = write_state(cfg, &state, created, guard)?;
     drop(state);
     Ok(SnapshotInfo {
         time: created,
@@ -594,18 +780,33 @@ pub fn snapshot(store: &Store, cfg: &PersistConfig) -> io::Result<SnapshotInfo> 
     })
 }
 
-fn write_state(cfg: &PersistConfig, state: &StateV1, created: Millis) -> io::Result<u64> {
+fn write_state(
+    cfg: &PersistConfig,
+    state: &StateV1,
+    created: Millis,
+    guard: &mut WriteGuard,
+) -> io::Result<u64> {
     ensure_dir(&cfg.dir)?;
     let tmp = cfg.tmp_path();
     remove_if_present(&tmp)?;
-    let result = write_tmp(&tmp, state, created).and_then(|bytes| {
+    let result = write_tmp(&tmp, state, created).and_then(|(bytes, written)| {
         let main = cfg.state_path();
-        match fs::rename(&main, cfg.prev_path()) {
-            Ok(()) => {}
+        match fs::symlink_metadata(&main) {
+            Ok(m) => {
+                if guard.expect != Some(FileStamp::of(&m)) {
+                    return Err(io::Error::other(
+                        "the state file on disk was not read or written by this process; \
+                         left in place",
+                    ));
+                }
+                fs::rename(&main, cfg.prev_path())?;
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
         fs::rename(&tmp, &main)?;
+        // A rename keeps device, inode, size and modification time.
+        guard.expect = Some(written);
         sync_dir(&cfg.dir);
         Ok(bytes)
     });
@@ -615,7 +816,7 @@ fn write_state(cfg: &PersistConfig, state: &StateV1, created: Millis) -> io::Res
     result
 }
 
-fn write_tmp(tmp: &Path, state: &StateV1, created: Millis) -> io::Result<u64> {
+fn write_tmp(tmp: &Path, state: &StateV1, created: Millis) -> io::Result<(u64, FileStamp)> {
     let mut opts = OpenOptions::new();
     // `create_new` refuses an existing file or symlink at the path.
     opts.write(true).create_new(true);
@@ -638,7 +839,8 @@ fn write_tmp(tmp: &Path, state: &StateV1, created: Millis) -> io::Result<u64> {
     let gz = out.into_inner().map_err(io::IntoInnerError::into_error)?;
     let file = gz.finish()?;
     file.sync_all()?;
-    Ok(file.metadata()?.len())
+    let meta = file.metadata()?;
+    Ok((meta.len(), FileStamp::of(&meta)))
 }
 
 fn ensure_dir(dir: &Path) -> io::Result<()> {
@@ -646,7 +848,7 @@ fn ensure_dir(dir: &Path) -> io::Result<()> {
         Ok(m) if m.is_dir() => Ok(()),
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("{} exists and is not a directory", dir.display()),
+            "the data directory path exists and is not a directory",
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let mut b = fs::DirBuilder::new();
@@ -680,6 +882,36 @@ fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
+/// Reason reported as `last_error` when snapshots are off for the run.
+pub const DISABLED_REASON: &str =
+    "state file could not be read at startup; snapshots are off so it is not replaced";
+
+/// Start snapshots after [`restore`]. `restored` is `None` when the restore
+/// did not complete (its task panicked). Snapshots run only when the restore
+/// left no state file unread ([`RestoreOutcome::write_guard`]); otherwise the
+/// returned status reports them off and nothing is ever written.
+#[must_use]
+pub fn start(
+    store: Arc<Store>,
+    cfg: PersistConfig,
+    restored: Option<&RestoreOutcome>,
+    shutdown: watch::Receiver<bool>,
+) -> PersistHandle {
+    match restored.and_then(RestoreOutcome::write_guard) {
+        Some(guard) => spawn(store, cfg, guard, shutdown),
+        None => {
+            tracing::error!(
+                "state snapshots are off for this run: the state file could not be read and \
+                 is left in place; fix its permissions or move it, then restart"
+            );
+            PersistHandle {
+                task: tokio::spawn(async {}),
+                status: PersistStatus::disabled(DISABLED_REASON),
+            }
+        }
+    }
+}
+
 /// Snapshot every `cfg.interval` (first one after one interval) and once more
 /// when `shutdown` turns true or its sender is dropped; the last one is
 /// bounded by `cfg.final_timeout`. Work runs on the blocking pool.
@@ -687,19 +919,22 @@ fn sync_dir(dir: &Path) {
 pub fn spawn(
     store: Arc<Store>,
     cfg: PersistConfig,
+    guard: WriteGuard,
     shutdown: watch::Receiver<bool>,
 ) -> PersistHandle {
     let status = PersistStatus::default();
-    let task = tokio::spawn(run(store, cfg, shutdown, status.clone()));
+    let task = tokio::spawn(run(store, cfg, guard, shutdown, status.clone()));
     PersistHandle { task, status }
 }
 
 async fn run(
     store: Arc<Store>,
     cfg: PersistConfig,
+    guard: WriteGuard,
     mut shutdown: watch::Receiver<bool>,
     status: PersistStatus,
 ) {
+    let guard = Arc::new(Mutex::new(guard));
     let period = cfg.interval.max(MIN_INTERVAL);
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -714,7 +949,7 @@ async fn run(
                 }
             }
             _ = tick.tick() => {
-                let result = snapshot_blocking(&store, &cfg).await;
+                let result = snapshot_blocking(&store, &cfg, &guard).await;
                 match &result {
                     Ok(info) => tracing::debug!(
                         bytes = info.bytes,
@@ -729,17 +964,21 @@ async fn run(
             }
         }
     }
-    let result =
-        match tokio::time::timeout(cfg.final_timeout, snapshot_blocking(&store, &cfg)).await {
-            Ok(r) => r,
-            Err(_) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "shutdown snapshot did not finish within {} s",
-                    cfg.final_timeout.as_secs()
-                ),
-            )),
-        };
+    let result = match tokio::time::timeout(
+        cfg.final_timeout,
+        snapshot_blocking(&store, &cfg, &guard),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "shutdown snapshot did not finish within {} s",
+                cfg.final_timeout.as_secs()
+            ),
+        )),
+    };
     match &result {
         Ok(info) => tracing::info!(
             bytes = info.bytes,
@@ -754,10 +993,18 @@ async fn run(
     status.record(&result);
 }
 
-async fn snapshot_blocking(store: &Arc<Store>, cfg: &PersistConfig) -> io::Result<SnapshotInfo> {
+async fn snapshot_blocking(
+    store: &Arc<Store>,
+    cfg: &PersistConfig,
+    guard: &Arc<Mutex<WriteGuard>>,
+) -> io::Result<SnapshotInfo> {
     let store = Arc::clone(store);
     let cfg = cfg.clone();
-    tokio::task::spawn_blocking(move || snapshot(&store, &cfg))
+    let guard = Arc::clone(guard);
+    tokio::task::spawn_blocking(move || snapshot(&store, &cfg, &mut guard.lock()))
         .await
-        .map_err(|e| io::Error::other(format!("snapshot task failed: {e}")))?
+        .map_err(|e| {
+            tracing::error!(error = %e, "snapshot task failed");
+            io::Error::other("snapshot task failed")
+        })?
 }

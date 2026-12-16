@@ -489,6 +489,18 @@ async fn health_status_and_errors() {
     );
     let spec = anon.openapi().await.unwrap();
     assert_eq!(spec["openapi"], "3.1.0");
+    // A body past the client's limit fails cleanly; the limit is per client.
+    let small = Client::builder(format!("http://{}", s.addr))
+        .max_response_bytes(64 << 10)
+        .build()
+        .unwrap();
+    match small.openapi().await {
+        Err(Error::TooLarge { endpoint, limit }) => {
+            assert_eq!((endpoint.as_str(), limit), ("/api/openapi.json", 64 << 10));
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+    assert_eq!(small.health().await.unwrap().status, h.status);
 
     // Wrong key, no key, unknown coin, metrics off.
     let bad = Client::new(format!("http://{}", s.addr), "hldl_wrong_key_value").unwrap();

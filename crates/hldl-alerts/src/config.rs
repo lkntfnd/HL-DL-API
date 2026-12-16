@@ -6,6 +6,7 @@
 
 use std::{
     collections::HashSet,
+    fmt,
     io::Read as _,
     net::IpAddr,
     path::{Path, PathBuf},
@@ -213,8 +214,9 @@ pub struct Rule {
     pub(crate) channel_idx: Vec<usize>,
 }
 
-/// Resolved delivery target. Every token and URL is a [`Secret`].
-#[derive(Clone, Debug)]
+/// Resolved delivery target. Every token and URL is a [`Secret`]. `Debug`
+/// shows the kind only: `chat_id` and `api_base` are redacted too.
+#[derive(Clone)]
 pub(crate) enum Target {
     Telegram {
         token: Secret,
@@ -228,6 +230,26 @@ pub(crate) enum Target {
         url: Secret,
         secret: Option<Secret>,
     },
+}
+
+impl fmt::Debug for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const R: &str = "***";
+        match self {
+            Self::Telegram { .. } => f
+                .debug_struct("Telegram")
+                .field("token", &R)
+                .field("chat_id", &R)
+                .field("api_base", &R)
+                .finish(),
+            Self::Discord { .. } => f.debug_struct("Discord").field("url", &R).finish(),
+            Self::Webhook { secret, .. } => f
+                .debug_struct("Webhook")
+                .field("url", &R)
+                .field("signed", &secret.is_some())
+                .finish(),
+        }
+    }
 }
 
 /// One validated `[[channel]]` with its secrets resolved from the environment.
@@ -1003,9 +1025,26 @@ min_pct = 5.5
     fn debug_output_has_no_secrets() {
         let cfg = parse("").unwrap();
         let dbg = format!("{cfg:?}");
-        for secret in [TOKEN, HOOK_SECRET, "secret-path", "hunter2"] {
+        for secret in [
+            TOKEN,
+            HOOK_SECRET,
+            "secret-path",
+            "hunter2",
+            "-1001234567890",
+            "api.telegram.org",
+        ] {
             assert!(!dbg.contains(secret), "{secret} leaked in Debug");
         }
+        let tg = Target::Telegram {
+            token: Secret::new(TOKEN),
+            chat_id: "@private_channel".to_owned(),
+            api_base: "http://10.0.0.5:8081".to_owned(),
+        };
+        let dbg = format!("{tg:?}");
+        assert_eq!(
+            dbg,
+            r#"Telegram { token: "***", chat_id: "***", api_base: "***" }"#
+        );
     }
 
     #[test]

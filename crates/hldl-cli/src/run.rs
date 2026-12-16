@@ -58,6 +58,7 @@ macro_rules! show {
 fn client(cli: &Cli) -> Result<Client> {
     let mut b = Client::builder(&cli.url)
         .timeout(cli.timeout)
+        .allow_insecure_http(cli.allow_insecure_http)
         .user_agent(format!("hldl-cli/{}", env!("CARGO_PKG_VERSION")));
     if let Some(key) = cli.key.as_ref().and_then(|k| k.value()) {
         b = b.api_key(key);

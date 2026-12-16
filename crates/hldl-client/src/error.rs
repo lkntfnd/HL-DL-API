@@ -45,6 +45,15 @@ pub enum Error {
     /// The live stream broke the SSE protocol or was cut.
     #[error("stream error: {0}")]
     Stream(String),
+    /// The response body is larger than the client's limit
+    /// ([`ClientBuilder::max_response_bytes`](crate::ClientBuilder::max_response_bytes)).
+    #[error("response of {endpoint} is larger than {limit} bytes")]
+    TooLarge {
+        /// Path of the endpoint (no query string).
+        endpoint: String,
+        /// The limit in bytes.
+        limit: usize,
+    },
 }
 
 impl Error {
@@ -94,7 +103,7 @@ impl Error {
             Self::Api { status, .. } => matches!(status, 408 | 425 | 429 | 500 | 502 | 503 | 504),
             Self::Http(e) => !e.is_builder(),
             Self::Stream(_) => true,
-            Self::Decode { .. } | Self::InvalidInput(_) => false,
+            Self::Decode { .. } | Self::InvalidInput(_) | Self::TooLarge { .. } => false,
         }
     }
 }

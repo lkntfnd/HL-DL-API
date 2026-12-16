@@ -196,7 +196,8 @@ pub struct Store {
     pub last_hl_liquidation: RwLock<Option<Liquidation>>,
     last_minute: RwLock<Millis>,
     events: broadcast::Sender<StreamEvent>,
-    symbols: RwLock<HashSet<Coin>>,
+    /// Interned coin symbols; never shrinks, so imports intern only kept records.
+    pub(crate) symbols: RwLock<HashSet<Coin>>,
 }
 
 impl Store {

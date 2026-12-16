@@ -328,7 +328,8 @@ written and every start begins with empty history.
 | Directory | Created with mode 0700 when missing. Files are written with mode 0600 |
 | Schedule | One snapshot every `HLDL_SNAPSHOT_SECS` (default 60), and a final one at shutdown (bounded to 20 s) |
 | Write | The snapshot goes to `state.json.gz.tmp`, is synced, the current file is renamed to `state.json.gz.prev`, the temporary file is renamed to `state.json.gz`, and the directory is synced. A crash at any point leaves a complete file |
-| Restore | At startup, before any feed writes. Records past their retention window, stamped in the future (more than 5 minutes after start) or invalid are skipped |
+| Guard | The writer renames to `.prev` only a `state.json.gz` that this run read at startup or wrote itself (same device, inode, size and modification time). A state file that appears or changes behind the server's back is left in place and the snapshot fails (`last_error` says so) |
+| Restore | At startup, before any feed writes. Records past their retention window, stamped in the future (more than 5 minutes after start) or invalid are skipped, as are records over a store's cap: at most 1,000 smart and 1,000 dumb ranked wallets, 1,000 Polymarket leaders, and no wallet beyond the whale registry cap (pinned ones included; the watchlist comes from the configuration) |
 | Fallback | If `state.json.gz` is missing, unreadable or rejected, `state.json.gz.prev` is restored |
 | Size | About 100 MiB gzipped when every store is at its default cap, and about 1.5 s per snapshot on a fast machine. A snapshot copies the store while it writes, so memory rises briefly |
 
@@ -346,22 +347,25 @@ Limits and rejected files:
 
 | Condition | Result |
 |---|---|
-| File over 512 MiB compressed, or over 2 GiB decompressed | Rejected unread or mid-read; renamed to `state.json.gz.rejected-<epoch ms>` |
+| File over 512 MiB compressed, or over 1 GiB decompressed | Rejected unread or mid-read; renamed to `state.json.gz.rejected-<epoch ms>` |
+| Not a regular file (FIFO, socket, device, directory, symlink) | Rejected without being opened; renamed to `state.json.gz.rejected-<epoch ms>` |
 | `format` not `hldl-state`, or `version` newer than 1 | Rejected; renamed to `state.json.gz.rejected-<epoch ms>` |
 | Not valid gzip or JSON | Renamed to `state.json.gz.corrupt-<epoch ms>` |
-| Directory or file cannot be read | Left in place; the server starts empty and logs the error |
+| Directory or file cannot be read (permissions, owner, I/O error), or a rejected file cannot be renamed | Left in place. The server starts empty, logs the error and runs with snapshots off: `persistence.enabled` is `false` and `last_error` says why. Fix the file or directory and restart |
 
 After a rejected or corrupt file the server restores `.prev` if it is usable,
-otherwise it starts empty. A problem with the state file never stops the
-server. Renamed files are kept for you to inspect or delete; the server does
+otherwise it starts empty. If `.prev` cannot be read either, snapshots are
+off as above, so neither file is overwritten. A problem with the state file
+never stops the server. Renamed files are kept for you to inspect or delete; the server does
 not remove them. A failed snapshot is logged, counted in
 `persistence.failures` on [`/api/status.json`](#get-apistatusjson) and retried
 at the next interval.
 
 Shutdown: on SIGTERM or Ctrl-C the server stops accepting requests and gives
-connections and tasks up to 10 s to finish. The final snapshot starts at the
-same moment and is bounded to 20 s; the process then waits up to 25 s for it.
-The worst case is about 36 s, so set the service stop timeout above that. The
+connections and tasks (feeds, alerts) up to 10 s to finish (11 s for
+connections). The final snapshot starts after they have stopped, so it holds
+their last events, and is bounded to 20 s; the process waits up to 25 s for
+it. The worst case is about 36 s, so set the service stop timeout above that. The
 shipped unit uses `TimeoutStopSec=45` and the Compose file
 `stop_grace_period: 45s`.
 
@@ -412,6 +416,16 @@ repository, compiled into the binary). No key is needed; the route is under
 the public per-IP rate limit. Use it to generate clients or to browse the API
 in any OpenAPI tool.
 
+| Header | Value |
+|---|---|
+| `Content-Encoding` | `gzip` when the request's `Accept-Encoding` allows gzip (compressed once, at first use); otherwise the plain JSON. No other encoding is applied |
+| `ETag` | Strong: `"<first 32 hex of the SHA-256 of the JSON>"`, with `-gzip` before the closing quote for the gzipped body |
+| `Cache-Control` | `public, max-age=3600` (every other route sends `no-store`) |
+| `Vary` | `accept-encoding` |
+
+A request with a matching `If-None-Match` (or `*`) gets `304 Not Modified`
+with no body.
+
 ```bash
 curl -s http://127.0.0.1:8080/api/openapi.json
 ```
@@ -428,11 +442,11 @@ curl -s http://127.0.0.1:8080/api/openapi.json
 
 | Field | Meaning |
 |---|---|
-| `enabled` | `true` when `HLDL_DATA_DIR` is set |
+| `enabled` | `true` when `HLDL_DATA_DIR` is set and snapshots run; `false` with `last_error` set when the state file could not be read at startup (snapshots are then off so it is not replaced) |
 | `last_snapshot` | `null` until the first snapshot of this run, then `time` (the `created` stamp, epoch ms), `bytes` (compressed size), `duration_ms` (export, serialization, compression and write), `export_ms` (time spent copying the store) and `items` (records written) |
 | `snapshots` | Snapshots completed in this run |
 | `failures` | Snapshots that failed in this run |
-| `last_error` | Text of the latest failure, or `null` |
+| `last_error` | Short reason of the latest failure (an error kind such as `permission denied`, never a path), or why snapshots are off, or `null` |
 
 With persistence off: `{"enabled": false, "last_snapshot": null, "snapshots": 0, "failures": 0, "last_error": null}`.
 

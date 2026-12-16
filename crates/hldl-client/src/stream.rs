@@ -239,7 +239,7 @@ impl ReconnectPolicy {
 fn is_fatal(e: &Error) -> bool {
     match e {
         Error::Api { status, .. } => matches!(status, 400 | 401 | 403 | 404 | 405),
-        Error::InvalidInput(_) => true,
+        Error::InvalidInput(_) | Error::TooLarge { .. } => true,
         Error::Http(e) => e.is_builder(),
         Error::Decode { .. } | Error::Stream(_) => false,
     }

@@ -256,8 +256,11 @@ impl WhaleRegistry {
         all
     }
     /// Merge persisted wallets. Pinned wallets go first, then the rest by
-    /// `volume_usd` descending; unpinned wallets respect `max` (one evicts the
-    /// current eviction victim only when it has more volume). `WATCHLIST` is
+    /// `volume_usd` descending. New wallets respect `max`: a pinned one evicts
+    /// the current eviction victim (an unpinned wallet) and is skipped when
+    /// there is none; an unpinned one evicts it only when it has more volume.
+    /// The live registry may still exceed `max` through configured watchlist
+    /// pins and new rankings, never through an import. `WATCHLIST` is
     /// dropped from persisted tags (the configured watchlist is the source) and
     /// `pinned` is recomputed from the tags. A wallet already present is merged:
     /// volumes and trade counts add up, seen times widen, tags unite. Wallets
@@ -282,6 +285,9 @@ impl WhaleRegistry {
                 .then_with(|| a.address.cmp(&b.address))
         });
         let (mut imported, mut skipped) = (0, 0);
+        // Set once an eviction finds no victim: later wallets of the same kind
+        // (sorted after it) cannot find one either, so the O(n) search is skipped.
+        let (mut no_room_pinned, mut no_room_unpinned) = (false, false);
         for w in wallets {
             if w.tags == Tags::empty() && w.trades == 0 {
                 skipped += 1;
@@ -298,12 +304,22 @@ impl WhaleRegistry {
                 imported += 1;
                 continue;
             }
-            if !w.pinned && self.wallets.len() >= self.max {
-                let victim = self.eviction_victim().and_then(|v| {
-                    let v = self.wallets.get(&v)?;
-                    (v.volume_usd < w.volume_usd).then_some(v.address)
-                });
+            if self.wallets.len() >= self.max {
+                let no_room = if w.pinned {
+                    &mut no_room_pinned
+                } else {
+                    &mut no_room_unpinned
+                };
+                let victim = if *no_room {
+                    None
+                } else {
+                    self.eviction_victim().and_then(|v| {
+                        let v = self.wallets.get(&v)?;
+                        (w.pinned || v.volume_usd < w.volume_usd).then_some(v.address)
+                    })
+                };
                 let Some(victim) = victim else {
+                    *no_room = true;
                     skipped += 1;
                     continue;
                 };
@@ -756,7 +772,26 @@ mod tests {
         assert!((w.volume_usd - 55.0).abs() < 1e-9);
         assert_eq!((w.first_seen, w.last_seen, w.trades), (1, 100, 2));
         assert!(!live.contains(&addr(9)), "smaller live wallet evicted");
-        assert!(live.contains(&addr(5)), "pinned wallet may exceed max");
+        assert!(
+            live.contains(&addr(5)),
+            "pinned wallet takes an unpinned slot"
+        );
+        assert_eq!(live.len(), 2);
+
+        // A registry already full of pinned wallets takes no more pinned ones.
+        let mut full = WhaleRegistry::new(1);
+        full.pin(addr(20), 1);
+        let many: Vec<WhaleInfo> = (30..130u8)
+            .map(|i| {
+                let mut r = WhaleRegistry::new(1);
+                r.tag(addr(i), Tags::SMART, 1);
+                r.list().remove(0)
+            })
+            .collect();
+        let (imported, skipped) = full.import(many);
+        assert_eq!((imported, skipped), (0, 100));
+        assert_eq!(full.len(), 1);
+        assert!(full.contains(&addr(20)));
     }
 
     #[test]

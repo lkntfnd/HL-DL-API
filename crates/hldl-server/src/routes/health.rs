@@ -1,31 +1,128 @@
 //! Public health endpoint.
 
+use std::{io::Write as _, sync::OnceLock};
+
 use axum::{
     Json,
     extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use bytes::Bytes;
+use flate2::{Compression, write::GzEncoder};
 use hldl_core::{FeedHealth, Millis, now_ms};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::{
-    app::AppState,
+    app::{AppState, SkipCompression},
     persist::{PersistReport, PersistStatus},
 };
 
 /// The OpenAPI 3.1 description of this API, compiled in.
 pub const OPENAPI_JSON: &str = include_str!("../../../../docs/openapi.json");
+/// `Cache-Control` of `/api/openapi.json`: it changes only with the binary.
+pub const OPENAPI_CACHE_CONTROL: &str = "public, max-age=3600";
 
-/// `GET /api/openapi.json` (public): the OpenAPI description.
-pub async fn openapi() -> Response {
-    (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            axum::http::HeaderValue::from_static("application/json"),
-        )],
-        OPENAPI_JSON,
-    )
-        .into_response()
+/// The document gzipped once, and the strong ETags of both encodings.
+struct OpenApi {
+    gzip: Bytes,
+    /// `"<sha256 of the JSON, 32 hex>"`.
+    etag: HeaderValue,
+    /// `"<same>-gzip"`: a different encoding is a different representation.
+    etag_gzip: HeaderValue,
+}
+
+fn openapi_doc() -> &'static OpenApi {
+    static DOC: OnceLock<OpenApi> = OnceLock::new();
+    DOC.get_or_init(|| {
+        let hash = Sha256::digest(OPENAPI_JSON.as_bytes());
+        let hex = hex::encode(&hash[..16]);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+        // Writing to a Vec cannot fail.
+        let gzip = gz
+            .write_all(OPENAPI_JSON.as_bytes())
+            .and_then(|()| gz.finish())
+            .unwrap_or_default();
+        let tag = |s: String| {
+            HeaderValue::from_str(&s).unwrap_or_else(|_| HeaderValue::from_static("\"openapi\""))
+        };
+        OpenApi {
+            gzip: Bytes::from(gzip),
+            etag: tag(format!("\"{hex}\"")),
+            etag_gzip: tag(format!("\"{hex}-gzip\"")),
+        }
+    })
+}
+
+/// True when `Accept-Encoding` allows gzip (listed, or `*`, with q above 0).
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let mut gzip = None;
+    let mut star = None;
+    for v in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(v) = v.to_str() else { continue };
+        for item in v.split(',') {
+            let mut parts = item.split(';');
+            let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let q_ok = parts
+                .filter_map(|p| p.trim().strip_prefix("q="))
+                .all(|q| q.trim().parse::<f32>().is_ok_and(|q| q > 0.0));
+            match coding.as_str() {
+                "gzip" | "x-gzip" => gzip = Some(q_ok),
+                "*" => star = Some(q_ok),
+                _ => {}
+            }
+        }
+    }
+    gzip.or(star).unwrap_or(false)
+}
+
+/// `If-None-Match` lists `etag` (weak comparison, as RFC 9110 requires) or is `*`.
+fn not_modified(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let want = etag.as_bytes();
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t).as_bytes() == want)
+}
+
+/// `GET /api/openapi.json` (public): the OpenAPI description. Gzipped once
+/// and served as is to clients that accept gzip; strong `ETag`, `304` on a
+/// matching `If-None-Match`, cacheable for an hour. The global compression
+/// layer leaves it alone ([`SkipCompression`]).
+pub async fn openapi(headers: HeaderMap) -> Response {
+    let doc = openapi_doc();
+    let gzip = accepts_gzip(&headers) && !doc.gzip.is_empty();
+    let etag = if gzip { &doc.etag_gzip } else { &doc.etag };
+    let mut res = if not_modified(&headers, etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut r = if gzip {
+            let mut r = doc.gzip.clone().into_response();
+            r.headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            r
+        } else {
+            Bytes::from_static(OPENAPI_JSON.as_bytes()).into_response()
+        };
+        r.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        r
+    };
+    let h = res.headers_mut();
+    h.insert(header::ETAG, etag.clone());
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(OPENAPI_CACHE_CONTROL),
+    );
+    h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    res.extensions_mut().insert(SkipCompression);
+    res
 }
 
 /// Default silence limit for feeds not listed in [`silent_after_ms`].
@@ -118,7 +215,8 @@ pub async fn health(State(s): State<AppState>) -> Response {
 /// State snapshot counters on `/api/status.json`.
 #[derive(Debug, Serialize)]
 pub struct Persistence {
-    /// True when `HLDL_DATA_DIR` is set.
+    /// True when `HLDL_DATA_DIR` is set and snapshots run (false when the
+    /// state file could not be read at startup; `last_error` says so).
     pub enabled: bool,
     #[serde(flatten)]
     pub report: PersistReport,
@@ -128,7 +226,7 @@ impl Persistence {
     #[must_use]
     pub fn of(status: Option<&PersistStatus>) -> Self {
         Self {
-            enabled: status.is_some(),
+            enabled: status.is_some_and(PersistStatus::is_enabled),
             report: status.map_or(
                 PersistReport {
                     last_snapshot: None,

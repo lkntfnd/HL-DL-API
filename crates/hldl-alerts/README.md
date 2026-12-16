@@ -194,15 +194,23 @@ Wallet 0x1234…abcd (Desk A) [whale, smart]
 rule: big-liquidations
 ```
 
+- Every line of a message is cleaned before it is escaped: control
+  characters (newlines, tabs) collapse to one space and Unicode format
+  characters (category Cf, such as U+202E, U+200B to U+200F, U+2066 to
+  U+2069, U+FEFF) are dropped, so a wallet label or a Polymarket name cannot
+  add a line or reorder text. Polymarket names, titles, outcomes and slugs
+  are already cleaned and capped when they are fetched.
 - Telegram: `parse_mode = HTML`; every dynamic value is HTML-escaped; link
   previews off; capped at 4,000 characters on line boundaries.
 - Discord: plain `content` with markdown escaped, `@` followed by a
   zero-width space, and `allowed_mentions: {"parse": []}`; capped at 1,900
   characters.
-- Webhook: `POST` with `Content-Type: application/json` and body
-  `{"rule", "kind", "time", "subject", "text", "data"}`. `time` is epoch
-  milliseconds; `data` is the matched event or state as JSON plus wallet
-  label and tags.
+- Webhook: `POST` with `Content-Type: application/json`, an
+  `X-HLDL-Delivery` header and body
+  `{"id", "rule", "kind", "time", "subject", "text", "data"}`. `id` is 32
+  lowercase hex characters (128 bits), unique per alert and equal to
+  `X-HLDL-Delivery`; `time` is epoch milliseconds; `data` is the matched
+  event or state as JSON plus wallet label and tags.
 
 ## Webhook signatures
 
@@ -215,6 +223,19 @@ With `secret_env` set, each request carries:
 To verify: recompute over the exact received body, compare in constant
 time, and reject timestamps more than 5 minutes from your clock (replays).
 
+Retries and duplicates: a retry (after HTTP 429, 5xx or a transport error)
+sends the same body with the same `id`, and a fresh `X-HLDL-Timestamp` and
+signature. A request your server handled but whose response was lost is sent
+again. To process each alert once:
+
+1. Verify the signature and the 5-minute timestamp window first.
+2. Then dedupe on `id` (the body's, which the signature covers; the
+   `X-HLDL-Delivery` header is the same value for routing and logs). Keep
+   seen ids for at least 10 minutes: the attempts for one alert end within
+   about 4 minutes (4 attempts of up to 10 s, waits capped at 60 s), and the
+   timestamp window bounds replays.
+3. Answer 2xx for a duplicate too, so it is not retried again.
+
 ```python
 import hmac, hashlib, time
 def verify(key: bytes, ts: str, body: bytes, sig: str) -> bool:
@@ -222,6 +243,17 @@ def verify(key: bytes, ts: str, body: bytes, sig: str) -> bool:
         return False
     mac = hmac.new(key, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
     return hmac.compare_digest("sha256=" + mac, sig)
+
+seen = {}  # id -> first seen, epoch seconds; use a shared store with several workers
+
+def first_delivery(alert_id: str) -> bool:
+    now = time.time()
+    for k in [k for k, t in seen.items() if now - t > 600]:
+        del seen[k]
+    if alert_id in seen:
+        return False
+    seen[alert_id] = now
+    return True
 ```
 
 ## Delivery

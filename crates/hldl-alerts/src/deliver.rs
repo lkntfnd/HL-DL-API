@@ -34,6 +34,48 @@ const MAX_ERROR_BODY: usize = 8 * 1024;
 pub(crate) struct Outgoing {
     pub alert: FiredAlert,
     pub message: Message,
+    /// Unique id of this alert (32 hex characters), the same on every retry
+    /// and every channel: webhook `id` and `X-HLDL-Delivery`.
+    pub delivery_id: String,
+}
+
+impl Outgoing {
+    pub(crate) fn new(alert: FiredAlert, message: Message) -> Self {
+        Self {
+            alert,
+            message,
+            delivery_id: delivery_id(),
+        }
+    }
+}
+
+/// 128 bits as 32 lowercase hex characters, unique across alerts and
+/// restarts: two SipHash-1-3 outputs keyed by the process's random
+/// `RandomState` seed (from the OS), over a process-wide counter, the clock
+/// and the process id. Not a secret; receivers use it to drop duplicates.
+fn delivery_id() -> String {
+    use std::{
+        collections::hash_map::RandomState,
+        hash::{BuildHasher, Hasher},
+        sync::OnceLock,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    static SEED: OnceLock<RandomState> = OnceLock::new();
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seed = SEED.get_or_init(RandomState::new);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let half = |lane: u8| {
+        let mut h = seed.build_hasher();
+        h.write_u8(lane);
+        h.write_u64(n);
+        h.write_u128(nanos);
+        h.write_u32(std::process::id());
+        h.finish()
+    };
+    format!("{:016x}{:016x}", half(0), half(1))
 }
 
 /// Monotonic counters of one channel.
@@ -163,6 +205,7 @@ pub(crate) fn http_client() -> Result<reqwest::Client, String> {
 
 #[derive(Serialize)]
 struct WebhookBody<'a> {
+    id: &'a str,
     rule: &'a str,
     kind: &'a str,
     time: i64,
@@ -241,6 +284,7 @@ async fn attempt(client: &reqwest::Client, target: &Target, out: &Outgoing) -> A
         }
         Target::Webhook { url, secret } => {
             let body = WebhookBody {
+                id: &out.delivery_id,
                 rule: &a.rule,
                 kind: a.kind.as_str(),
                 time: a.time,
@@ -254,7 +298,8 @@ async fn attempt(client: &reqwest::Client, target: &Target, out: &Outgoing) -> A
             };
             let mut req = client
                 .post(url.expose())
-                .header(reqwest::header::CONTENT_TYPE, "application/json");
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header("X-HLDL-Delivery", out.delivery_id.as_str());
             if let Some(key) = secret {
                 let ts = unix_secs().to_string();
                 let sig = signature(key.expose().as_bytes(), &ts, &bytes);
@@ -558,8 +603,8 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn outgoing() -> Outgoing {
-        Outgoing {
-            alert: FiredAlert {
+        Outgoing::new(
+            FiredAlert {
                 id: 1,
                 rule: "big-liqs".to_owned(),
                 kind: RuleKind::Liquidation,
@@ -569,11 +614,11 @@ pub(crate) mod tests {
                 data: serde_json::json!({"coin": "BTC"}),
                 channels: vec!["c".to_owned()],
             },
-            message: Message {
+            Message {
                 title: "Liquidation: BTC long $2,000,000 @here".to_owned(),
                 lines: vec!["<b>x</b>".to_owned()],
             },
-        }
+        )
     }
 
     fn fast() -> RetryPolicy {
@@ -738,11 +783,48 @@ pub(crate) mod tests {
         assert_eq!(body["subject"], "hyperliquid:BTC:long");
         assert_eq!(body["data"]["coin"], "BTC");
         assert!(body["text"].is_string());
+        let id = body["id"].as_str().unwrap();
+        assert_eq!(id.len(), 32);
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert_eq!(req.header("x-hldl-delivery"), Some(id));
         assert_eq!(
             body.as_object().unwrap().len(),
-            6,
-            "exactly rule, kind, time, subject, text, data"
+            7,
+            "exactly id, rule, kind, time, subject, text, data"
         );
+    }
+
+    #[tokio::test]
+    async fn delivery_id_is_stable_across_retries_and_unique_per_alert() {
+        let (base, seen) = stub(vec![
+            (503, vec![], "{}".to_owned()),
+            (200, vec![], "{}".to_owned()),
+        ]);
+        let target = Target::Webhook {
+            url: Secret::new(format!("{base}/hook")),
+            secret: Some(Secret::new("k")),
+        };
+        let (outcome, _) = run_once(target, fast()).await;
+        assert!(matches!(outcome, Outcome::Delivered));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let ids: Vec<String> = seen
+            .iter()
+            .map(|r| {
+                let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+                assert_eq!(r.header("x-hldl-delivery"), body["id"].as_str());
+                body["id"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(ids[0], ids[1], "a retry carries the same id");
+
+        let many: std::collections::HashSet<String> =
+            (0..10_000).map(|_| outgoing().delivery_id).collect();
+        assert_eq!(many.len(), 10_000);
+        assert!(!many.contains(&ids[0]));
     }
 
     #[tokio::test]

@@ -23,6 +23,11 @@ use crate::{
 /// Items stamped further than this after the import time are dropped: a
 /// clock that went backwards must not leave samples that block new ones.
 pub const MAX_FUTURE_MS: Millis = 5 * 60_000;
+/// Most smart and most dumb ranked wallets imported (each); the server ranks
+/// at most this many.
+pub const MAX_IMPORT_RANKED: usize = 1_000;
+/// Most Polymarket leaders imported; the feed polls 100.
+pub const MAX_IMPORT_POLY_LEADERS: usize = 1_000;
 
 /// Version 1 of the persisted state. Every field defaults, so a file missing
 /// a section still loads; unknown fields are ignored.
@@ -206,13 +211,15 @@ fn ring_vec<T: Timestamped + Clone + Finite>(ring: &parking_lot::RwLock<RingWind
     finite_vec(items)
 }
 
-/// Push `items` into `ring` after dropping those outside `[cutoff, max_time]`.
-/// Returns `(imported, skipped)`; `imported` is capped at the ring length.
+/// Push `items` into `ring` after dropping those outside `[cutoff, max_time]`
+/// and all but the newest `max_len`. `prep` (coin interning) runs only on
+/// the items kept. Returns `(imported, skipped)`.
 fn import_ring<T: Timestamped>(
     ring: &parking_lot::RwLock<RingWindow<T>>,
     mut items: Vec<T>,
     now: Millis,
     max_time: Millis,
+    prep: impl FnMut(&mut T),
 ) -> (usize, usize) {
     let (retention_ms, max_len) = {
         let r = ring.read();
@@ -222,11 +229,37 @@ fn import_ring<T: Timestamped>(
     let offered = items.len();
     items.retain(|x| (cutoff..=max_time).contains(&x.ts()));
     items.sort_by_key(Timestamped::ts);
-    let kept = items.len().min(max_len);
+    let excess = items.len().saturating_sub(max_len);
+    items.drain(..excess);
+    items.iter_mut().for_each(prep);
+    let kept = items.len();
     let mut ring = ring.write();
     ring.extend(items);
     ring.prune(now);
     (kept, offered - kept)
+}
+
+/// Drop records outside `[now - retention - 1 min, max_time]` and coins left
+/// empty, before their symbols are interned. The store's own import then
+/// applies the exact window and validity. Returns the records dropped.
+fn drop_expired<C, R>(
+    coins: &mut Vec<C>,
+    retention_ms: Millis,
+    now: Millis,
+    max_time: Millis,
+    records: impl Fn(&mut C) -> &mut Vec<R>,
+    time: impl Fn(&R) -> Millis,
+) -> usize {
+    let min = now.saturating_sub(retention_ms).saturating_sub(60_000);
+    let mut dropped = 0;
+    coins.retain_mut(|c| {
+        let v = records(c);
+        let before = v.len();
+        v.retain(|r| (min..=max_time).contains(&time(r)));
+        dropped += before - v.len();
+        !v.is_empty()
+    });
+    dropped
 }
 
 impl Store {
@@ -293,33 +326,40 @@ impl Store {
     /// the same state twice duplicates ring items and doubles flow sums.
     ///
     /// Rankings replace the current ones only when newer (or none are set),
-    /// and then retag the registry like [`Store::set_smart_rankings`]. Poly
-    /// leaders are set only when none are known. Takes one lock at a time.
+    /// keep at most [`MAX_IMPORT_RANKED`] smart and dumb wallets each, and
+    /// then retag the registry like [`Store::set_smart_rankings`]. Poly
+    /// leaders (at most [`MAX_IMPORT_POLY_LEADERS`]) are set only when none
+    /// are known. Wallets beyond the registry cap are not imported, pinned
+    /// ones included. Coin symbols are interned only for records kept.
+    /// Takes one lock at a time.
     pub fn import_state(&self, state: StateV1, now: Millis) -> ImportReport {
         let max_time = now.saturating_add(MAX_FUTURE_MS);
         let mut report = ImportReport::default();
         let StateV1 {
-            mut liquidations,
+            liquidations,
             last_hl_liquidation,
-            mut whale_trades,
-            mut large_trades,
+            whale_trades,
+            large_trades,
             mut flow,
             mut bars,
             mut oi,
             whales,
-            mut position_changes,
-            mut near_liq,
+            position_changes,
+            near_liq,
             mut hlp_history,
             hlp_flips,
             smart_rankings,
             mut smart_history,
             poly_trades,
-            poly_leaders,
+            mut poly_leaders,
         } = state;
         let intern = |c: &mut Coin| *c = self.intern(c);
+        // Expired, future and over-cap records are dropped before their coin
+        // symbols are interned, so they leave nothing behind.
 
-        liquidations.iter_mut().for_each(|l| intern(&mut l.coin));
-        let (n, s) = import_ring(&self.liquidations, liquidations, now, max_time);
+        let (n, s) = import_ring(&self.liquidations, liquidations, now, max_time, |l| {
+            intern(&mut l.coin);
+        });
         report.liquidations = n;
         report.skipped += s;
 
@@ -337,26 +377,52 @@ impl Store {
             }
         }
 
-        whale_trades.iter_mut().for_each(|t| intern(&mut t.coin));
-        let (n, s) = import_ring(&self.whale_trades, whale_trades, now, max_time);
+        let (n, s) = import_ring(&self.whale_trades, whale_trades, now, max_time, |t| {
+            intern(&mut t.coin);
+        });
         report.whale_trades = n;
         report.skipped += s;
 
-        large_trades.iter_mut().for_each(|t| intern(&mut t.coin));
-        let (n, s) = import_ring(&self.large_trades, large_trades, now, max_time);
+        let (n, s) = import_ring(&self.large_trades, large_trades, now, max_time, |t| {
+            intern(&mut t.coin);
+        });
         report.large_trades = n;
         report.skipped += s;
 
+        report.skipped += drop_expired(
+            &mut flow,
+            self.cfg.flow_retention_ms,
+            now,
+            max_time,
+            |c| &mut c.buckets,
+            |b| b.minute,
+        );
         flow.iter_mut().for_each(|c| intern(&mut c.coin));
         let (n, s) = self.flow.write().import(flow, now, max_time);
         report.flow_buckets = n;
         report.skipped += s;
 
+        report.skipped += drop_expired(
+            &mut bars,
+            self.cfg.bar_retention_ms,
+            now,
+            max_time,
+            |c| &mut c.bars,
+            |b| b.time,
+        );
         bars.iter_mut().for_each(|c| intern(&mut c.coin));
         let (n, s) = self.bars.write().import(bars, now, max_time);
         report.bars = n;
         report.skipped += s;
 
+        report.skipped += drop_expired(
+            &mut oi,
+            self.cfg.oi_retention_ms,
+            now,
+            max_time,
+            |c| &mut c.points,
+            |p| p.time,
+        );
         oi.iter_mut().for_each(|c| intern(&mut c.coin));
         let (n, s) = self.oi.write().import(oi, now, max_time);
         report.oi_points = n;
@@ -366,18 +432,26 @@ impl Store {
         report.whales = n;
         report.skipped += s;
 
-        position_changes
-            .iter_mut()
-            .for_each(|c| intern(&mut c.coin));
-        let (n, s) = import_ring(&self.position_changes, position_changes, now, max_time);
+        let (n, s) = import_ring(
+            &self.position_changes,
+            position_changes,
+            now,
+            max_time,
+            |c| intern(&mut c.coin),
+        );
         report.position_changes = n;
         report.skipped += s;
 
-        near_liq.iter_mut().for_each(|c| intern(&mut c.coin));
-        let (n, s) = import_ring(&self.near_liq, near_liq, now, max_time);
+        let (n, s) = import_ring(&self.near_liq, near_liq, now, max_time, |c| {
+            intern(&mut c.coin);
+        });
         report.near_liq = n;
         report.skipped += s;
 
+        let hlp_min = now.saturating_sub(self.cfg.hlp_retention_ms);
+        let before = hlp_history.len();
+        hlp_history.retain(|p| (hlp_min..=max_time).contains(&p.time));
+        report.skipped += before - hlp_history.len();
         for p in &mut hlp_history {
             p.coins.iter_mut().for_each(|(c, _)| intern(c));
         }
@@ -389,7 +463,13 @@ impl Store {
         report.hlp_flips = f;
         report.skipped += s;
 
-        if let Some(r) = smart_rankings {
+        if let Some(mut r) = smart_rankings {
+            for list in [&mut r.smart, &mut r.dumb] {
+                let before = list.len();
+                list.retain(Finite::finite);
+                list.truncate(MAX_IMPORT_RANKED);
+                report.skipped += before - list.len();
+            }
             let newer = {
                 let smart = self.smart.read();
                 let cur = smart.rankings();
@@ -410,6 +490,10 @@ impl Store {
             }
         }
 
+        let smart_min = now.saturating_sub(self.cfg.smart_retention_ms);
+        let before = smart_history.len();
+        smart_history.retain(|s| (smart_min..=max_time).contains(&s.time));
+        report.skipped += before - smart_history.len();
         for s in &mut smart_history {
             for m in [&mut s.smart, &mut s.dumb] {
                 *m = std::mem::take(m)
@@ -426,10 +510,14 @@ impl Store {
         report.skipped += s;
 
         // Polymarket market names are not coin symbols and are not interned.
-        let (n, s) = import_ring(&self.poly_trades, poly_trades, now, max_time);
+        let (n, s) = import_ring(&self.poly_trades, poly_trades, now, max_time, |_| {});
         report.poly_trades = n;
         report.skipped += s;
 
+        let before = poly_leaders.len();
+        poly_leaders.retain(Finite::finite);
+        poly_leaders.truncate(MAX_IMPORT_POLY_LEADERS);
+        report.skipped += before - poly_leaders.len();
         if !poly_leaders.is_empty() {
             let mut leaders = self.poly_leaders.write();
             if leaders.is_empty() {
@@ -537,6 +625,15 @@ mod tests {
             roi_month: 0.1,
             roi_all_time: 0.1,
             volume_month: 1.0,
+        }
+    }
+
+    fn stats_n(n: u32) -> TraderStats {
+        let mut a = [0u8; 20];
+        a[..4].copy_from_slice(&n.to_be_bytes());
+        TraderStats {
+            address: Address(a),
+            ..stats(0)
         }
     }
 
@@ -726,13 +823,85 @@ mod tests {
         // The newest items survive the cap.
         let newest = small.liquidations.read().items().last().unwrap().time;
         assert_eq!(newest, T - 50 * M + 4 * M + 3);
-        // Pinned SMART and DUMB wallets stay even though they exceed the max.
+        // The registry import keeps the cap; the imported rankings then tag
+        // their SMART and DUMB wallets, as a live ranking update would.
         let whales = small.whales.read();
         assert!(whales.tags_of(&addr(1)).contains(Tags::SMART));
         assert!(whales.tags_of(&addr(4)).contains(Tags::DUMB));
-        assert!(whales.len() >= 2);
         let unpinned = whales.list().iter().filter(|w| !w.pinned).count();
         assert!(unpinned <= 1);
+    }
+
+    #[test]
+    fn oversized_or_expired_sections_are_capped_before_interning() {
+        // Expired and future records under coin names never seen live.
+        let mut liquidations: Vec<Liquidation> = (0..50)
+            .map(|i| {
+                let mut l = liquidation(Exchange::Binance, T - 30 * 24 * H);
+                l.coin = format!("OLD{i}").into();
+                l
+            })
+            .collect();
+        let mut future = liquidation(Exchange::Binance, T + H);
+        future.coin = "FUTURE".into();
+        liquidations.push(future);
+        let st = StateV1 {
+            liquidations,
+            bars: (0..50)
+                .map(|i| CoinBars {
+                    coin: format!("STALEBAR{i}").into(),
+                    bars: Vec::new(),
+                })
+                .collect(),
+            flow: (0..50)
+                .map(|i| CoinFlowBuckets {
+                    coin: format!("STALEFLOW{i}").into(),
+                    buckets: vec![crate::flow::FlowBucketRecord {
+                        minute: T - 30 * 24 * H,
+                        buy_usd: 1.0,
+                        sell_usd: 1.0,
+                        buy_count: 1,
+                        sell_count: 1,
+                    }],
+                })
+                .collect(),
+            // Rankings and leaders far past any cap.
+            smart_rankings: Some(SmartRankings {
+                smart: (0..3_000u32).map(stats_n).collect(),
+                dumb: (0..1_500u32).map(|i| stats_n(10_000 + i)).collect(),
+                updated: T,
+            }),
+            poly_leaders: (0..5_000u32)
+                .map(|i| PolyTrader {
+                    wallet: format!("0x{i:040x}").into(),
+                    name: None,
+                    pnl: 1.0,
+                    volume: 1.0,
+                    rank: i,
+                })
+                .collect(),
+            ..StateV1::default()
+        };
+        let dst = Store::new(cfg());
+        let report = dst.import_state(st, T);
+        assert_eq!(report.liquidations, 0);
+        for i in 0..50 {
+            assert!(!dst.symbols.read().contains(format!("OLD{i}").as_str()));
+            assert!(!dst.symbols.read().contains(format!("STALEBAR{i}").as_str()));
+            assert!(
+                !dst.symbols
+                    .read()
+                    .contains(format!("STALEFLOW{i}").as_str())
+            );
+        }
+        assert!(!dst.symbols.read().contains("FUTURE"));
+        let r = dst.smart.read().rankings().clone();
+        assert_eq!(r.smart.len(), MAX_IMPORT_RANKED);
+        assert_eq!(r.dumb.len(), MAX_IMPORT_RANKED);
+        assert_eq!(report.smart_rankings, 2 * MAX_IMPORT_RANKED);
+        assert_eq!(dst.poly_leaders.read().len(), MAX_IMPORT_POLY_LEADERS);
+        assert_eq!(report.flow_buckets, 0);
+        assert!(report.skipped >= 51 + 50 + 2_500 + 4_000);
     }
 
     #[test]

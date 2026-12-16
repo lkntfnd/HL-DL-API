@@ -23,7 +23,8 @@ use tracing_subscriber::EnvFilter;
 /// How long shutdown waits for connections and tasks to finish.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const LIMITER_HOUSEKEEPING: Duration = Duration::from_secs(30);
-/// Longest wait for the shutdown snapshot after the other tasks ended.
+/// Longest wait for the shutdown snapshot, which starts after the other
+/// tasks ended (at most about 11 s), so all of shutdown stays under 40 s.
 const PERSIST_GRACE: Duration = Duration::from_secs(25);
 /// How often `HLDL_LABELS_FILE` is checked for changes.
 const LABELS_CHECK: Duration = Duration::from_secs(60);
@@ -166,23 +167,28 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         }
     }
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    // The final snapshot is signalled separately, after the feeds stopped.
+    let (persist_tx, persist_rx) = watch::channel(false);
     // Restore before any feed writes to the store, then snapshot periodically.
     let persister = match cfg.persist.clone() {
         Some(pcfg) => {
             let (st, c) = (Arc::clone(&store), pcfg.clone());
-            match tokio::task::spawn_blocking(move || persist::restore(&st, &c)).await {
+            let restored = tokio::task::spawn_blocking(move || persist::restore(&st, &c)).await;
+            match &restored {
                 Ok(outcome) => tracing::info!(
                     dir = %pcfg.dir.display(),
                     interval_s = pcfg.interval.as_secs(),
-                    outcome = restore_label(&outcome),
-                    "persistence enabled"
+                    outcome = restore_label(outcome),
+                    snapshots = outcome.write_guard().is_some(),
+                    "persistence configured"
                 ),
                 Err(e) => tracing::error!(error = %e, "state restore failed; starting empty"),
             }
-            Some(persist::spawn(
+            Some(persist::start(
                 Arc::clone(&store),
                 pcfg,
-                shutdown_rx.clone(),
+                restored.as_ref().ok(),
+                persist_rx,
             ))
         }
         None => {
@@ -275,8 +281,9 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         },
     };
     join_tasks(tasks, deadline).await;
-    // The final snapshot is bounded by its own timeout (20 s); not aborted
-    // with the other tasks so a large state can finish writing.
+    // Feeds and alerts have stopped: the final snapshot holds their last
+    // events. It is bounded by its own timeout (20 s).
+    let _ = persist_tx.send(true);
     if let Some(p) = persister {
         match tokio::time::timeout(PERSIST_GRACE, p.task).await {
             Ok(Ok(())) => {}
@@ -296,7 +303,7 @@ fn restore_label(o: &RestoreOutcome) -> &'static str {
         } => "restored from the previous snapshot",
         RestoreOutcome::Rejected { .. } => "state file rejected; started empty",
         RestoreOutcome::Corrupt { .. } => "state file corrupt; started empty",
-        RestoreOutcome::Unavailable { .. } => "state file unreadable; started empty",
+        RestoreOutcome::Unavailable { .. } => "state file unreadable; started empty, snapshots off",
     }
 }
 

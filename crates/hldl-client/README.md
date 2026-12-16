@@ -45,6 +45,13 @@ let client = Client::builder("https://hldl.example.com")
   length, and marked sensitive in the HTTP stack. It never appears in a URL.
 - Only `http` and `https` base URLs are accepted, without credentials, query
   or fragment. A path prefix (`https://host/hldl`) is kept.
+- With a key, plain `http` is accepted only to a loopback host (`localhost`,
+  `127.0.0.0/8`, `::1`), because the key would otherwise travel in clear
+  text. `build()` fails with `Error::InvalidInput` for any other host unless
+  you call `.allow_insecure_http(true)`. Use `https` instead where you can.
+- Response bodies are read in chunks up to `.max_response_bytes(n)` (default
+  64 MiB, `DEFAULT_MAX_RESPONSE_BYTES`). A larger body fails with
+  `Error::TooLarge` without being read in full.
 - Redirects are not followed, so the key cannot be forwarded to another host.
 - `/health` and `/api/poly/health` work without a key.
 

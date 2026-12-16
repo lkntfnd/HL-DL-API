@@ -28,6 +28,9 @@ use crate::{
 pub const RECENT_MAX: usize = 1_000;
 /// Cooldown entries kept before the oldest are evicted.
 const COOLDOWN_MAX: usize = 20_000;
+/// Size a full cooldown map is cut back to (90 % of the cap), so the next
+/// prune comes only after another `COOLDOWN_MAX - COOLDOWN_LOW` inserts.
+const COOLDOWN_LOW: usize = COOLDOWN_MAX / 10 * 9;
 /// Periodic rules run this often.
 pub const PERIODIC_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -109,6 +112,8 @@ pub struct AlertStats {
 pub(crate) struct Cooldown {
     /// `(rule index, subject)` to the time the cooldown ends.
     until: HashMap<(usize, String), Millis>,
+    /// Prunes run because the map went over the cap.
+    full_prunes: u64,
 }
 
 impl Cooldown {
@@ -123,18 +128,24 @@ impl Cooldown {
         }
         self.until.insert(key, now.saturating_add(cooldown_ms));
         if self.until.len() > COOLDOWN_MAX {
+            self.full_prunes += 1;
             self.prune(now);
         }
         true
     }
 
-    /// Drop expired entries; if still over the cap, drop those ending soonest.
+    /// Drop expired entries; if more than [`COOLDOWN_LOW`] remain and the map
+    /// was over the cap, drop those ending soonest down to it. Linear time,
+    /// and at most once per `COOLDOWN_MAX - COOLDOWN_LOW` inserts.
     pub fn prune(&mut self, now: Millis) {
+        let over = self.until.len() > COOLDOWN_MAX;
         self.until.retain(|_, u| *u > now);
-        if self.until.len() > COOLDOWN_MAX {
+        let n = self.until.len();
+        if over && n > COOLDOWN_LOW {
             let mut ends: Vec<Millis> = self.until.values().copied().collect();
-            ends.sort_unstable();
-            let cut = ends[self.until.len() - COOLDOWN_MAX];
+            let (_, cut, _) = ends.select_nth_unstable(n - COOLDOWN_LOW - 1);
+            let cut = *cut;
+            // Entries ending at `cut` all go: the map may end a little below LOW.
             self.until.retain(|_, u| *u > cut);
         }
     }
@@ -263,10 +274,7 @@ impl Engine {
                 }
                 recent.push_back(alert.clone());
             }
-            let out = Arc::new(Outgoing {
-                alert,
-                message: c.message,
-            });
+            let out = Arc::new(Outgoing::new(alert, c.message));
             for &i in &rule.channel_idx {
                 let Some(ch) = self.channels.get(i) else {
                     continue;
@@ -552,6 +560,38 @@ mod tests {
             assert!(c.allow(0, &i.to_string(), now, 1_000_000));
         }
         assert!(c.len() <= COOLDOWN_MAX, "{}", c.len());
+    }
+
+    #[test]
+    fn cooldown_pruning_is_amortised() {
+        let mut c = Cooldown::default();
+        let mut i: usize = 0;
+        let mut insert = |c: &mut Cooldown| {
+            let now = Millis::try_from(i).unwrap();
+            assert!(c.allow(0, &i.to_string(), now, 10_000_000));
+            i += 1;
+        };
+        for _ in 0..COOLDOWN_MAX {
+            insert(&mut c);
+        }
+        assert_eq!(c.full_prunes, 0);
+        // One more crosses the cap: one prune cuts the map to 90 %.
+        insert(&mut c);
+        assert_eq!(c.full_prunes, 1);
+        assert_eq!(c.len(), COOLDOWN_LOW);
+        // The next prune waits for another tenth of the cap.
+        for _ in 0..(COOLDOWN_MAX - COOLDOWN_LOW) {
+            insert(&mut c);
+        }
+        assert_eq!(c.full_prunes, 1);
+        assert_eq!(c.len(), COOLDOWN_MAX);
+        insert(&mut c);
+        assert_eq!(c.full_prunes, 2);
+        assert_eq!(c.len(), COOLDOWN_LOW);
+        // The newest entries are the ones kept.
+        let last = (i - 1).to_string();
+        assert!(c.until.contains_key(&(0, last)));
+        assert!(!c.until.contains_key(&(0, "0".to_owned())));
     }
 
     #[test]

@@ -28,7 +28,10 @@ mod error;
 mod ordered;
 mod stream;
 
-pub use client::{ApiKey, Client, ClientBuilder, DEFAULT_STREAM_IDLE_TIMEOUT, DEFAULT_TIMEOUT};
+pub use client::{
+    ApiKey, Client, ClientBuilder, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_STREAM_IDLE_TIMEOUT,
+    DEFAULT_TIMEOUT,
+};
 pub use error::{Error, Result};
 pub use hldl_core::{ChangeKind, Exchange, Side, Window};
 pub use ordered::OrderedMap;

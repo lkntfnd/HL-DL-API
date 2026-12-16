@@ -17,7 +17,7 @@ use hldl_core::{
     SmartSampleRecord, StateV1, Store, StoreConfig, Tags, Trade, TradeSide, TraderStats, WhaleInfo,
     now_ms,
 };
-use hldl_server::persist::{self, PersistConfig, RestoreOutcome, STATE_FILE};
+use hldl_server::persist::{self, PersistConfig, RestoreOutcome, STATE_FILE, WriteGuard};
 use tokio::sync::watch;
 
 const MIN: Millis = 60_000;
@@ -117,10 +117,11 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
 
 #[test]
 fn write_then_restore_into_a_fresh_store() {
+    let mut g = WriteGuard::empty_dir();
     let dir = tempfile::tempdir().unwrap();
     let cfg = cfg(dir.path());
     let src = filled_store(0.0);
-    let info = persist::snapshot(&src, &cfg).unwrap();
+    let info = persist::snapshot(&src, &cfg, &mut g).unwrap();
     let expected = src.export_state();
     assert_eq!(info.items, expected.item_count());
     assert!(info.items > 40);
@@ -165,13 +166,14 @@ fn missing_directory_or_file_starts_empty() {
 
 #[test]
 fn second_write_keeps_the_previous_file_as_prev() {
+    let mut g = WriteGuard::empty_dir();
     let dir = tempfile::tempdir().unwrap();
     let cfg = cfg(dir.path());
     let first = filled_store(1.0);
-    persist::snapshot(&first, &cfg).unwrap();
+    persist::snapshot(&first, &cfg, &mut g).unwrap();
     assert!(!cfg.prev_path().exists());
     let second = filled_store(2.0);
-    persist::snapshot(&second, &cfg).unwrap();
+    persist::snapshot(&second, &cfg, &mut g).unwrap();
     assert!(cfg.state_path().exists());
     assert!(cfg.prev_path().exists());
     assert!(!dir.path().join(format!("{STATE_FILE}.tmp")).exists());
@@ -195,11 +197,12 @@ fn second_write_keeps_the_previous_file_as_prev() {
 
 #[test]
 fn bad_state_file_falls_back_to_prev() {
+    let mut g = WriteGuard::empty_dir();
     let dir = tempfile::tempdir().unwrap();
     let cfg = cfg(dir.path());
     let first = filled_store(1.0);
-    persist::snapshot(&first, &cfg).unwrap();
-    persist::snapshot(&filled_store(2.0), &cfg).unwrap();
+    persist::snapshot(&first, &cfg, &mut g).unwrap();
+    persist::snapshot(&filled_store(2.0), &cfg, &mut g).unwrap();
 
     // Corrupt main file: moved aside, `.prev` restored and reported.
     fs::write(cfg.state_path(), b"not gzip").unwrap();
@@ -224,8 +227,8 @@ fn bad_state_file_falls_back_to_prev() {
     // Rejected main file (newer version) also falls back.
     let dir = tempfile::tempdir().unwrap();
     let cfg2 = PersistConfig::new(dir.path());
-    persist::snapshot(&first, &cfg2).unwrap();
-    persist::snapshot(&filled_store(3.0), &cfg2).unwrap();
+    persist::snapshot(&first, &cfg2, &mut g).unwrap();
+    persist::snapshot(&filled_store(3.0), &cfg2, &mut g).unwrap();
     fs::write(
         cfg2.state_path(),
         gzip(br#"{"format":"hldl-state","version":9,"created":1,"state":{}}"#),
@@ -258,7 +261,7 @@ fn bad_state_file_falls_back_to_prev() {
     // A good main file never touches `.prev`.
     let dir = tempfile::tempdir().unwrap();
     let cfg4 = PersistConfig::new(dir.path());
-    persist::snapshot(&first, &cfg4).unwrap();
+    persist::snapshot(&first, &cfg4, &mut g).unwrap();
     fs::write(cfg4.prev_path(), b"junk").unwrap();
     match persist::restore(&fresh_store(), &cfg4) {
         RestoreOutcome::Restored { path, fallback, .. } => {
@@ -272,11 +275,12 @@ fn bad_state_file_falls_back_to_prev() {
 
 #[test]
 fn stale_tmp_file_is_replaced() {
+    let mut g = WriteGuard::empty_dir();
     let dir = tempfile::tempdir().unwrap();
     let cfg = cfg(dir.path());
     let tmp = dir.path().join(format!("{STATE_FILE}.tmp"));
     fs::write(&tmp, b"left over from a crash").unwrap();
-    persist::snapshot(&filled_store(0.0), &cfg).unwrap();
+    persist::snapshot(&filled_store(0.0), &cfg, &mut g).unwrap();
     assert!(!tmp.exists());
     assert!(matches!(
         persist::restore(&fresh_store(), &cfg),
@@ -301,7 +305,12 @@ fn expect_moved(outcome: &RestoreOutcome, dir: &Path, kind: &str) {
 fn corrupt_files_are_moved_aside_and_the_store_stays_empty() {
     let valid = {
         let d = tempfile::tempdir().unwrap();
-        persist::snapshot(&filled_store(0.0), &cfg(d.path())).unwrap();
+        persist::snapshot(
+            &filled_store(0.0),
+            &cfg(d.path()),
+            &mut WriteGuard::empty_dir(),
+        )
+        .unwrap();
         fs::read(d.path().join(STATE_FILE)).unwrap()
     };
     let cases: Vec<(&str, Vec<u8>)> =
@@ -375,9 +384,10 @@ fn unknown_format_or_newer_version_is_rejected() {
 
 #[test]
 fn oversize_files_are_rejected() {
+    let mut g = WriteGuard::empty_dir();
     let dir = tempfile::tempdir().unwrap();
     let base = cfg(dir.path());
-    persist::snapshot(&filled_store(0.0), &base).unwrap();
+    persist::snapshot(&filled_store(0.0), &base, &mut g).unwrap();
     let size = fs::metadata(base.state_path()).unwrap().len();
 
     let small_file = PersistConfig {
@@ -390,7 +400,7 @@ fn oversize_files_are_rejected() {
     assert_empty(&s);
 
     // Exactly at the compressed limit is fine; the decompressed limit still applies.
-    persist::snapshot(&filled_store(0.0), &base).unwrap();
+    persist::snapshot(&filled_store(0.0), &base, &mut g).unwrap();
     let small_json = PersistConfig {
         max_compressed_bytes: size + 16,
         max_decompressed_bytes: 1_000,
@@ -421,11 +431,12 @@ fn oversize_files_are_rejected() {
 
 #[test]
 fn directory_that_is_a_file_fails_without_panicking() {
+    let mut g = WriteGuard::empty_dir();
     let dir = tempfile::tempdir().unwrap();
     let not_dir = dir.path().join("state");
     fs::write(&not_dir, b"x").unwrap();
     let cfg = cfg(&not_dir);
-    assert!(persist::snapshot(&filled_store(0.0), &cfg).is_err());
+    assert!(persist::snapshot(&filled_store(0.0), &cfg, &mut g).is_err());
     assert!(matches!(
         persist::restore(&fresh_store(), &cfg),
         RestoreOutcome::Unavailable { .. }
@@ -436,12 +447,13 @@ fn directory_that_is_a_file_fails_without_panicking() {
 #[cfg(unix)]
 #[test]
 fn files_are_private_and_symlinked_directories_work() {
+    let mut g = WriteGuard::empty_dir();
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let nested = dir.path().join("a").join("b");
     let cfg = cfg(&nested);
-    persist::snapshot(&filled_store(0.0), &cfg).unwrap();
-    persist::snapshot(&filled_store(1.0), &cfg).unwrap();
+    persist::snapshot(&filled_store(0.0), &cfg, &mut g).unwrap();
+    persist::snapshot(&filled_store(1.0), &cfg, &mut g).unwrap();
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&nested), 0o700);
     assert_eq!(mode(&dir.path().join("a")), 0o700);
@@ -452,7 +464,7 @@ fn files_are_private_and_symlinked_directories_work() {
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&nested, &link).unwrap();
     let via_link = PersistConfig::new(&link);
-    persist::snapshot(&filled_store(2.0), &via_link).unwrap();
+    persist::snapshot(&filled_store(2.0), &via_link, &mut g).unwrap();
     assert!(matches!(
         persist::restore(&fresh_store(), &via_link),
         RestoreOutcome::Restored { .. }
@@ -461,7 +473,7 @@ fn files_are_private_and_symlinked_directories_work() {
     let target = dir.path().join("elsewhere");
     fs::write(&target, b"keep").unwrap();
     std::os::unix::fs::symlink(&target, nested.join(format!("{STATE_FILE}.tmp"))).unwrap();
-    persist::snapshot(&filled_store(3.0), &cfg).unwrap();
+    persist::snapshot(&filled_store(3.0), &cfg, &mut g).unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"keep");
 }
 
@@ -474,7 +486,7 @@ async fn shutdown_writes_a_final_snapshot() {
     };
     let store = Arc::new(filled_store(0.0));
     let (tx, rx) = watch::channel(false);
-    let handle = persist::spawn(Arc::clone(&store), cfg.clone(), rx);
+    let handle = persist::spawn(Arc::clone(&store), cfg.clone(), WriteGuard::empty_dir(), rx);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         !cfg.state_path().exists(),
@@ -503,7 +515,12 @@ async fn shutdown_writes_a_final_snapshot() {
 async fn dropped_shutdown_sender_also_ends_with_a_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let (tx, rx) = watch::channel(false);
-    let handle = persist::spawn(Arc::new(filled_store(0.0)), cfg(dir.path()), rx);
+    let handle = persist::spawn(
+        Arc::new(filled_store(0.0)),
+        cfg(dir.path()),
+        WriteGuard::empty_dir(),
+        rx,
+    );
     drop(tx);
     tokio::time::timeout(Duration::from_secs(20), handle.task)
         .await
@@ -520,7 +537,12 @@ async fn periodic_snapshots_run_and_failures_are_counted() {
         ..cfg(dir.path())
     };
     let (tx, rx) = watch::channel(false);
-    let handle = persist::spawn(Arc::new(filled_store(0.0)), cfg.clone(), rx);
+    let handle = persist::spawn(
+        Arc::new(filled_store(0.0)),
+        cfg.clone(),
+        WriteGuard::empty_dir(),
+        rx,
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     while handle.status.report().snapshots < 2 {
         assert!(Instant::now() < deadline, "no periodic snapshots");
@@ -541,6 +563,7 @@ async fn periodic_snapshots_run_and_failures_are_counted() {
             interval: Duration::from_millis(100),
             ..PersistConfig::new(&blocked)
         },
+        WriteGuard::empty_dir(),
         rx,
     );
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -554,6 +577,182 @@ async fn periodic_snapshots_run_and_failures_are_counted() {
     assert!(report.failures >= 2, "{report:?}");
     assert!(report.last_snapshot.is_none());
     assert!(report.last_error.is_some());
+}
+
+#[test]
+fn writer_replaces_only_a_state_file_it_read_or_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(dir.path());
+    let mut first = WriteGuard::empty_dir();
+    persist::snapshot(&filled_store(1.0), &cfg, &mut first).unwrap();
+    let written = fs::read(cfg.state_path()).unwrap();
+
+    // A writer that expects an empty directory leaves the file alone.
+    let err = persist::snapshot(&filled_store(2.0), &cfg, &mut WriteGuard::empty_dir())
+        .expect_err("unknown state file is not rotated");
+    assert!(!err.to_string().contains(&*dir.path().to_string_lossy()));
+    assert_eq!(fs::read(cfg.state_path()).unwrap(), written);
+    assert!(!cfg.prev_path().exists());
+    assert!(!dir.path().join(format!("{STATE_FILE}.tmp")).exists());
+
+    // The same goes for a file replaced behind the writer's back.
+    fs::write(cfg.state_path(), b"someone else's file").unwrap();
+    assert!(persist::snapshot(&filled_store(3.0), &cfg, &mut first).is_err());
+    assert_eq!(fs::read(cfg.state_path()).unwrap(), b"someone else's file");
+    assert!(!cfg.prev_path().exists());
+
+    // A file read by restore may be rotated.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = PersistConfig::new(dir.path());
+    persist::snapshot(&filled_store(1.0), &cfg, &mut WriteGuard::empty_dir()).unwrap();
+    let outcome = persist::restore(&fresh_store(), &cfg);
+    let mut guard = outcome.write_guard().expect("restored: snapshots allowed");
+    persist::snapshot(&filled_store(2.0), &cfg, &mut guard).unwrap();
+    persist::snapshot(&filled_store(3.0), &cfg, &mut guard).unwrap();
+    assert!(cfg.prev_path().exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unreadable_state_file_is_never_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = PersistConfig {
+        interval: Duration::from_millis(100),
+        ..cfg(dir.path())
+    };
+    persist::snapshot(&filled_store(1.0), &cfg, &mut WriteGuard::empty_dir()).unwrap();
+    let original = fs::read(cfg.state_path()).unwrap();
+    fs::set_permissions(cfg.state_path(), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(cfg.state_path()).is_ok() {
+        // Running as root: mode 000 does not stop reads.
+        fs::set_permissions(cfg.state_path(), fs::Permissions::from_mode(0o600)).unwrap();
+        eprintln!("skipped: mode 000 file is readable (root)");
+        return;
+    }
+
+    let store = Arc::new(fresh_store());
+    let outcome = persist::restore(&store, &cfg);
+    assert!(
+        matches!(outcome, RestoreOutcome::Unavailable { .. }),
+        "{outcome:?}"
+    );
+    assert!(outcome.write_guard().is_none());
+    assert_empty(&store);
+
+    let (tx, rx) = watch::channel(false);
+    let handle = persist::start(Arc::clone(&store), cfg.clone(), Some(&outcome), rx);
+    let report = handle.status.report();
+    assert!(!handle.status.is_enabled());
+    assert_eq!(report.last_error.as_deref(), Some(persist::DISABLED_REASON));
+    // Several intervals and a shutdown pass without any write.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The disabled persister holds no receiver, so the send may fail.
+    let _ = tx.send(true);
+    handle.task.await.unwrap();
+    assert_eq!(handle.status.report().snapshots, 0);
+    assert!(handle.status.last_snapshot().is_none());
+    assert!(!cfg.prev_path().exists());
+    assert!(!dir.path().join(format!("{STATE_FILE}.tmp")).exists());
+
+    fs::set_permissions(cfg.state_path(), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(cfg.state_path()).unwrap(), original);
+}
+
+#[tokio::test]
+async fn restore_that_did_not_complete_means_no_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = PersistConfig {
+        interval: Duration::from_millis(100),
+        ..cfg(dir.path())
+    };
+    persist::snapshot(&filled_store(1.0), &cfg, &mut WriteGuard::empty_dir()).unwrap();
+    let original = fs::read(cfg.state_path()).unwrap();
+
+    // The restore task panics, as main.rs would see it.
+    let restored = tokio::task::spawn_blocking(|| -> RestoreOutcome {
+        panic!("simulated restore failure");
+    })
+    .await;
+    assert!(restored.is_err());
+    let (tx, rx) = watch::channel(false);
+    let handle = persist::start(
+        Arc::new(filled_store(2.0)),
+        cfg.clone(),
+        restored.as_ref().ok(),
+        rx,
+    );
+    assert!(!handle.status.is_enabled());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The disabled persister holds no receiver, so the send may fail.
+    let _ = tx.send(true);
+    handle.task.await.unwrap();
+    assert_eq!(handle.status.report().snapshots, 0);
+    assert_eq!(fs::read(cfg.state_path()).unwrap(), original);
+    assert!(!cfg.prev_path().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_at_the_state_path_is_moved_aside_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(dir.path());
+    let made = std::process::Command::new("mkfifo")
+        .arg(cfg.state_path())
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: mkfifo not available");
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let c = cfg.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(persist::restore(&fresh_store(), &c));
+    });
+    let outcome = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("restore must not block on a FIFO");
+    match &outcome {
+        RestoreOutcome::Rejected { reason, .. } => {
+            assert!(reason.contains("regular file"), "{reason}");
+        }
+        other => panic!("unexpected outcome {other:?}"),
+    }
+    expect_moved(&outcome, dir.path(), "rejected");
+    assert!(outcome.write_guard().is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_prev_after_a_corrupt_main_keeps_snapshots_off() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(dir.path());
+    let mut g = WriteGuard::empty_dir();
+    persist::snapshot(&filled_store(1.0), &cfg, &mut g).unwrap();
+    persist::snapshot(&filled_store(2.0), &cfg, &mut g).unwrap();
+    fs::write(cfg.state_path(), b"not gzip").unwrap();
+    fs::set_permissions(cfg.prev_path(), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(cfg.prev_path()).is_ok() {
+        fs::set_permissions(cfg.prev_path(), fs::Permissions::from_mode(0o600)).unwrap();
+        eprintln!("skipped: mode 000 file is readable (root)");
+        return;
+    }
+    let outcome = persist::restore(&fresh_store(), &cfg);
+    fs::set_permissions(cfg.prev_path(), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        matches!(outcome, RestoreOutcome::Unavailable { .. }),
+        "{outcome:?}"
+    );
+    assert!(outcome.write_guard().is_none());
+    assert!(cfg.prev_path().exists());
+}
+
+#[test]
+fn default_decompressed_limit_is_one_gib() {
+    let c = PersistConfig::new("x");
+    assert_eq!(c.max_decompressed_bytes, 1 << 30);
+    assert_eq!(c.max_decompressed_bytes, persist::DEFAULT_MAX_DECOMPRESSED);
 }
 
 // ---------------------------------------------------------------------------
@@ -870,8 +1069,9 @@ fn full_caps_snapshot_timing() {
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = PersistConfig::new(dir.path());
+    let mut g = WriteGuard::empty_dir();
     for round in 0..2 {
-        let info = persist::snapshot(&store, &cfg).unwrap();
+        let info = persist::snapshot(&store, &cfg, &mut g).unwrap();
         eprintln!(
             "snapshot {round}: {} items, {:.1} MiB on disk, total {} ms (export {} ms)",
             info.items,

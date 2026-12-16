@@ -7059,16 +7059,52 @@
           "health"
         ],
         "summary": "This OpenAPI description",
-        "description": "Public. The OpenAPI 3.1 document compiled into the server. Rate limited per IP.",
+        "description": "Public. The OpenAPI 3.1 document compiled into the server. Rate limited per IP. Gzipped once at first use and sent gzipped to clients that accept gzip. Strong `ETag` (SHA-256 of the JSON; `-gzip` suffix for the gzipped representation), `Cache-Control: public, max-age=3600`, `304 Not Modified` on a matching `If-None-Match`.",
         "security": [],
+        "parameters": [
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "An `ETag` from an earlier response, or `*`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "Strong validator of this representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "`public, max-age=3600`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "description": "An OpenAPI 3.1 document."
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified: `If-None-Match` matched. No body.",
+            "headers": {
+              "ETag": {
+                "description": "Strong validator of this representation.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -9563,7 +9599,8 @@
         "description": "State snapshots (`HLDL_DATA_DIR`). All counters are 0 and `last_snapshot` is null when disabled.",
         "properties": {
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "True when `HLDL_DATA_DIR` is set and snapshots run. False with `last_error` set when the state file could not be read at startup: snapshots are then off so the file is not replaced."
           },
           "last_snapshot": {
             "oneOf": [
@@ -9589,7 +9626,7 @@
               "string",
               "null"
             ],
-            "description": "Text of the last failed snapshot."
+            "description": "Short reason of the last failed snapshot, or why snapshots are off. Never a path."
           }
         },
         "required": [

@@ -146,6 +146,11 @@ pub struct Cli {
     #[arg(long, global = true, default_value = "30", value_parser = parse_secs)]
     pub timeout: Duration,
 
+    /// Allow sending the key over plain http to a host other than loopback
+    /// (for a server on a trusted LAN; the key travels in clear text).
+    #[arg(long, global = true, env = "HLDL_ALLOW_INSECURE_HTTP")]
+    pub allow_insecure_http: bool,
+
     #[command(subcommand)]
     pub command: Command,
 }

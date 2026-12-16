@@ -11,7 +11,7 @@ use std::{
 use axum::{
     Router,
     extract::{ConnectInfo, MatchedPath, Request},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Version, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -22,7 +22,7 @@ use hldl_sources::InfoClient;
 use tokio::sync::watch;
 use tower_http::{
     catch_panic::CatchPanicLayer,
-    compression::CompressionLayer,
+    compression::{CompressionLayer, DefaultPredicate, Predicate as _},
     cors::{AllowOrigin, CorsLayer},
     limit::RequestBodyLimitLayer,
     sensitive_headers::SetSensitiveRequestHeadersLayer,
@@ -152,6 +152,11 @@ impl AppState {
     }
 }
 
+/// Response extension: the body is already compressed (or must be sent as
+/// is), so the global compression layer leaves the response alone.
+#[derive(Clone, Copy, Debug)]
+pub struct SkipCompression;
+
 /// Builds the complete application with every middleware layer.
 pub fn router(state: AppState) -> Router {
     let public = Router::new()
@@ -186,7 +191,13 @@ pub fn router(state: AppState) -> Router {
     let mut app = public
         .merge(api)
         .with_state(state.clone())
-        .layer(CompressionLayer::new())
+        .layer(
+            CompressionLayer::new().compress_when(DefaultPredicate::new().and(
+                |_: StatusCode, _: Version, _: &HeaderMap, ext: &Extensions| {
+                    ext.get::<SkipCompression>().is_none()
+                },
+            )),
+        )
         .layer(middleware::from_fn(request_timeout))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -223,7 +234,8 @@ pub fn router(state: AppState) -> Router {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
     ))
-    .layer(SetResponseHeaderLayer::overriding(
+    // `no-store` unless a route chose its own (`/api/openapi.json`).
+    .layer(SetResponseHeaderLayer::if_not_present(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store"),
     ))

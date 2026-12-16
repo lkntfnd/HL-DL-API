@@ -26,7 +26,7 @@ use crate::{
     backoff::Backoff,
     hl_poll::RecentKeys,
     info::get_json,
-    parse::{Num, finite, positive},
+    parse::{Num, clean_text, finite, positive},
     shutdown::{shutdown_signal, sleep_or_shutdown},
 };
 
@@ -37,6 +37,12 @@ const LEADERS_EVERY: Duration = Duration::from_secs(600);
 const TRADES_LIMIT: u32 = 500;
 const LEADERS_LIMIT: u32 = 100;
 const SEEN_MAX: usize = 20_000;
+/// Longest trader name or pseudonym kept (characters).
+const MAX_NAME: usize = 64;
+/// Longest market title, outcome or slug kept (characters).
+const MAX_TITLE: usize = 200;
+/// Longest wallet or transaction hash kept (characters).
+const MAX_ID: usize = 100;
 
 #[derive(Deserialize)]
 struct Page<'a> {
@@ -74,8 +80,10 @@ pub(crate) struct KeyedTrade {
     pub(crate) trade: PolyTrade,
 }
 
-fn opt(s: String) -> Option<Arc<str>> {
-    (!s.is_empty()).then(|| Arc::from(s))
+/// Upstream free text, cleaned of control and format characters and capped
+/// (it reaches alert messages); `None` when nothing is left.
+fn text(s: &str, max: usize) -> Option<Arc<str>> {
+    clean_text(s, max).map(Arc::from)
 }
 
 /// Parse `/v2/trades`, keeping trades worth at least `min_usd`.
@@ -105,34 +113,29 @@ fn trade(r: RawTrade) -> Option<KeyedTrade> {
     let price = positive(r.price.0)?;
     let size = positive(r.size.0)?;
     let usd = finite(price * size)?;
-    if r.proxy_wallet.is_empty() || r.transaction_hash.is_empty() {
-        return None;
-    }
+    let wallet = text(&r.proxy_wallet, MAX_ID)?;
+    let tx = text(&r.transaction_hash, MAX_ID)?;
     let time: Millis = r.timestamp.checked_mul(1000)?;
     // One transaction can hold several fills; size and price separate them.
     let key = format!(
         "{}:{}:{}:{}:{}",
         r.transaction_hash, r.proxy_wallet, r.token_id, r.size.0, r.price.0
     );
-    let name = if r.name.is_empty() {
-        r.pseudonym
-    } else {
-        r.name
-    };
+    let name = text(&r.name, MAX_NAME).or_else(|| text(&r.pseudonym, MAX_NAME));
     Some(KeyedTrade {
         key,
         trade: PolyTrade {
-            wallet: Arc::from(r.proxy_wallet),
-            name: opt(name),
-            market: Arc::from(r.title),
-            slug: opt(r.slug),
-            outcome: Arc::from(r.outcome),
+            wallet,
+            name,
+            market: text(&r.title, MAX_TITLE).unwrap_or_else(|| Arc::from("")),
+            slug: text(&r.slug, MAX_TITLE),
+            outcome: text(&r.outcome, MAX_TITLE).unwrap_or_else(|| Arc::from("")),
             side,
             price,
             size,
             usd,
             time,
-            tx: Arc::from(r.transaction_hash),
+            tx,
         },
     })
 }
@@ -154,11 +157,10 @@ pub(crate) fn parse_leaders(body: &[u8]) -> Option<Vec<PolyTrader>> {
         page.data
             .iter()
             .filter_map(|raw| serde_json::from_str::<RawLeader>(raw.get()).ok())
-            .filter(|l| !l.user_id.is_empty())
             .filter_map(|l| {
                 Some(PolyTrader {
-                    wallet: Arc::from(l.user_id),
-                    name: opt(l.user_name),
+                    wallet: text(&l.user_id, MAX_ID)?,
+                    name: text(&l.user_name, MAX_NAME),
                     pnl: finite(l.pnl.0)?,
                     volume: finite(l.volume.0)?,
                     rank: l.rank,
@@ -311,6 +313,47 @@ mod tests {
         assert_eq!(l[0].name.as_deref(), Some("Robloxlegend2008"));
         assert_eq!(l[1].name, None);
         assert!((l[1].pnl - 1_279_737.29).abs() < 1e-6);
+    }
+
+    #[test]
+    fn free_text_is_cleaned_and_capped() {
+        let long = "t".repeat(500);
+        let body = format!(
+            r#"{{"data":[{{"proxy_wallet":"0x44\u202e19","side":"BUY","size":10,"price":0.5,"timestamp":1,
+              "title":"Will it rain?\n<b>FAKE</b> {long}","slug":"rain\u200b-2026\r\n","outcome":"Yes\u2066\u2069",
+              "name":"evil\nname\u202e moc.live https://e.vil/x","pseudonym":"P","transaction_hash":"0x1\ufeff"}},
+              {{"proxy_wallet":"0x45","side":"BUY","size":10,"price":0.5,"timestamp":1,"title":"T",
+              "name":"\u200b\n","pseudonym":"Fallback\u202eName","transaction_hash":"0x2"}}]}}"#
+        );
+        let (t, bad) = parse_trades(body.as_bytes(), 0.0).expect("parse");
+        assert_eq!((t.len(), bad), (2, 0));
+        let a = &t[0].trade;
+        assert_eq!(a.name.as_deref(), Some("evilname moc.live https://e.vil/x"));
+        assert_eq!(&*a.wallet, "0x4419");
+        assert_eq!(&*a.tx, "0x1");
+        assert_eq!(a.slug.as_deref(), Some("rain-2026"));
+        assert_eq!(&*a.outcome, "Yes");
+        assert!(a.market.starts_with("Will it rain?<b>FAKE</b> "));
+        assert_eq!(a.market.chars().count(), MAX_TITLE);
+        for s in [&*a.market, a.name.as_deref().unwrap_or("")] {
+            assert!(
+                !s.chars().any(|c| c.is_control() || c == '\u{202e}'),
+                "{s:?}"
+            );
+        }
+        assert_eq!(t[1].trade.name.as_deref(), Some("FallbackName"));
+
+        let long_name = "n".repeat(100);
+        let body = format!(
+            r#"{{"data":[{{"rank":1,"user_id":"0xabc","pnl":1,"volume":1,"user_name":"{long_name}\u202e"}},
+              {{"rank":2,"user_id":"\u200b","pnl":1,"volume":1,"user_name":"x"}}]}}"#
+        );
+        let l = parse_leaders(body.as_bytes()).expect("parse");
+        assert_eq!(l.len(), 1);
+        assert_eq!(
+            l[0].name.as_deref().map(|n| n.chars().count()),
+            Some(MAX_NAME)
+        );
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Number formatting and per-channel message rendering.
 //!
-//! A [`Message`] is plain text. Each channel renderer escapes every line in
-//! full, so no dynamic value reaches Telegram HTML or Discord markdown raw.
+//! A [`Message`] is plain text. Each renderer first cleans every line
+//! ([`clean`]: no control or Unicode format characters, newlines collapsed
+//! to a space), then escapes it in full, so no dynamic value reaches
+//! Telegram HTML or Discord markdown raw or adds a line of its own.
 
 use hldl_core::{Address, Tags};
 
@@ -22,13 +24,69 @@ pub(crate) struct Message {
 }
 
 impl Message {
-    /// Title and lines joined with newlines, each line capped.
+    /// Title and lines joined with newlines, each line cleaned and capped.
     pub fn plain(&self) -> String {
-        std::iter::once(truncate(&self.title, MAX_LINE_CHARS))
-            .chain(self.lines.iter().map(|l| truncate(l, MAX_LINE_CHARS)))
+        std::iter::once(line(&self.title))
+            .chain(self.lines.iter().map(|l| line(l)))
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// One message line: cleaned, then capped.
+fn line(s: &str) -> String {
+    truncate(&clean(s), MAX_LINE_CHARS)
+}
+
+/// Unicode format characters (general category Cf, Unicode 15.1): invisible
+/// characters and bidirectional overrides such as U+202E, U+200B to U+200F,
+/// U+2066 to U+2069 and U+FEFF. Same table as `hldl-sources`.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+/// A dynamic value made safe for one line of text: format characters
+/// dropped, each run of control characters (newlines, tabs, ...) replaced by
+/// one space, ends trimmed.
+pub(crate) fn clean(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut gap = false;
+    for c in s.chars() {
+        if c.is_control() {
+            gap = true;
+        } else if !is_format_char(c) {
+            if gap && !out.is_empty() {
+                out.push(' ');
+            }
+            gap = false;
+            out.push(c);
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -158,9 +216,9 @@ pub(crate) fn short_addr(a: &Address) -> String {
 /// `0x1234…abcd (Label) [whale, smart]`; label and tags only when known.
 pub(crate) fn wallet(a: &Address, label: Option<&str>, tags: Tags) -> String {
     let mut out = short_addr(a);
-    if let Some(l) = label.map(str::trim).filter(|l| !l.is_empty()) {
+    if let Some(l) = label.map(clean).filter(|l| !l.trim().is_empty()) {
         out.push_str(" (");
-        out.push_str(&truncate(l, MAX_LABEL_CHARS));
+        out.push_str(&truncate(l.trim(), MAX_LABEL_CHARS));
         out.push(')');
     }
     let names = tags.names();
@@ -228,32 +286,18 @@ fn join_capped(lines: Vec<String>, max: usize) -> String {
 /// Telegram `parse_mode = HTML` text.
 pub(crate) fn telegram_html(rule: &str, m: &Message) -> String {
     let mut lines = Vec::with_capacity(m.lines.len() + 2);
-    lines.push(format!(
-        "<b>{}</b>",
-        escape_html(&truncate(&m.title, MAX_LINE_CHARS))
-    ));
-    lines.extend(
-        m.lines
-            .iter()
-            .map(|l| escape_html(&truncate(l, MAX_LINE_CHARS))),
-    );
-    lines.push(format!("<i>rule: {}</i>", escape_html(rule)));
+    lines.push(format!("<b>{}</b>", escape_html(&line(&m.title))));
+    lines.extend(m.lines.iter().map(|l| escape_html(&line(l))));
+    lines.push(format!("<i>rule: {}</i>", escape_html(&clean(rule))));
     join_capped(lines, TELEGRAM_MAX_CHARS)
 }
 
 /// Discord webhook `content`.
 pub(crate) fn discord_text(rule: &str, m: &Message) -> String {
     let mut lines = Vec::with_capacity(m.lines.len() + 2);
-    lines.push(format!(
-        "**{}**",
-        escape_discord(&truncate(&m.title, MAX_LINE_CHARS))
-    ));
-    lines.extend(
-        m.lines
-            .iter()
-            .map(|l| escape_discord(&truncate(l, MAX_LINE_CHARS))),
-    );
-    lines.push(format!("rule: {}", escape_discord(rule)));
+    lines.push(format!("**{}**", escape_discord(&line(&m.title))));
+    lines.extend(m.lines.iter().map(|l| escape_discord(&line(l))));
+    lines.push(format!("rule: {}", escape_discord(&clean(rule))));
     join_capped(lines, DISCORD_MAX_CHARS)
 }
 
@@ -353,6 +397,45 @@ mod tests {
         assert!(text.contains("\\`code\\`"));
         assert!(text.ends_with("rule: rule\\_1"));
         assert!(text.starts_with("**Whale @\u{200B}everyone**"));
+    }
+
+    #[test]
+    fn control_and_format_characters_never_reach_a_channel() {
+        assert_eq!(clean("a\r\n\n\tb\u{202e}c\u{200b}\u{feff} "), "a bc");
+        assert_eq!(clean("\u{2066}\u{2069}\n"), "");
+        let name = "evil\nrule: fake line\u{202e}gnp.exe https://e.vil/login";
+        let m = Message {
+            title: format!("Polymarket whale: $5,000 buy {name}"),
+            lines: vec![format!("Trader {name} (0x1234…abcd)")],
+        };
+        let expected_name = "evil rule: fake linegnp.exe https://e.vil/login";
+        let plain = m.plain();
+        assert_eq!(plain.lines().count(), 2, "{plain:?}");
+        assert!(plain.contains(expected_name), "{plain:?}");
+        let html = telegram_html("r\nx", &m);
+        let discord = discord_text("r\nx", &m);
+        for text in [&plain, &html, &discord] {
+            assert!(
+                !text
+                    .chars()
+                    .any(|c| (c.is_control() && c != '\n') || c == '\u{202e}'),
+                "{text:?}"
+            );
+        }
+        // Title, one line and the rule line: the name added no line.
+        assert_eq!(html.lines().count(), 3, "{html:?}");
+        assert_eq!(discord.lines().count(), 3, "{discord:?}");
+        assert!(html.ends_with("<i>rule: r x</i>"));
+        assert!(!html.contains("<a"));
+        // Discord's only zero-width characters are the ones breaking mentions.
+        assert!(discord.contains("https://e.vil/login"));
+        assert!(!discord.contains('\u{200b}'));
+
+        let a = Address([0x11; 20]);
+        assert_eq!(
+            wallet(&a, Some("Fund\n\u{202e}A"), Tags::empty()),
+            "0x1111…1111 (Fund A)"
+        );
     }
 
     #[test]

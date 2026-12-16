@@ -177,7 +177,7 @@ async fn persistence_restores_a_previous_run_and_reports_status() {
     // Previous run: the seeded store, snapshotted.
     let before = Store::new(StoreConfig::default());
     seed_store(&before);
-    persist::snapshot(&before, &pcfg).unwrap();
+    persist::snapshot(&before, &pcfg, &mut persist::WriteGuard::empty_dir()).unwrap();
 
     // This run: restore into an empty store before anything else writes.
     let store = Arc::new(Store::new(StoreConfig::default()));
@@ -187,7 +187,7 @@ async fn persistence_restores_a_previous_run_and_reports_status() {
         "{outcome:?}"
     );
     let (tx, rx) = watch::channel(false);
-    let persister = persist::spawn(Arc::clone(&store), pcfg.clone(), rx.clone());
+    let persister = persist::start(Arc::clone(&store), pcfg.clone(), Some(&outcome), rx.clone());
     let t = app_over(
         Arc::clone(&store),
         Services {
@@ -245,6 +245,25 @@ async fn status_reports_persistence_off() {
 }
 
 #[tokio::test]
+async fn status_reports_snapshots_off_after_an_unreadable_state_file() {
+    let (_tx, rx) = watch::channel(false);
+    let t = app_over(
+        Arc::new(Store::new(StoreConfig::default())),
+        Services {
+            persist: Some(persist::PersistStatus::disabled(persist::DISABLED_REASON)),
+            alerts: None,
+        },
+        rx,
+    );
+    let p = get(&t.router, "/api/status.json").await.json()["persistence"].clone();
+    assert_eq!(p["enabled"], false);
+    assert_eq!(p["snapshots"], 0);
+    let err = p["last_error"].as_str().unwrap();
+    assert_eq!(err, persist::DISABLED_REASON);
+    assert!(!err.contains('/'), "no path in last_error: {err}");
+}
+
+#[tokio::test]
 async fn openapi_document_is_public_and_parses() {
     let t = app();
     let r = get_anon(&t.router, "/api/openapi.json").await;
@@ -264,4 +283,92 @@ async fn openapi_document_is_public_and_parses() {
     let status = &doc["paths"]["/api/status.json"]["get"]["responses"]["200"]["content"]["application/json"]
         ["schema"]["properties"];
     assert!(status.get("persistence").is_some());
+}
+
+async fn openapi_with(t: &common::TestApp, headers: &[(&str, &str)]) -> common::Resp {
+    let mut req = request("GET", "/api/openapi.json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    send(&t.router, req.body(axum::body::Body::empty()).unwrap()).await
+}
+
+#[tokio::test]
+async fn openapi_is_cached_precompressed_and_revalidated() {
+    use hldl_server::routes::health::{OPENAPI_CACHE_CONTROL, OPENAPI_JSON};
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+
+    let t = app();
+    let hash = hex::encode(&Sha256::digest(OPENAPI_JSON.as_bytes())[..16]);
+    let etag = format!("\"{hash}\"");
+    let etag_gz = format!("\"{hash}-gzip\"");
+
+    // No Accept-Encoding: the raw document.
+    let r = openapi_with(&t, &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers["content-type"], "application/json");
+    assert!(r.headers.get("content-encoding").is_none());
+    assert_eq!(r.headers["etag"], etag.as_str());
+    assert_eq!(r.headers["cache-control"], OPENAPI_CACHE_CONTROL);
+    assert_eq!(r.headers["cache-control"], "public, max-age=3600");
+    assert_eq!(r.headers["vary"], "accept-encoding");
+    assert_eq!(&r.body[..], OPENAPI_JSON.as_bytes());
+
+    // gzip accepted: the precompressed bytes, under their own ETag.
+    let r = openapi_with(&t, &[("accept-encoding", "br;q=1.0, gzip;q=0.8")]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers["content-encoding"], "gzip");
+    assert_eq!(r.headers["etag"], etag_gz.as_str());
+    assert_eq!(r.headers["content-type"], "application/json");
+    assert_eq!(
+        r.headers.get_all("content-encoding").iter().count(),
+        1,
+        "not compressed twice"
+    );
+    assert!(r.body.len() < OPENAPI_JSON.len() / 4, "{}", r.body.len());
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(&r.body[..])
+        .read_to_string(&mut json)
+        .unwrap();
+    assert_eq!(json, OPENAPI_JSON);
+    let again = openapi_with(&t, &[("accept-encoding", "gzip")]).await;
+    assert_eq!(again.body, r.body, "gzipped once, same bytes");
+
+    // Only br, or gzip refused: raw bytes; the global layer does not compress them.
+    for ae in ["br", "gzip;q=0, br", "identity"] {
+        let r = openapi_with(&t, &[("accept-encoding", ae)]).await;
+        assert!(r.headers.get("content-encoding").is_none(), "{ae}");
+        assert_eq!(&r.body[..], OPENAPI_JSON.as_bytes(), "{ae}");
+        assert_eq!(r.headers["etag"], etag.as_str());
+    }
+
+    // Revalidation.
+    for (inm, ae) in [
+        (etag.clone(), ""),
+        (format!("W/{etag}"), ""),
+        (format!("\"other\", {etag}"), ""),
+        ("*".to_owned(), ""),
+        (etag_gz.clone(), "gzip"),
+    ] {
+        let mut h = vec![("if-none-match", inm.as_str())];
+        if !ae.is_empty() {
+            h.push(("accept-encoding", ae));
+        }
+        let r = openapi_with(&t, &h).await;
+        assert_eq!(r.status, StatusCode::NOT_MODIFIED, "{inm} / {ae}");
+        assert!(r.body.is_empty());
+        assert!(r.headers.get("content-encoding").is_none());
+        assert_eq!(r.headers["cache-control"], OPENAPI_CACHE_CONTROL);
+        assert!(r.headers.get("etag").is_some());
+    }
+    // The raw ETag does not validate the gzip representation, nor a stale tag either.
+    let r = openapi_with(&t, &[("if-none-match", &etag), ("accept-encoding", "gzip")]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = openapi_with(&t, &[("if-none-match", "\"stale\"")]).await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    // Other routes keep `no-store`.
+    let r = get_anon(&t.router, "/health").await;
+    assert_eq!(r.headers["cache-control"], "no-store");
 }
