@@ -313,6 +313,207 @@ pub fn candle_range(
     Ok((start.max(end.saturating_sub(span)), end))
 }
 
+/// Most coins one list parameter (`symbols`, `coins`) may name.
+pub const MAX_SYMBOLS: usize = 20;
+
+/// A comma-separated list of known coins, de-duplicated in order. Empty or
+/// absent gives `None`.
+pub fn coin_list(store: &Store, raw: Option<&str>, max: usize) -> ApiResult<Option<Vec<Coin>>> {
+    let Some(raw) = non_empty(raw) else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .take(max + 1)
+        .collect();
+    if parts.len() > max {
+        return Err(ApiError::bad_request(
+            "invalid_param",
+            format!("at most {max} coins per request"),
+        ));
+    }
+    let mut out: Vec<Coin> = Vec::with_capacity(parts.len());
+    for p in parts {
+        let c = coin(store, p)?;
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// An integer in `min..=max`; `None` gives `default`. Out of range is a 400.
+pub fn int_in(
+    name: &'static str,
+    v: Option<i64>,
+    default: u32,
+    min: u32,
+    max: u32,
+) -> ApiResult<u32> {
+    let Some(v) = v else {
+        return Ok(default);
+    };
+    u32::try_from(v)
+        .ok()
+        .filter(|n| (min..=max).contains(n))
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "invalid_param",
+                format!("{name} must be an integer between {min} and {max}"),
+            )
+        })
+}
+
+/// A finite number in `[min, max]`; `None` gives `default`. Out of range is a 400.
+pub fn float_in(
+    name: &'static str,
+    v: Option<f64>,
+    default: f64,
+    min: f64,
+    max: f64,
+) -> ApiResult<f64> {
+    let Some(v) = v else {
+        return Ok(default);
+    };
+    if v.is_finite() && (min..=max).contains(&v) {
+        Ok(v)
+    } else {
+        Err(ApiError::bad_request(
+            "invalid_param",
+            format!("{name} must be a number between {min} and {max}"),
+        ))
+    }
+}
+
+/// One of a fixed set of names; empty or absent gives `default`.
+pub fn one_of<T: Copy>(
+    name: &'static str,
+    raw: Option<&str>,
+    default: T,
+    options: &[(&'static str, T)],
+) -> ApiResult<T> {
+    let Some(raw) = non_empty(raw) else {
+        return Ok(default);
+    };
+    options
+        .iter()
+        .find(|(label, _)| label.eq_ignore_ascii_case(raw))
+        .map(|(_, v)| *v)
+        .ok_or_else(|| {
+            let names: Vec<&str> = options.iter().map(|(l, _)| *l).collect();
+            ApiError::bad_request(
+                "invalid_param",
+                format!("{name} must be one of: {}", names.join(", ")),
+            )
+        })
+}
+
+/// Which markets a position view covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Market {
+    All,
+    /// Main-dex perps.
+    Crypto,
+    /// HIP-3 perps (`dex:TICKER`).
+    Hip3,
+}
+
+impl Market {
+    pub const OPTIONS: &'static [(&'static str, Market)] = &[
+        ("all", Self::All),
+        ("crypto", Self::Crypto),
+        ("hip3", Self::Hip3),
+    ];
+
+    #[must_use]
+    pub fn matches(self, coin: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Crypto => !coin.contains(':'),
+            Self::Hip3 => coin.contains(':'),
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Crypto => "crypto",
+            Self::Hip3 => "hip3",
+        }
+    }
+}
+
+pub fn market(raw: Option<&str>) -> ApiResult<Market> {
+    one_of("market", raw, Market::All, Market::OPTIONS)
+}
+
+/// Bar intervals with their length in minutes.
+pub const BAR_INTERVALS: &[(&str, u32)] = &[
+    ("1m", 1),
+    ("5m", 5),
+    ("15m", 15),
+    ("1h", 60),
+    ("4h", 240),
+    ("1d", 1_440),
+];
+
+pub fn bar_interval(s: &str) -> ApiResult<(&'static str, u32)> {
+    BAR_INTERVALS
+        .iter()
+        .find(|(label, _)| *label == s)
+        .copied()
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "invalid_interval",
+                "interval must be one of 1m 5m 15m 1h 4h 1d",
+            )
+        })
+}
+
+/// Longest `/api/funding/history` range.
+pub const MAX_FUNDING_RANGE_MS: Millis = 30 * DAY;
+
+/// Resolves a funding-history range: default the last 7 days, start rounded
+/// down and end up to the hour, at most 30 days.
+pub fn funding_range(
+    start: Option<i64>,
+    end: Option<i64>,
+    now: Millis,
+) -> ApiResult<(Millis, Millis)> {
+    let bad = || {
+        ApiError::bad_request(
+            "invalid_time_range",
+            "start_time and end_time must be epoch milliseconds with start_time < end_time",
+        )
+    };
+    let latest = now + DAY;
+    let end = match end {
+        Some(e) if (0..=latest).contains(&e) => e,
+        Some(_) => return Err(bad()),
+        None => now,
+    };
+    let start = match start {
+        Some(s) if (0..=latest).contains(&s) => s,
+        Some(_) => return Err(bad()),
+        None => end - 7 * DAY,
+    };
+    if start >= end {
+        return Err(bad());
+    }
+    let start = start - start.rem_euclid(HOUR);
+    let end = end.saturating_add((HOUR - end.rem_euclid(HOUR)) % HOUR);
+    if end - start > MAX_FUNDING_RANGE_MS {
+        return Err(ApiError::bad_request(
+            "time_range_too_large",
+            "the range from start_time to end_time may cover at most 30 days",
+        ));
+    }
+    Ok((start, end))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -407,5 +608,50 @@ mod tests {
         assert!(candle_range(None, Some(now + 2 * DAY), MIN, now).is_err());
         assert_eq!(interval("1M").unwrap().0, "1M");
         assert!(interval("2m").is_err());
+    }
+
+    #[test]
+    fn bounded_params() {
+        assert_eq!(int_in("hours", None, 24, 1, 168).unwrap(), 24);
+        assert_eq!(int_in("hours", Some(168), 24, 1, 168).unwrap(), 168);
+        for bad in [0, -1, 169, i64::MAX] {
+            assert_eq!(
+                int_in("hours", Some(bad), 24, 1, 168).unwrap_err().code,
+                "invalid_param"
+            );
+        }
+        assert!((float_in("band_pct", Some(0.05), 0.5, 0.05, 5.0).unwrap() - 0.05).abs() < 1e-12);
+        for bad in [0.01, 5.01, f64::NAN, f64::INFINITY] {
+            assert!(float_in("band_pct", Some(bad), 0.5, 0.05, 5.0).is_err());
+        }
+        assert_eq!(market(None).unwrap(), Market::All);
+        assert_eq!(market(Some("HIP3")).unwrap(), Market::Hip3);
+        assert_eq!(market(Some("spot")).unwrap_err().code, "invalid_param");
+        assert!(Market::Hip3.matches("xyz:TSLA") && !Market::Hip3.matches("BTC"));
+        assert!(Market::Crypto.matches("BTC") && !Market::Crypto.matches("xyz:TSLA"));
+        assert_eq!(bar_interval("4h").unwrap(), ("4h", 240));
+        assert_eq!(bar_interval("3m").unwrap_err().code, "invalid_interval");
+    }
+
+    #[test]
+    fn funding_ranges() {
+        let now = 1_000 * DAY + 12_345;
+        let (s, e) = funding_range(None, None, now).unwrap();
+        assert_eq!((s % HOUR, e % HOUR), (0, 0));
+        assert!(e >= now && e - now < HOUR);
+        assert_eq!(e - s, 7 * DAY + HOUR);
+        let a = funding_range(Some(10 * HOUR + 1), Some(20 * HOUR - 1), now).unwrap();
+        assert_eq!(a, (10 * HOUR, 20 * HOUR));
+        assert_eq!(
+            funding_range(Some(now - 31 * DAY), None, now)
+                .unwrap_err()
+                .code,
+            "time_range_too_large"
+        );
+        assert!(funding_range(Some(now - 30 * DAY + HOUR), None, now).is_ok());
+        assert_eq!(
+            funding_range(Some(5), Some(5), now).unwrap_err().code,
+            "invalid_time_range"
+        );
     }
 }

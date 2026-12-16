@@ -10,8 +10,26 @@ use serde::Serialize;
 
 use crate::app::AppState;
 
-/// A feed with no message for this long counts as silent.
+/// Default silence limit for feeds not listed in [`silent_after_ms`].
 pub const SILENT_AFTER_MS: Millis = 60_000;
+
+/// How long a feed may go without a message before it counts as silent,
+/// sized to its cadence. `None`: silence is normal (liquidation streams in a
+/// quiet market), so only the connection state counts.
+#[must_use]
+pub fn silent_after_ms(feed: &str) -> Option<Millis> {
+    const MIN: Millis = 60_000;
+    match feed {
+        "binance_liquidations" | "bybit_liquidations" | "okx_liquidations" => None,
+        "hyperliquid_leaderboard" => Some(45 * MIN),
+        "hyperliquid_ctx"
+        | "hyperliquid_whales"
+        | "hyperliquid_hlp"
+        | "hyperliquid_funding"
+        | "polymarket" => Some(5 * MIN),
+        _ => Some(SILENT_AFTER_MS),
+    }
+}
 
 /// Feed health without `last_error`: this endpoint is public and upstream
 /// error text stays in the server logs.
@@ -38,12 +56,12 @@ impl From<FeedHealth> for PublicFeed {
     }
 }
 
-/// Connected and heard from within the last minute. A feed that has never
-/// delivered a message gets one minute of grace after startup.
+/// Connected and heard from within the feed's silence limit. A feed that has
+/// never delivered a message gets that limit as grace after startup.
 #[must_use]
 pub fn feed_is_healthy(f: &PublicFeed, now: Millis, started: Millis) -> bool {
     let last = f.last_message.unwrap_or(started);
-    f.connected && now - last <= SILENT_AFTER_MS
+    f.connected && silent_after_ms(f.name).is_none_or(|limit| now - last <= limit)
 }
 
 #[derive(Debug, Serialize)]
@@ -106,4 +124,45 @@ pub async fn status(State(s): State<AppState>) -> Response {
         open_streams: s.limits.streams.open(),
     })
     .into_response()
+}
+
+#[cfg(test)]
+mod cadence_tests {
+    use super::*;
+
+    fn feed(name: &'static str, last: Option<Millis>) -> PublicFeed {
+        PublicFeed {
+            name,
+            connected: true,
+            last_message: last,
+            messages: 1,
+            reconnects: 0,
+            errors: 0,
+        }
+    }
+
+    #[test]
+    fn silence_limit_follows_feed_cadence() {
+        let now = 100 * 60_000;
+        let ten_min_ago = Some(now - 10 * 60_000);
+        assert!(!feed_is_healthy(
+            &feed("hyperliquid_trades", ten_min_ago),
+            now,
+            0
+        ));
+        assert!(feed_is_healthy(
+            &feed("hyperliquid_leaderboard", ten_min_ago),
+            now,
+            0
+        ));
+        assert!(feed_is_healthy(&feed("okx_liquidations", Some(0)), now, 0));
+        assert!(!feed_is_healthy(
+            &feed("hyperliquid_hlp", ten_min_ago),
+            now,
+            0
+        ));
+        let mut down = feed("okx_liquidations", Some(now));
+        down.connected = false;
+        assert!(!feed_is_healthy(&down, now, 0));
+    }
 }

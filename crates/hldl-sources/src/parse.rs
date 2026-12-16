@@ -106,10 +106,43 @@ pub(crate) fn parse_address(s: &str) -> Option<Address> {
     s.parse().ok()
 }
 
-/// Upstream free text made safe to show: no control characters, trimmed,
-/// at most `max` characters; `None` if nothing is left.
+/// Unicode format characters (general category Cf): invisible characters
+/// and bidirectional overrides that can make one text look like another
+/// (for example U+202E reversing an address). Unicode 15.1.
+pub(crate) fn is_format_char(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+/// Upstream free text made safe to show: no control or format (Cf)
+/// characters, trimmed, at most `max` characters; `None` if nothing is left.
 pub(crate) fn clean_text(s: &str, max: usize) -> Option<String> {
-    let t: String = s.chars().filter(|c| !c.is_control()).collect();
+    let t: String = s
+        .chars()
+        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .collect();
     let t: String = t.trim().chars().take(max).collect();
     let t = t.trim_end();
     (!t.is_empty()).then(|| t.to_owned())
@@ -560,6 +593,25 @@ pub(crate) fn array_len(body: &[u8]) -> usize {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn clean_text_strips_control_and_format_characters() {
+        assert_eq!(
+            clean_text("\u{202e}evil\u{200b}name\u{2066}\u{feff}\u{7}", 64).as_deref(),
+            Some("evilname")
+        );
+        assert_eq!(clean_text("\u{200f}\u{e0041} ", 64), None);
+        assert_eq!(
+            clean_text("caf\u{e9} \u{1f600}", 64).as_deref(),
+            Some("caf\u{e9} \u{1f600}")
+        );
+        for c in ['\u{ad}', '\u{61c}', '\u{2069}', '\u{fff9}', '\u{e007f}'] {
+            assert!(is_format_char(c), "{c:?}");
+        }
+        for c in ['a', '\u{e9}', '\u{2070}', '\u{fffc}', '\u{200a}'] {
+            assert!(!is_format_char(c), "{c:?}");
+        }
+    }
 
     pub(crate) fn plain_intern(s: &str) -> Coin {
         Arc::from(s)

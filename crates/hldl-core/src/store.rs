@@ -11,7 +11,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::{
-    AccountSnapshot, Address, AssetCtx, BarStore, Coin, FlowBuckets, HlpFlip, HlpState,
+    AccountSnapshot, Address, AssetCtx, BarStore, Coin, Exchange, FlowBuckets, HlpFlip, HlpState,
     HlpStrategy, Liquidation, Millis, NearLiqSnapshot, OiHistory, PolyTrade, PolyTrader,
     PositionBook, PositionChange, PredictedFunding, RingWindow, SmartMoney, SmartRankings, Tags,
     Trade, WhaleRegistry, now_ms,
@@ -191,6 +191,9 @@ pub struct Store {
     /// Operator-provided wallet names.
     pub labels: RwLock<HashMap<Address, Arc<str>>>,
     pub feeds: FeedStatusBoard,
+    /// Newest Hyperliquid liquidation ingested (by `time`), kept apart from
+    /// the ring so finding it never scans other venues' liquidations.
+    pub last_hl_liquidation: RwLock<Option<Liquidation>>,
     last_minute: RwLock<Millis>,
     events: broadcast::Sender<StreamEvent>,
     symbols: RwLock<HashSet<Coin>>,
@@ -234,6 +237,7 @@ impl Store {
             near_liq: RwLock::new(RingWindow::new(cfg.near_liq_retention_ms, cfg.near_liq_max)),
             labels: RwLock::new(HashMap::new()),
             feeds: FeedStatusBoard::default(),
+            last_hl_liquidation: RwLock::new(None),
             last_minute: RwLock::new(0),
             events,
             symbols: RwLock::new(HashSet::new()),
@@ -285,6 +289,12 @@ impl Store {
     }
     /// Store a liquidation and publish a `Liquidation` event.
     pub fn ingest_liquidation(&self, l: Liquidation) {
+        if l.exchange == Exchange::Hyperliquid {
+            let mut last = self.last_hl_liquidation.write();
+            if last.as_ref().is_none_or(|x| l.time >= x.time) {
+                *last = Some(l.clone());
+            }
+        }
         self.liquidations.write().push(l.clone());
         self.publish(StreamEvent::Liquidation(l));
     }
@@ -437,7 +447,7 @@ impl Store {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::{Address, Exchange, Position, Side, TradeSide, Window};
+    use crate::{Address, Position, Side, TradeSide, Window};
 
     fn addr(n: u8) -> Address {
         Address([n; 20])
@@ -553,6 +563,26 @@ mod tests {
         s.ingest_trade(trade(5_000.0, 5));
         s.ingest_liquidation(liquidation(5));
         assert_eq!(s.liquidations.read().len(), 1);
+    }
+
+    #[test]
+    fn last_hl_liquidation_tracks_newest_hyperliquid_only() {
+        let s = Store::new(cfg());
+        assert!(s.last_hl_liquidation.read().is_none());
+        s.ingest_liquidation(liquidation(10));
+        s.ingest_liquidation(liquidation(5));
+        let mut other = liquidation(20);
+        other.exchange = Exchange::Binance;
+        s.ingest_liquidation(other);
+        assert_eq!(
+            s.last_hl_liquidation.read().as_ref().map(|l| l.time),
+            Some(10)
+        );
+        s.ingest_liquidation(liquidation(11));
+        assert_eq!(
+            s.last_hl_liquidation.read().as_ref().map(|l| l.time),
+            Some(11)
+        );
     }
 
     #[test]

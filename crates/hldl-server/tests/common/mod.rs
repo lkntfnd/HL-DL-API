@@ -103,7 +103,7 @@ pub fn liq(
     }
 }
 
-fn ctx(coin: &str, dex: &str, mark: f64) -> AssetCtx {
+pub fn ctx(coin: &str, dex: &str, mark: f64) -> AssetCtx {
     AssetCtx {
         coin: Coin::from(coin),
         dex: Arc::from(dex),

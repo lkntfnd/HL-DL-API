@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Ordered, blocking, finite};
 use crate::{
+    annotate::{LiqOut, LiqSnapshot},
     app::AppState,
     cache::get_or_fetch,
     error::{ApiResult, json_response, to_json},
@@ -92,7 +93,7 @@ pub struct ListQuery {
 }
 
 #[derive(Debug, Serialize)]
-pub struct LiquidationList {
+pub struct LiquidationList<'a> {
     pub window: Window,
     pub exchange: &'static str,
     /// Matches in the window (before `limit`).
@@ -104,8 +105,8 @@ pub struct LiquidationList {
     pub short_count: u64,
     /// True when `data` holds fewer items than `count`.
     pub truncated: bool,
-    /// Newest first.
-    pub data: Vec<Liquidation>,
+    /// Newest first; `label` and `tags` when `user` is known.
+    pub data: Vec<LiqOut<'a>>,
     pub updated: Millis,
 }
 
@@ -127,13 +128,14 @@ pub fn snapshot(
         .collect()
 }
 
-/// The cached snapshot for `(scope, window, coin)`, computed off the async workers.
+/// The cached snapshot for `(scope, window, coin)` with the labels and tags
+/// of the liquidated wallets, computed off the async workers.
 async fn window_items(
     state: &AppState,
     scope: Scope,
     window: Window,
     coin: Option<Coin>,
-) -> ApiResult<Arc<Vec<Liquidation>>> {
+) -> ApiResult<Arc<LiqSnapshot>> {
     let key = format!(
         "{}|{}|{}",
         scope.label(),
@@ -142,7 +144,11 @@ async fn window_items(
     );
     let store = Arc::clone(&state.store);
     get_or_fetch(&state.caches.liquidations, key, async move {
-        blocking(move || Arc::new(snapshot(&store, scope, window, coin.as_deref(), now_ms()))).await
+        blocking(move || {
+            let items = snapshot(&store, scope, window, coin.as_deref(), now_ms());
+            Arc::new(LiqSnapshot::new(&store, items))
+        })
+        .await
     })
     .await
 }
@@ -150,19 +156,19 @@ async fn window_items(
 /// Applies `min_usd` and `limit` to a snapshot. Totals cover every match.
 #[must_use]
 pub fn build_list(
-    items: &[Liquidation],
+    snap: &LiqSnapshot,
     scope: Scope,
     window: Window,
     min_usd: f64,
     limit: usize,
     now: Millis,
-) -> LiquidationList {
+) -> LiquidationList<'_> {
     let mut totals = SideTotals::default();
     let mut data = Vec::with_capacity(limit.min(1_024));
-    for l in items.iter().filter(|l| finite(l.notional) >= min_usd) {
+    for l in snap.items.iter().filter(|l| finite(l.notional) >= min_usd) {
         totals.add(l);
         if data.len() < limit {
-            data.push(l.clone());
+            data.push(snap.out(l));
         }
     }
     LiquidationList {
@@ -399,7 +405,7 @@ async fn stats(state: AppState, scope: Scope) -> ApiResult<Response> {
     let st = state.clone();
     let body = get_or_fetch(&state.caches.views, key, async move {
         let items = window_items(&st, Scope::All, widest(Window::LIQUIDATIONS), None).await?;
-        blocking(move || to_json(&compute_stats(&items, scope, now_ms()))).await?
+        blocking(move || to_json(&compute_stats(&items.items, scope, now_ms()))).await?
     })
     .await?;
     Ok(json_response(body))
@@ -417,7 +423,7 @@ pub async fn totals(State(s): State<AppState>) -> ApiResult<Response> {
     let st = s.clone();
     let body = get_or_fetch(&s.caches.views, "liqtotals".to_owned(), async move {
         let items = window_items(&st, Scope::All, widest(Window::TOTALS), None).await?;
-        blocking(move || to_json(&compute_totals(&items, now_ms()))).await?
+        blocking(move || to_json(&compute_totals(&items.items, now_ms()))).await?
     })
     .await?;
     Ok(json_response(body))

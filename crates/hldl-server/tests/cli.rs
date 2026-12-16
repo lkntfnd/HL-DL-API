@@ -141,3 +141,75 @@ fn default_command_is_serve() {
     let cli = Cli::try_parse_from(["hldl-server", "keygen"]).unwrap();
     assert!(matches!(cli.into_command(), Cmd::Keygen));
 }
+
+#[test]
+fn config_new_feature_settings() {
+    let h = "ab".repeat(32);
+    let cfg = serve_config(&["--api-key-hashes", &h]).unwrap();
+    assert!(!cfg.metrics);
+    assert!(cfg.labels.is_none());
+    assert!(cfg.sources.hlp && cfg.sources.smart_money && cfg.sources.funding);
+    assert!(cfg.sources.hip3_positions);
+    assert_eq!(cfg.sources.smart_top_n, 100);
+    let cfg = serve_config(&[
+        "--api-key-hashes",
+        &h,
+        "--metrics",
+        "--hlp=false",
+        "--smart-money=false",
+        "--funding=false",
+        "--hip3-positions=false",
+        "--smart-top-n",
+        "500",
+    ])
+    .unwrap();
+    assert!(cfg.metrics);
+    assert!(!cfg.sources.hlp && !cfg.sources.smart_money && !cfg.sources.funding);
+    assert!(!cfg.sources.hip3_positions);
+    assert_eq!(cfg.sources.smart_top_n, 500);
+    for n in ["0", "501"] {
+        let e = serve_config(&["--api-key-hashes", &h, "--smart-top-n", n]).unwrap_err();
+        assert!(e.contains("HLDL_SMART_TOP_N"), "{e}");
+    }
+}
+
+#[test]
+fn config_reads_labels_file() {
+    let dir = std::env::temp_dir().join(format!("hldl-labels-cfg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("labels.csv");
+    let h = "ab".repeat(32);
+    let a = "0x0123456789abcdef0123456789abcdef01234567";
+    std::fs::write(&path, format!("# desk wallets\n\n{a},Desk One\n")).unwrap();
+    let cfg = serve_config(&[
+        "--api-key-hashes",
+        &h,
+        "--labels-file",
+        path.to_str().unwrap(),
+    ])
+    .unwrap();
+    let labels = cfg.labels.unwrap();
+    assert_eq!(labels.labels.len(), 1);
+    assert_eq!(&*labels.labels[&a.parse().unwrap()], "Desk One");
+
+    std::fs::write(&path, format!("{a},ok\n{a} private-note-without-comma\n")).unwrap();
+    let e = serve_config(&[
+        "--api-key-hashes",
+        &h,
+        "--labels-file",
+        path.to_str().unwrap(),
+    ])
+    .unwrap_err();
+    assert!(e.contains("HLDL_LABELS_FILE line 2"), "{e}");
+    assert!(!e.contains("private-note"), "{e}");
+    let missing = dir.join("missing.csv");
+    let e = serve_config(&[
+        "--api-key-hashes",
+        &h,
+        "--labels-file",
+        missing.to_str().unwrap(),
+    ])
+    .unwrap_err();
+    assert!(e.contains("HLDL_LABELS_FILE could not be read"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

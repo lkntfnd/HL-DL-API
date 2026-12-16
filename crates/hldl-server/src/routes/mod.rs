@@ -1,11 +1,15 @@
 //! HTTP handlers grouped by area.
 
+pub mod bars;
+pub mod derivs;
 pub mod flow;
 pub mod health;
+pub mod hlp;
 pub mod liquidations;
 pub mod market;
 pub mod poly;
 pub mod positions;
+pub mod smart;
 pub mod stream;
 pub mod trades;
 pub mod wallet;
@@ -48,6 +52,7 @@ pub fn api_routes() -> Router<AppState> {
         .route("/api/whales.json", get(trades::whales))
         .route("/api/whale_addresses.txt", get(trades::whale_addresses))
         .route("/api/whales/wallets.json", get(trades::whale_wallets))
+        .route("/api/buyers.json", get(trades::buyers))
         // Order flow
         .route("/api/orderflow.json", get(flow::orderflow))
         .route("/api/imbalance/{file}", get(flow::imbalance))
@@ -59,6 +64,24 @@ pub fn api_routes() -> Router<AppState> {
             "/api/positions/near_liquidation.json",
             get(positions::near_liquidation),
         )
+        .route("/api/positions/changes.json", get(positions::changes))
+        .route("/api/position_snapshots", get(positions::snapshots))
+        .route(
+            "/api/liquidation_levels/{coin}",
+            get(derivs::liquidation_levels),
+        )
+        // HLP
+        .route("/api/hlp/positions", get(hlp::positions))
+        .route("/api/hlp/deltas", get(hlp::deltas))
+        .route("/api/hlp/flips", get(hlp::flips))
+        .route("/api/hlp/sentiment", get(hlp::sentiment))
+        .route("/api/hlp/liquidators/status", get(hlp::liquidators_status))
+        // Smart money
+        .route("/api/smart_money/rankings.json", get(smart::rankings))
+        .route("/api/smart_money/leaderboard.json", get(smart::leaderboard))
+        .route("/api/smart_money/signals_10m.json", get(smart::signals_10m))
+        .route("/api/smart_money/signals_1h.json", get(smart::signals_1h))
+        .route("/api/smart_money/signals_24h.json", get(smart::signals_24h))
         // Market
         .route("/api/prices", get(market::prices))
         .route("/api/price/{coin}", get(market::price))
@@ -66,6 +89,17 @@ pub fn api_routes() -> Router<AppState> {
         .route("/api/candles/{coin}", get(market::candles))
         .route("/api/hip3/meta", get(market::hip3_meta))
         .route("/api/hip3/prices", get(market::hip3_prices))
+        .route("/api/bars", get(bars::bars))
+        .route("/api/bars/{coin}", get(bars::coin))
+        .route("/api/universe", get(bars::universe_view))
+        .route("/api/ticks/latest", get(bars::ticks_latest))
+        // Open interest, funding, movers
+        .route("/api/open_interest/changes.json", get(derivs::oi_changes))
+        .route("/api/open_interest/{coin}", get(derivs::oi_series))
+        .route("/api/funding.json", get(derivs::funding))
+        .route("/api/funding/{coin}", get(derivs::funding_coin))
+        .route("/api/funding/history/{coin}", get(derivs::funding_history))
+        .route("/api/movers.json", get(derivs::movers))
         // Wallet proxy
         .route("/api/account/{address}", get(wallet::clearinghouse))
         .route(
@@ -129,5 +163,73 @@ pub fn upfront_spent<T>(r: &Result<T, hldl_sources::SourceError>, weight: u32) -
         0
     } else {
         weight
+    }
+}
+
+/// Cached rows of a list view whose only free parameter is `limit`: `build`
+/// runs on the blocking pool at most once per key and second, and each
+/// request slices the cached rows.
+pub async fn cached_rows<T, F>(
+    state: &AppState,
+    key: String,
+    build: F,
+) -> ApiResult<std::sync::Arc<Vec<serde_json::Value>>>
+where
+    T: Serialize,
+    F: FnOnce() -> Vec<T> + Send + 'static,
+{
+    crate::cache::get_or_fetch(&state.caches.rows, key, async move {
+        blocking(move || {
+            build()
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map(std::sync::Arc::new)
+                .map_err(|e| {
+                    tracing::error!(error = %e, "row serialization failed");
+                    ApiError::internal()
+                })
+        })
+        .await?
+    })
+    .await
+}
+
+/// A cached view built on the blocking pool.
+pub async fn cached_view<F>(
+    state: &AppState,
+    key: String,
+    build: F,
+) -> ApiResult<axum::response::Response>
+where
+    F: FnOnce() -> ApiResult<bytes::Bytes> + Send + 'static,
+{
+    let body =
+        crate::cache::get_or_fetch(
+            &state.caches.views,
+            key,
+            async move { blocking(build).await? },
+        )
+        .await?;
+    Ok(crate::error::json_response(body))
+}
+
+/// `{"count", "data", "updated"}` over the first `limit` cached rows.
+#[derive(Debug, Serialize)]
+pub struct RowList<'a> {
+    pub count: usize,
+    pub data: &'a [serde_json::Value],
+    pub updated: hldl_core::Millis,
+}
+
+impl<'a> RowList<'a> {
+    #[must_use]
+    pub fn new(rows: &'a [serde_json::Value], limit: usize) -> Self {
+        let data = &rows[..limit.min(rows.len())];
+        Self {
+            count: data.len(),
+            data,
+            updated: hldl_core::now_ms(),
+        }
     }
 }

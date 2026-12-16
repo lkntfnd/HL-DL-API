@@ -36,6 +36,7 @@ use crate::{
     config::{CorsOrigins, ServerConfig},
     error::ApiError,
     limits::{self, Limits},
+    metrics::{self, Metrics},
     routes,
 };
 
@@ -55,6 +56,9 @@ pub struct AppInner {
     pub keys: KeySet,
     pub limits: Limits,
     pub caches: Caches,
+    pub metrics: Metrics,
+    /// Shared ticker of the SSE `mids` topic.
+    pub mids: routes::stream::MidsHub,
     shutdown: watch::Receiver<bool>,
 }
 
@@ -82,6 +86,8 @@ impl AppState {
             keys,
             limits,
             caches: Caches::new(),
+            metrics: Metrics::new(),
+            mids: routes::stream::MidsHub::new(),
             shutdown,
         }))
     }
@@ -129,7 +135,11 @@ pub fn router(state: AppState) -> Router {
             limits::public_limit,
         ));
 
-    let api = routes::api_routes()
+    let mut api = routes::api_routes();
+    if state.cfg.metrics {
+        api = api.route("/metrics", get(metrics::handler));
+    }
+    let api = api
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             limits::identity_limit,
@@ -160,44 +170,51 @@ pub fn router(state: AppState) -> Router {
         app = app.layer(cors);
     }
 
-    app.layer(CatchPanicLayer::custom(panic_response))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::X_FRAME_OPTIONS,
-            HeaderValue::from_static("DENY"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::REFERRER_POLICY,
-            HeaderValue::from_static("no-referrer"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
-        ))
-        .layer(
-            // Spans carry the matched route, never the URI: query strings
-            // (which may hold an API key) are not logged.
-            TraceLayer::new_for_http()
-                .make_span_with(|req: &Request| {
-                    let route = req
-                        .extensions()
-                        .get::<MatchedPath>()
-                        .map_or("<unmatched>", MatchedPath::as_str);
-                    tracing::info_span!("http", method = %req.method(), route)
-                })
-                .on_response(DefaultOnResponse::new().level(Level::INFO)),
-        )
-        .layer(SetSensitiveRequestHeadersLayer::new([
-            header::AUTHORIZATION,
-            X_API_KEY,
-        ]))
+    app = app.layer(CatchPanicLayer::custom(panic_response));
+    if state.cfg.metrics {
+        // Outside the panic guard, so panics are counted as 500.
+        app = app.layer(middleware::from_fn_with_state(
+            state.clone(),
+            metrics::track,
+        ));
+    }
+    app.layer(SetResponseHeaderLayer::overriding(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    ))
+    .layer(SetResponseHeaderLayer::overriding(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("DENY"),
+    ))
+    .layer(SetResponseHeaderLayer::overriding(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    ))
+    .layer(SetResponseHeaderLayer::overriding(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    ))
+    .layer(SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    ))
+    .layer(
+        // Spans carry the matched route, never the URI: query strings
+        // (which may hold an API key) are not logged.
+        TraceLayer::new_for_http()
+            .make_span_with(|req: &Request| {
+                let route = req
+                    .extensions()
+                    .get::<MatchedPath>()
+                    .map_or("<unmatched>", MatchedPath::as_str);
+                tracing::info_span!("http", method = %req.method(), route)
+            })
+            .on_response(DefaultOnResponse::new().level(Level::INFO)),
+    )
+    .layer(SetSensitiveRequestHeadersLayer::new([
+        header::AUTHORIZATION,
+        X_API_KEY,
+    ]))
 }
 
 fn cors_layer(origins: &CorsOrigins) -> Option<CorsLayer> {

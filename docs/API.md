@@ -17,8 +17,10 @@ describes the HTTP API served by `hldl-server`.
 - [Errors](#errors)
 - [Caching](#caching)
 - [Common parameters](#common-parameters)
+- [Wallet labels and tags](#wallet-labels-and-tags)
 - [Endpoints](#endpoints)
 - [Live stream (SSE)](#live-stream-sse)
+- [Metrics](#metrics)
 
 ## Running the server
 
@@ -53,6 +55,13 @@ hldl-server serve                       # `serve` is the default command
 | `HLDL_LARGE_TRADE_USD` | `100000` | Large trade threshold |
 | `HLDL_POLY_MIN_USD` | `1000` | Polymarket whale fill threshold |
 | `HLDL_BINANCE`, `HLDL_BYBIT`, `HLDL_OKX`, `HLDL_POLYMARKET` | `true` | Source toggles |
+| `HLDL_HLP` | `true` | Poll the HLP strategy vaults (`/api/hlp/*`) |
+| `HLDL_SMART_MONEY` | `true` | Poll the Hyperliquid leaderboard and track smart and dumb wallets (`/api/smart_money/*`) |
+| `HLDL_SMART_TOP_N` | `100` | Wallets per cohort (smart and dumb) taken from the leaderboard (1..=500) |
+| `HLDL_FUNDING` | `true` | Poll cross-venue predicted funding (`predicted` in `/api/funding*`) |
+| `HLDL_HIP3_POSITIONS` | `true` | Also poll HIP-3 dex positions of tracked wallets |
+| `HLDL_LABELS_FILE` | none | File of `0xaddress,label` lines naming wallets (see [Wallet labels and tags](#wallet-labels-and-tags)) |
+| `HLDL_METRICS` | `false` | Serve Prometheus metrics on `/metrics` (authenticated, see [Metrics](#metrics)) |
 | `HLDL_HL_WEIGHT_PER_MIN` | `800` | Hyperliquid REST weight this server may spend per minute (1..=1200) |
 | `HLDL_MAX_STREAMS_PER_KEY` / `HLDL_MAX_STREAMS` | `4` / `512` | SSE stream caps |
 | `HLDL_MAX_CONCURRENCY` | `1024` | Requests in flight before `503 overloaded` |
@@ -103,7 +112,7 @@ curl -H "X-API-Key: $HLDL_KEY" http://127.0.0.1:8080/api/trades.json
 | Public routes and unknown paths | Client IP | 120/min, burst 30 |
 | Failed authentication | Client IP | 10/min |
 | Failed authentication | server | 600/min |
-| Upstream (Hyperliquid) weight | SHA-256 of the API key | 25% of the proxy budget per minute |
+| Upstream (Hyperliquid) weight | SHA-256 of the API key | 50% of the proxy budget per minute (`HLDL_UPSTREAM_SHARE_PER_KEY`) |
 | SSE streams | API key / server | 4 per key, 512 total |
 | Requests in flight | server | 1024 |
 | TCP connections | server | 4096 |
@@ -127,8 +136,8 @@ shutdown the server stops accepting, lets requests in flight finish for up to
 
 ### Upstream budget
 
-Proxy endpoints (order book, candles, wallet data, fills, flow) spend the
-Hyperliquid REST weight of this server. `HLDL_HL_WEIGHT_PER_MIN` (default 800)
+Proxy endpoints (order book, candles, funding history, wallet data, fills,
+flow) spend the Hyperliquid REST weight of this server. `HLDL_HL_WEIGHT_PER_MIN` (default 800)
 is split into whale polling (`HLDL_WHALE_POLL_SHARE`, default a quarter), market
 contexts (a quarter) and the proxy budget (the rest: 400/min by default). Each
 API key may spend `HLDL_UPSTREAM_SHARE_PER_KEY` of the proxy budget per minute.
@@ -137,9 +146,9 @@ what it actually spent is deducted afterwards, and the key then waits
 (`429 key_upstream_quota` with `Retry-After`) until the balance recovers.
 Cached responses cost nothing.
 
-Weights: `l2Book` and `clearinghouseState` 2; open orders, candles and fills 20,
-plus 1 per 60 candles or per 20 fills returned. A full fills page (2000 fills)
-costs 120.
+Weights: `l2Book` and `clearinghouseState` 2; open orders, candles, fills and
+funding history 20, plus 1 per 60 candles, per 20 fills or per 20 funding rows
+returned. A full fills page (2000 fills) costs 120.
 
 ## Errors
 
@@ -158,7 +167,8 @@ Every error body has the same shape:
 | 400 | `invalid_dex` | Dex is not 1-20 letters or digits |
 | 400 | `invalid_interval` | Candle interval not in the Hyperliquid list |
 | 400 | `invalid_time_range` | `start_time`/`end_time` invalid or `start_time >= end_time` |
-| 400 | `invalid_param` | A numeric parameter is not finite |
+| 400 | `invalid_param` | A parameter is out of its range (for example `hours=0`), not finite, missing where required (`symbols`), names too many coins, or is not one of its allowed names (`market`, `kind`, `tag`, `side`, `sort`, `by`); the message names the parameter and the allowed values |
+| 400 | `time_range_too_large` | `/api/funding/history` range longer than 30 days |
 | 400 | `invalid_query` | Query string could not be parsed (for example `limit=abc`) |
 | 400 | `invalid_path` | Path parameter could not be decoded |
 | 400 | `window_required` | `/flow` called without `minutes` or `since_ms` |
@@ -169,6 +179,7 @@ Every error body has the same shape:
 | 404 | `not_found` | No such endpoint |
 | 404 | `unknown_coin` | Coin is well formed but unknown to the server |
 | 404 | `unknown_dex` | Dex is well formed but unknown to the server |
+| 404 | `no_price` | The coin is known but no mid or mark price is held yet |
 | 405 | `method_not_allowed` | Method other than GET or HEAD (`Allow: GET, HEAD`) |
 | 429 | `rate_limited` | Per-key or per-IP limit reached |
 | 429 | `auth_rate_limited` | Too many failed authentications from this IP |
@@ -200,14 +211,44 @@ concurrent identical requests share one upstream call:
 | Order book | 1 s |
 | Clearinghouse state, open orders, account snapshot, fills | 2 s |
 | Candles | 10 s |
+| Funding history | 60 s |
 | Views computed from the in-memory store | 1 s |
 
 Cache keys contain only validated parameters. Free-form numbers (`min_usd`,
-`limit`, `max_distance_pct`) are applied after the cache, so they cannot
-multiply cache entries or store scans. Candle `start_time` is rounded down and
-`end_time` up to the interval boundary before the cache key and the upstream
-request are built. Upstream failures are remembered for 1 s per cache key, so
+`limit`, `max_distance_pct`, `min_distance_pct`) and list filters (`coins`,
+`kind`, `tag`, `side`) are applied after the cache, so they cannot multiply
+cache entries or store scans. Bounded integers (`hours`) and enumerations
+(`window`, `market`, `sort`, `by`) may be part of a key. Candle and bar
+`start_time` is rounded down and `end_time` up to the interval boundary, and
+funding-history times to the hour, before the cache key and any upstream
+request are built. `/api/hlp/deltas` rounds `hours` up to one of six values;
+`/api/position_snapshots` and `/api/positions/changes.json` cache one list and
+apply `hours` after the cache. `/api/liquidation_levels` rounds `band_pct` to a multiple of
+0.05 and `range_pct` to a whole number for the same reason. Labels and tags are
+looked up when a view is built, so a changed label shows within 1 s. Upstream failures are remembered for 1 s per cache key, so
 retries inside that second get the same error without a new upstream call.
+
+Every cache is bounded by an estimated byte weight. Together they hold at most
+about 380 MiB, whatever the configuration (the cache library's per-entry
+bookkeeping comes on top):
+
+| Cache | Budget |
+|---|---|
+| Liquidation snapshots (lists, stats, totals) | 128 MiB |
+| Wallet fills | 48 MiB |
+| Near-liquidation snapshots | 40 MiB |
+| Computed views (JSON bodies) | 24 MiB |
+| Trade lists, buyers | 24 MiB |
+| Position changes | 24 MiB |
+| Polymarket fills | 16 MiB |
+| Account and open-order proxies | 16 MiB |
+| Candles | 16 MiB |
+| Position lists, bars, list rows, funding history, order books | 8 MiB each |
+| Remembered upstream failures | 4 MiB |
+
+A full near-liquidation ring (300 000 snapshots) and a full liquidation ring
+(1 000 000 events) each fit their cache, so the largest views are computed at
+most once per second.
 
 ## Common parameters
 
@@ -217,14 +258,58 @@ retries inside that second get the same error without a new upstream call.
 | `{coin}`, `coin=` | `BTC`, `kPEPE`, or HIP-3 `dex:TICKER` (`xyz:TSLA`). Must be known to the server (seen in mids or market contexts). Exact match first, then upper-cased ticker with lower-cased dex (`btc` finds `BTC`) |
 | `{window}` | One of `5m 10m 15m 1h 2h 3h 4h 12h 24h 1d 2d 7d` (`1d` = `24h`), restricted per endpoint |
 | `limit` | Integer. Values below 1 become 1, values above the endpoint maximum become the maximum |
+| `hours` | Integer in the endpoint's range; outside it is `400 invalid_param` |
+| `market` | `all` (default), `crypto` (main-dex coins) or `hip3` (coins with a `dex:` prefix) |
+| `symbols=`, `coins=` | Comma-separated coins, at most 20, each validated like `coin` |
 
 Window sets:
 
 | Set | Windows | Used by |
 |---|---|---|
 | Liquidations | `10m 1h 4h 12h 24h 2d 7d` | liquidation lists and stats |
-| Imbalance | `5m 15m 1h 4h 24h` | `/api/imbalance`, `/api/cvd`, `/api/orderflow.json` |
+| Imbalance | `5m 15m 1h 4h 24h` | `/api/imbalance`, `/api/cvd`, `/api/orderflow.json`, `/api/open_interest/changes.json`, `/api/movers.json` |
 | Totals | `5m 15m 1h 2h 3h 4h` | `/api/all_liquidations/totals.json` |
+
+## Wallet labels and tags
+
+Every object that names a wallet carries `label` and `tags`:
+
+- `label`: the operator's name for the wallet from `HLDL_LABELS_FILE`, or `null`.
+- `tags`: why the wallet is tracked, a list from `whale` (seen in whale-sized
+  trades), `watchlist` (`HLDL_WATCHLIST`), `smart` and `dumb` (top and bottom of
+  the leaderboard), `hlp` and `liquidator`. Empty when the wallet is not tracked.
+
+Objects with one wallet (positions, position changes, snapshots, smart-money
+rows, HLP strategies, whale wallets) use `label` and `tags`. A liquidation has
+them only when `user` is known. A trade has `buyer_label`, `buyer_tags`,
+`seller_label` and `seller_tags`, each present only when that address is known.
+Server-sent events carry the plain objects, without labels or tags.
+
+`HLDL_LABELS_FILE` holds one `0xaddress,label` per line. Blank lines and lines
+starting with `#` are skipped; whitespace around both fields is trimmed.
+Unicode format characters (invisible characters and bidirectional overrides
+such as U+200B-U+200F, U+202A-U+202E, U+2066-U+2069 and U+FEFF) are removed
+from a label, so a label cannot disguise or reverse an address; what remains
+must be 1-64 characters with no control characters. A repeated address keeps
+its last label. At most 100 000 labels and 8 MiB. The path must be a regular
+file (not a FIFO, device or directory), and a read that takes longer than 10 s
+is abandoned. An invalid file stops the server at startup with the line number
+(never the line).
+
+The file is checked every 60 s, in a task of its own, and reloaded when its
+modification time or size changes; if the new content is invalid or the read
+times out, the server logs it and keeps the old labels. Replace the file by
+atomic rename (write a temporary file in the same directory, then `mv` it over
+the old one) so a reload never sees a half-written file.
+
+Leaderboard display names and HLP vault names from Hyperliquid get the same
+treatment: control and format characters are removed.
+
+```
+# desk wallets
+0x0123456789abcdef0123456789abcdef01234567,Desk One
+0x89abcdef0123456789abcdef0123456789abcdef, Market Maker B
+```
 
 ## Endpoints
 
@@ -232,9 +317,17 @@ Window sets:
 
 #### `GET /health`
 
-`status` is `degraded` when any registered feed is disconnected or has sent
-nothing for more than 60 s (a feed that has never sent a message gets 60 s of
-grace after startup). Only these three fields are public; feed error text,
+`status` is `degraded` when any registered feed is disconnected or has been
+silent longer than its cadence allows (a feed that has never sent a message
+gets the same limit as grace after startup):
+
+| Feed | Silence limit |
+|---|---|
+| `hyperliquid_trades`, `hyperliquid_mids` and any other feed | 60 s |
+| `hyperliquid_ctx`, `hyperliquid_whales`, `hyperliquid_hlp`, `hyperliquid_funding`, `polymarket` | 5 min |
+| `hyperliquid_leaderboard` | 45 min |
+| `binance_liquidations`, `bybit_liquidations`, `okx_liquidations` | none: quiet markets are normal, only the connection counts |
+ Only these three fields are public; feed error text,
 the version and the upstream budget are on `/api/status.json`.
 
 ```json
@@ -296,7 +389,8 @@ and `/api/okx_liquidations/{window}.json`.
 
 `count` and the USD totals cover every match in the window; `data` holds at most
 `limit` events, newest first, and `truncated` says whether some were left out.
-`side` is the side of the position that was closed.
+`side` is the side of the position that was closed. Events with a known `user`
+carry `label` and `tags`.
 
 ```json
 {
@@ -312,7 +406,8 @@ and `/api/okx_liquidations/{window}.json`.
   "data": [
     {"exchange": "hyperliquid", "coin": "BTC", "side": "long", "px": 100000.0,
      "sz": 1.0, "notional": 100000.0, "time": 1765890000000,
-     "user": "0x0123456789abcdef0123456789abcdef01234567"}
+     "user": "0x0123456789abcdef0123456789abcdef01234567",
+     "label": null, "tags": ["whale"]}
   ],
   "updated": 1765890120000
 }
@@ -377,7 +472,9 @@ Latest Hyperliquid trades (recent retention is 15 minutes). Query: `coin`,
   "data": [
     {"coin": "BTC", "side": "buy", "px": 100000.0, "sz": 0.3, "notional": 30000.0,
      "time": 1765890000000, "tid": 123456789,
-     "buyer": "0x...", "seller": "0x..."}
+     "buyer": "0x...", "seller": "0x...",
+     "buyer_label": "Desk One", "buyer_tags": ["whale", "watchlist"],
+     "seller_label": null, "seller_tags": []}
   ],
   "updated": 1765890000500
 }
@@ -403,15 +500,50 @@ whale volume first.
 
 #### `GET /api/whales/wallets.json`
 
-The whale registry, by `volume_usd` descending. Watchlist wallets are `pinned`.
+The whale registry, by `volume_usd` descending. Wallets tagged `watchlist`,
+`smart`, `dumb`, `hlp` or `liquidator` are `pinned` (never evicted).
 
 ```json
 {
   "count": 2,
   "data": [
     {"address": "0x...", "first_seen": 1765800000000, "last_seen": 1765890000000,
-     "volume_usd": 4500000.0, "trades": 37, "pinned": false, "last_polled": 1765889990000}
+     "volume_usd": 4500000.0, "trades": 37, "pinned": false, "tags": ["whale"],
+     "last_polled": 1765889990000, "label": null}
   ],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/buyers.json`
+
+Taker buys (`side: "buy"`) from the whale and large-trade stores (24 h
+retention; the newest 50 000 are considered), each trade once, with the
+largest buyers.
+
+| Query | Default | Range |
+|---|---|---|
+| `min_usd` | `5000` | finite, negative becomes 0; applies to each trade |
+| `coins` | all | up to 20 known coins, comma-separated |
+| `limit` | `200` | 1..=5000 trades in `data` |
+
+`count` and `total_usd` cover every matching trade; `by_buyer` aggregates them
+per buyer address (largest `buy_usd` first, at most 50).
+
+```json
+{
+  "min_usd": 5000.0,
+  "coins": ["BTC"],
+  "count": 2,
+  "total_usd": 180000.0,
+  "truncated": false,
+  "by_buyer": [
+    {"address": "0x...", "label": "Desk One", "tags": ["whale"], "buy_usd": 150000.0,
+     "trades": 1, "last_time": 1765890000000}
+  ],
+  "data": [{"coin": "BTC", "side": "buy", "px": 100000.0, "sz": 1.5, "notional": 150000.0,
+            "time": 1765890000000, "tid": 2, "buyer": "0x...", "seller": "0x...",
+            "buyer_label": "Desk One", "buyer_tags": ["whale"], "seller_label": null, "seller_tags": ["whale"]}],
   "updated": 1765890000500
 }
 ```
@@ -460,20 +592,25 @@ Per-minute cumulative volume delta, oldest first. `window`: imbalance set, defau
 Wallets enter tracking through the whale registry and the watchlist; their
 positions are refreshed from Hyperliquid within the shared request budget.
 
+Every position carries the wallet's `label` and `tags`.
+
 #### `GET /api/positions.json`
 
 | Query | Default | Range |
 |---|---|---|
 | `coin` | all | known coin |
 | `limit` | `50` | 1..=500 per side |
+| `market` | `all` | `all`, `crypto` or `hip3`; a `coin` outside the market gives empty lists |
 
 ```json
 {
   "coin": "BTC",
+  "market": "all",
   "longs": [
     {"address": "0x...", "coin": "BTC", "side": "long", "size": 5.0, "entry_px": 98000.0,
      "mark_px": 100000.0, "notional": 500000.0, "unrealized_pnl": 10000.0,
-     "leverage": 10.0, "liquidation_px": 80000.0, "updated": 1765890000000}
+     "leverage": 10.0, "liquidation_px": 80000.0, "updated": 1765890000000,
+     "label": "Desk One", "tags": ["watchlist"]}
   ],
   "shorts": [],
   "updated": 1765890000500
@@ -482,10 +619,11 @@ positions are refreshed from Hyperliquid within the shared request budget.
 
 #### `GET /api/positions/all.json`
 
-Top 50 longs and shorts for every coin with a tracked position.
+Top 50 longs and shorts for every coin with a tracked position. Query:
+`market` (`all`, `crypto` or `hip3`, default `all`).
 
 ```json
-{"coins": {"BTC": {"longs": [...], "shorts": [...]}, "ETH": {...}}, "updated": 1765890000500}
+{"market": "all", "coins": {"BTC": {"longs": [...], "shorts": [...]}, "ETH": {...}}, "updated": 1765890000500}
 ```
 
 #### `GET /api/positions/near_liquidation.json`
@@ -503,7 +641,248 @@ price, closest first.
   "max_distance_pct": 5.0,
   "count": 1,
   "data": [{"address": "0x...", "coin": "BTC", "side": "long", "notional": 250000.0,
-            "mark_px": 100000.0, "liquidation_px": 98000.0, "distance_to_liq_pct": 2.0, ...}],
+            "mark_px": 100000.0, "liquidation_px": 98000.0, "distance_to_liq_pct": 2.0,
+            "label": null, "tags": ["whale"], ...}],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/positions/changes.json`
+
+Opened, increased, reduced, closed and flipped positions of tracked wallets,
+detected between two polls (24 h retention), newest first.
+
+| Query | Default | Range |
+|---|---|---|
+| `coin` | all | known coin |
+| `kind` | all | `opened`, `increased`, `reduced`, `closed`, `flipped` |
+| `tag` | all | wallets currently carrying the tag: `whale`, `watchlist`, `smart`, `dumb`, `hlp`, `liquidator` |
+| `min_usd` | `0` | finite; applies to `delta_usd` |
+| `hours` | `24` | 1..=24 |
+| `limit` | `200` | 1..=5000 |
+
+Sizes are signed (positive long). `delta_usd` is `|size_after - size_before|`
+at `px`.
+
+```json
+{
+  "hours": 24,
+  "count": 1,
+  "truncated": false,
+  "data": [
+    {"address": "0x...", "coin": "ETH", "kind": "closed", "size_before": -100.0,
+     "size_after": 0.0, "delta_usd": 400000.0, "px": 4000.0, "time": 1765890000000,
+     "label": "Desk One", "tags": ["watchlist"]}
+  ],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/position_snapshots`
+
+Per-minute snapshots of tracked positions within 15 % of their liquidation
+price and at least 10 000 USD (24 h retention), newest first.
+
+| Query | Default | Range |
+|---|---|---|
+| `symbol` | all | known coin |
+| `hours` | `24` | 1..=24 |
+| `side` | both | `long` or `short` |
+| `min_distance_pct` | `0` | 0..=100 |
+| `max_distance_pct` | `100` | 0..=100, not below `min_distance_pct` |
+| `limit` | `1000` | 1..=5000 |
+
+```json
+{
+  "symbol": null,
+  "hours": 24,
+  "count": 1,
+  "truncated": false,
+  "data": [
+    {"time": 1765889940000, "address": "0x...", "coin": "BTC", "side": "long", "size": 2.5,
+     "notional": 250000.0, "entry_px": 100000.0, "mark_px": 100000.0,
+     "liquidation_px": 98000.0, "distance_pct": 2.0, "label": null, "tags": ["whale"]}
+  ],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/liquidation_levels/{coin}`
+
+Liquidation prices of tracked positions in `{coin}`, grouped into price bands
+of `band_pct` percent of the mark price, covering `mark * (1 ± range_pct/100)`,
+price ascending. Empty bands are left out. Longs count in `long_usd` and shorts
+in `short_usd` wherever their liquidation price sits. The mark is the latest
+mid, else the context mark price.
+
+| Query | Default | Range |
+|---|---|---|
+| `band_pct` | `0.5` | 0.05..=5, rounded to a multiple of 0.05 |
+| `range_pct` | `20` | 1..=50, rounded to a whole number |
+
+```json
+{
+  "coin": "BTC",
+  "mark_px": 100000.0,
+  "band_pct": 0.5,
+  "range_pct": 20.0,
+  "total_long_usd": 750000.0,
+  "total_short_usd": 0.0,
+  "positions": 2,
+  "levels": [
+    {"price_low": 97500.0, "price_high": 98000.0, "long_usd": 250000.0, "short_usd": 0.0, "positions": 1}
+  ],
+  "updated": 1765890000500
+}
+```
+
+### HLP vault
+
+The Hyperliquidity Provider trades through several strategy vaults. Their
+combined net delta is a contrarian read on retail positioning: HLP is the
+counterparty. Needs `HLDL_HLP=true`; one delta sample is taken per minute.
+
+#### `GET /api/hlp/positions`
+
+Query `include_strategies` (`true` or `false`, default `false`) adds every
+strategy vault with its positions. `summary` is `null` until a vault was read.
+
+```json
+{
+  "summary": {"account_value": 2.0e8, "strategies": 3, "positions": 120,
+              "net_delta_usd": -4500000.0, "gross_usd": 9.0e7, "updated": 1765890000000},
+  "combined": [{"coin": "BTC", "size": -40.0, "notional_usd": -4000000.0, "strategies": 2}],
+  "strategies": [
+    {"address": "0x...", "name": "HLP Strategy A", "account_value": 7.0e7,
+     "positions": [{"address": "0x...", "coin": "BTC", "side": "short", ...}],
+     "updated": 1765890000000, "label": null, "tags": ["hlp"]}
+  ],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/hlp/deltas?hours=24`
+
+Per-minute net delta samples, oldest first. `hours`: 1..=168, rounded up to
+the next of 1, 6, 12, 24, 72 or 168 (the response's `hours` is the look-back
+served). `coins` holds the 20 largest coins of the sample as
+`[coin, notional_usd]` pairs.
+
+```json
+{
+  "hours": 24,
+  "count": 1440,
+  "points": [{"time": 1765803600000, "net_delta_usd": -4500000.0, "coins": [["BTC", -4000000.0]]}],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/hlp/flips?limit=50`
+
+Times the net delta changed sign, newest first. `limit`: 1..=500.
+
+```json
+{
+  "count": 1,
+  "data": [{"time": 1765880000000, "from_delta_usd": 1200000.0, "to_delta_usd": -300000.0,
+            "btc_px": 100000.0, "eth_px": 4000.0}],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/hlp/sentiment?hours=24`
+
+The current net delta against its samples in the last `hours` (1..=168).
+`signal` is `retail_heavily_short` (z >= 2), `retail_short` (z >= 1),
+`neutral`, `retail_long` (z <= -1) or `retail_heavily_long` (z <= -2); z is 0
+with fewer than 30 samples. `sentiment` is `null` until a vault was read.
+
+```json
+{
+  "hours": 24,
+  "sentiment": {"net_delta_usd": -4500000.0, "mean_usd": -1000000.0, "std_usd": 1500000.0,
+                "z_score": -2.33, "percentile": 3.5, "samples": 1440, "window_hours": 24,
+                "signal": "retail_heavily_long"},
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/hlp/liquidators/status`
+
+Hyperliquid liquidations seen by the server: the time of the newest one since
+the server started (`null` before the first), count and USD in the last hour
+and day, and the health of the feed that
+detects them (`healthy`: connected and heard from within the last minute).
+
+```json
+{
+  "last_liquidation": 1765889880000,
+  "windows": {"1h": {"count": 2, "usd": 150000.0}, "24h": {"count": 31, "usd": 4200000.0}},
+  "feed": {"name": "hyperliquid_whales", "connected": true, "last_message": 1765889990000,
+           "messages": 8123, "reconnects": 0, "errors": 2, "last_error": null, "healthy": true},
+  "updated": 1765890000500
+}
+```
+
+### Smart money
+
+The top and bottom wallets of the Hyperliquid leaderboard by 30-day PnL
+(`HLDL_SMART_TOP_N` each) are tagged `smart` and `dumb`, and their positions
+are tracked. Needs `HLDL_SMART_MONEY=true`.
+
+#### `GET /api/smart_money/rankings.json`
+
+`rankings_updated` is when the leaderboard was read (0 before the first read).
+
+```json
+{
+  "smart": [
+    {"address": "0x...", "display_name": "trader", "account_value": 5.0e6,
+     "pnl_day": 1.0e5, "pnl_week": 4.0e5, "pnl_month": 1.5e6, "pnl_all_time": 9.0e6,
+     "roi_day": 0.02, "roi_week": 0.08, "roi_month": 0.3, "roi_all_time": 1.8,
+     "volume_month": 2.0e8, "label": null, "tags": ["smart"]}
+  ],
+  "dumb": [...],
+  "rankings_updated": 1765889000000,
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/smart_money/leaderboard.json?limit=50`
+
+Smart wallets in rank order with their tracked positions. `limit`: 1..=500.
+`positions.tracked` is false until the wallet's first snapshot.
+
+```json
+{
+  "count": 1,
+  "data": [
+    {"rank": 1, "address": "0x...", "account_value": 5.0e6, "pnl_month": 1.5e6, ...,
+     "label": null, "tags": ["smart"],
+     "positions": {"tracked": true, "count": 2, "long_usd": 800000.0, "short_usd": 400000.0,
+                   "net_usd": 400000.0, "unrealized_pnl": 12000.0,
+                   "top": [{"coin": "BTC", "side": "long", "notional": 800000.0}],
+                   "updated": 1765889990000}}
+  ],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/smart_money/signals_10m.json`, `signals_1h.json`, `signals_24h.json`
+
+Per coin: the cohorts' current net positioning (long minus short USD) and its
+change since the newest per-minute sample at least the window old, largest
+`|smart_net_change_usd|` first. `signal` is `accumulating` (smart net rose and
+dumb net did not), `distributing` (the reverse) or `mixed`. Empty until the
+server has a sample that old. Only these three windows exist.
+
+```json
+{
+  "window": "1h",
+  "count": 1,
+  "data": [{"coin": "BTC", "smart_net_usd": 400000.0, "smart_net_change_usd": 300000.0,
+            "dumb_net_usd": 250000.0, "dumb_net_change_usd": 0.0,
+            "smart_long_wallets": 1, "smart_short_wallets": 0, "signal": "accumulating"}],
   "updated": 1765890000500
 }
 ```
@@ -584,6 +963,175 @@ HIP-3 markets (non-main perp dexes).
 #### `GET /api/hip3/prices`
 
 Same shape as `/api/prices`, limited to `dex:` coins.
+
+#### `GET /api/universe`
+
+Every known coin (from mids or market contexts), sorted. `mark` is the context
+mark price, else the mid. `change_24h_pct` compares `mark` with Hyperliquid's
+price 24 hours ago. `has_bars`: trade-derived bars exist; `has_oi_history`:
+open-interest samples exist for the last hour.
+
+```json
+{
+  "count": 2,
+  "data": {
+    "BTC": {"dex": "", "max_leverage": 40, "has_bars": true, "has_oi_history": true,
+            "mark": 100001.0, "mid": 100000.5, "change_24h_pct": 2.4},
+    "xyz:TSLA": {"dex": "xyz", "max_leverage": 10, "has_bars": false, "has_oi_history": true,
+                 "mark": 250.0, "mid": 250.1, "change_24h_pct": -0.8}
+  },
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/ticks/latest`
+
+Every mid price, sorted by coin. `time` is when they were read.
+
+```json
+{"count": 2, "time": 1765890000500, "mids": {"BTC": 100000.5, "xyz:TSLA": 250.1}}
+```
+
+#### `GET /api/bars?symbols=BTC,ETH`
+
+OHLCV bars built by the server from the public trade tape (48 h retention).
+Bars without trades are not emitted.
+
+| Query | Default | Rule |
+|---|---|---|
+| `symbols` | required | 1-20 known coins, comma-separated (duplicates dropped) |
+| `interval` | `1m` | `1m 5m 15m 1h 4h 1d` |
+| `end_time` | now | 0..=now+1d |
+| `start_time` | `end_time - 24h` | 0..=now+1d, below `end_time` |
+| `limit` | `500` | 1..=2880 bars per symbol (the newest are kept) |
+
+Times are rounded to the interval as for candles. `data` holds one list per
+symbol in request order, oldest first; `time` is the bar start.
+
+```json
+{
+  "interval": "1m",
+  "start_time": 1765803600000,
+  "end_time": 1765890060000,
+  "data": {
+    "BTC": [{"time": 1765890000000, "open": 100000.0, "high": 100050.0, "low": 99990.0,
+             "close": 100020.0, "volume": 1.8, "volume_usd": 180020.0, "trades": 3}],
+    "ETH": []
+  },
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/bars/{coin}`
+
+Same query as `/api/bars` without `symbols`.
+
+```json
+{"coin": "BTC", "interval": "1h", "start_time": 1765803600000, "end_time": 1765893600000,
+ "count": 1, "data": [{"time": 1765890000000, "open": 100000.0, ...}], "updated": 1765890000500}
+```
+
+### Open interest, funding and movers
+
+#### `GET /api/open_interest/{coin}?hours=24`
+
+Open interest, funding and mark price sampled once per minute from the market
+contexts (48 h retention), oldest first. `hours`: 1..=48.
+
+```json
+{
+  "coin": "BTC",
+  "hours": 24,
+  "count": 1440,
+  "points": [{"time": 1765803600000, "open_interest": 25000.0, "open_interest_usd": 2.5e9,
+              "funding": 0.0000125, "mark_px": 100000.0}],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/open_interest/changes.json?window=1h`
+
+For every coin with a sample at least `window` old: the change from that
+sample to the latest, largest `|change_usd|` first. `window`: imbalance set,
+default `1h`. `limit`: 1..=1000, default 100. `change_pct` and
+`price_change_pct` are percent.
+
+```json
+{
+  "window": "1h",
+  "count": 1,
+  "data": [{"coin": "BTC", "from_usd": 9.0e7, "to_usd": 1.2e8, "change_usd": 3.0e7,
+            "change_pct": 33.3, "price_change_pct": 11.1}],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/funding.json?sort=rate`
+
+Every coin with a market context. `funding_hourly` is Hyperliquid's current
+hourly rate (a fraction); `funding_annualized_pct` is it x 8760 x 100.
+`predicted` lists the next funding per venue from Hyperliquid's
+`predictedFundings` (empty with `HLDL_FUNDING=false` or for coins upstream does
+not cover), each normalised to an hourly rate (`rate_hourly`) next to the
+venue's own `rate` and `interval_hours`. `sort`: `rate` (highest first, default)
+or `abs` (largest absolute rate first).
+
+```json
+{
+  "sort": "rate",
+  "count": 1,
+  "data": [
+    {"coin": "BTC", "dex": "", "funding_hourly": 0.0000125, "funding_annualized_pct": 10.95,
+     "predicted": [{"venue": "binance", "rate_hourly": 0.0000125, "rate": 0.0001,
+                    "interval_hours": 8.0, "next_funding_time": 1765900800000}],
+     "predicted_updated": 1765889990000, "updated": 1765889995000}
+  ],
+  "updated": 1765890000500
+}
+```
+
+#### `GET /api/funding/{coin}`
+
+One row of `/api/funding.json`. Fields are `null` when the coin has no market
+context.
+
+#### `GET /api/funding/history/{coin}?start_time=&end_time=`
+
+Hyperliquid `fundingHistory`, returned unchanged, oldest first. Defaults to the
+last 7 days; `start_time` is rounded down and `end_time` up to the hour; the
+range may cover at most 30 days (`400 time_range_too_large`). Upstream returns
+at most 500 rows per call: page with a later `start_time`. Cached 60 s; spends
+the upstream budget like the other proxy endpoints (weight 20 plus 1 per 20 rows).
+
+```json
+[{"coin": "BTC", "fundingRate": "0.0000125", "premium": "0.0001", "time": 1765886400000}]
+```
+
+#### `GET /api/movers.json?by=change&window=1h&limit=20`
+
+Top movers by one measure. `window`: imbalance set, default `1h`. `limit`:
+1..=100 per side, default 20.
+
+| `by` | `value` |
+|---|---|
+| `change` (default) | Price change in percent over the window (`24h`: against Hyperliquid's price 24 hours ago; shorter windows: against the per-minute mark samples) |
+| `volume` | Traded USD over the window (`24h`: Hyperliquid's 24 h volume; shorter windows: the server's trade bars) |
+| `oi_change` | Open-interest change in percent over the window |
+| `funding` | Current hourly funding rate (the window is ignored) |
+
+`gainers` holds the highest values above 0 and `losers` the lowest values below
+0 (lowest first). For `volume`, which is never negative, `gainers` are the
+highest and `losers` the lowest volumes.
+
+```json
+{
+  "by": "change",
+  "window": "1h",
+  "gainers": [{"coin": "SOL", "value": 4.2, "mark": 210.5}],
+  "losers": [{"coin": "DOGE", "value": -3.1, "mark": 0.41}],
+  "updated": 1765890000500
+}
+```
 
 ### Wallet proxy
 
@@ -718,14 +1266,27 @@ Large Polymarket fills, newest first. Query: `min_usd` (default 1000), `limit`
 
 #### `GET /api/stream?topics=liquidations,whales,poly`
 
-Server-sent events. `topics` is a comma-separated subset; absent means all.
+Server-sent events. `topics` is a comma-separated subset of the topics below.
+Absent or empty means `liquidations,whales,poly`; the other topics are sent
+only when named.
 
 | Topic | Event name | Data |
 |---|---|---|
 | `liquidations` | `liquidation` | a liquidation object |
-| `whales` | `whale_trade` | a trade object |
+| `whales` | `whale_trade` | a trade at or above `HLDL_WHALE_USD` |
 | `poly` | `poly_whale` | a Polymarket fill object |
+| `large_trades` | `large_trade` | a trade at or above `HLDL_LARGE_TRADE_USD` |
+| `positions` | `position_change` | a position change object (as in `/api/positions/changes.json`, without `label`/`tags`) |
+| `hlp` | `hlp_flip` | an HLP flip object (as in `/api/hlp/flips`) |
+| `mids` | `mids` | `{"time": <ms>, "mids": {"BTC": 100000.5, ...}}`: first a snapshot of every coin, then batches of the coins whose mid changed (see below) |
 
+- `mids`: one server-wide ticker compares the mids with the previous second
+  once and sends the changed coins to every subscribed stream; nothing is sent
+  in a second without changes. Spot keys (`@107`) are left out, as in
+  `/api/ticks/latest`. A batch can repeat a coin already in the stream's first
+  snapshot. Hyperliquid pushes the mids of each dex about every 10-15 s, so
+  batches arrive at that cadence, not every second; for faster price updates
+  use `large_trades` or `/api/bars`.
 - A comment line is sent every 15 s to keep the connection open.
 - A client that falls behind receives `event: lagged` with
   `data: {"skipped": <n>}` and the stream continues with newer events.
@@ -744,9 +1305,53 @@ data: {"exchange":"binance","coin":"BTC","side":"short","px":100000.0,"sz":2.0,"
 event: whale_trade
 data: {"coin":"ETH","side":"buy","px":4000.0,"sz":10.0,"notional":40000.0,"time":1765890000100,"tid":987654321}
 
+event: mids
+data: {"time":1765890001000,"mids":{"BTC":100000.5,"ETH":4000.1}}
+
 event: lagged
 data: {"skipped":12}
 ```
 
 Behind nginx, the server sends `X-Accel-Buffering: no`; also set
 `proxy_read_timeout` above 15 s.
+
+## Metrics
+
+#### `GET /metrics`
+
+Only with `HLDL_METRICS=true`; otherwise `404 not_found`. Authenticated like
+every API route and counted against the same rate limits. Prometheus text
+format (`text/plain; version=0.0.4`).
+
+| Series | Type | Labels |
+|---|---|---|
+| `hldl_http_requests_total` | counter | `route` (route template, e.g. `/api/cvd/{coin}`; `<unmatched>` for unknown paths), `status` (`2xx` ... `5xx`) |
+| `hldl_http_request_duration_seconds_sum` / `_count` | summary | `route`; time to response headers |
+| `hldl_feed_messages_total`, `hldl_feed_errors_total`, `hldl_feed_reconnects_total` | counter | `feed` |
+| `hldl_feed_connected` | gauge | `feed` (1 or 0) |
+| `hldl_upstream_budget_remaining`, `hldl_upstream_budget_per_min` | gauge | Hyperliquid proxy budget |
+| `hldl_open_streams` | gauge | |
+| `hldl_store_items` | gauge | `store` (`liquidations`, `trades`, `whale_trades`, `large_trades`, `poly_trades`, `position_changes`, `near_liq_snapshots`, `whale_wallets`, `tracked_accounts`, `mids`, `asset_ctxs`, `predicted_funding`, `labels`) |
+| `hldl_uptime_seconds` | gauge | |
+
+Raw paths and query strings never appear in labels.
+
+```
+# TYPE hldl_http_requests_total counter
+hldl_http_requests_total{route="/api/trades.json",status="2xx"} 1520
+hldl_http_requests_total{route="/api/cvd/{coin}",status="4xx"} 3
+# TYPE hldl_http_request_duration_seconds summary
+hldl_http_request_duration_seconds_sum{route="/api/trades.json"} 1.84
+hldl_http_request_duration_seconds_count{route="/api/trades.json"} 1520
+hldl_feed_connected{feed="hyperliquid_trades"} 1
+hldl_store_items{store="liquidations"} 48211
+```
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: hldl
+    metrics_path: /metrics
+    authorization: {type: Bearer, credentials_file: /etc/prometheus/hldl_key}
+    static_configs: [{targets: ["127.0.0.1:8080"]}]
+```

@@ -13,6 +13,7 @@ use hldl_server::{
     AppState, Cli, Command, ServeArgs, ServerConfig,
     auth::{self, MAX_KEY_LEN},
     config::LogFormat,
+    labels::{self, LabelsWatcher},
 };
 use hldl_sources::{InfoClient, spawn_all};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle, time::Instant};
@@ -21,6 +22,8 @@ use tracing_subscriber::EnvFilter;
 /// How long shutdown waits for connections and tasks to finish.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const LIMITER_HOUSEKEEPING: Duration = Duration::from_secs(30);
+/// How often `HLDL_LABELS_FILE` is checked for changes.
+const LABELS_CHECK: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
     let dotenv = dotenvy::dotenv();
@@ -121,7 +124,10 @@ fn serve(args: ServeArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match rt.block_on(run(cfg)) {
+    let result = rt.block_on(run(cfg));
+    // A blocking task stuck on a hung file system must not hold up exit.
+    rt.shutdown_timeout(Duration::from_secs(1));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("server error: {e:#}");
@@ -144,6 +150,11 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
     }
 
     let store = Arc::new(Store::new(cfg.store.clone()));
+    let labels = cfg.labels.as_ref().map(|l| {
+        store.set_labels(l.labels.clone());
+        tracing::info!(labels = l.labels.len(), "wallet labels loaded");
+        LabelsWatcher::new(l.path.clone(), l.stamp)
+    });
     {
         let now = now_ms();
         let mut whales = store.whales.write();
@@ -165,6 +176,15 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         state.clone(),
         shutdown_rx.clone(),
     )));
+    if let Some(w) = labels {
+        tasks.push(tokio::spawn(labels::run_reloader(
+            Arc::clone(&store),
+            w,
+            LABELS_CHECK,
+            labels::READ_TIMEOUT,
+            shutdown_rx.clone(),
+        )));
+    }
 
     let listener = TcpListener::bind(cfg.bind).await?;
     tracing::info!(
@@ -217,7 +237,8 @@ async fn join_tasks(tasks: Vec<JoinHandle<()>>, deadline: Instant) {
     }
 }
 
-/// Prunes the store every second and trims limiter state periodically.
+/// Every second: prunes the store and runs its minute tick. Periodically
+/// trims limiter state. Wallet labels reload in their own task.
 async fn housekeeping(state: AppState, mut shutdown: watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -231,7 +252,17 @@ async fn housekeeping(state: AppState, mut shutdown: watch::Receiver<bool>) {
                 }
             }
         }
-        state.store.prune(now_ms());
+        // Store scans run on the blocking pool.
+        let store = Arc::clone(&state.store);
+        let done = tokio::task::spawn_blocking(move || {
+            let now = now_ms();
+            store.prune(now);
+            store.minute_tick(now);
+        })
+        .await;
+        if let Err(e) = done {
+            tracing::error!(error = %e, "store housekeeping failed");
+        }
         if last_limits.elapsed() >= LIMITER_HOUSEKEEPING {
             state.limits.housekeeping();
             last_limits = Instant::now();

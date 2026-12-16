@@ -18,8 +18,12 @@ use hldl_sources::SourcesConfig;
 
 use crate::{
     auth::parse_hash_hex,
+    labels::LabelsFile,
     net::{Cidr, default_trusted_proxies},
 };
+
+/// Largest `HLDL_SMART_TOP_N`.
+pub const MAX_SMART_TOP_N: usize = 500;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -153,6 +157,32 @@ pub struct ServeArgs {
     #[arg(long, env = "HLDL_POLYMARKET", default_value = "true", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub polymarket: bool,
+    /// Poll the HLP strategy vaults.
+    #[arg(long, env = "HLDL_HLP", default_value = "true", action = ArgAction::Set,
+          num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub hlp: bool,
+    /// Poll the Hyperliquid leaderboard and track smart and dumb money.
+    #[arg(long, env = "HLDL_SMART_MONEY", default_value = "true", action = ArgAction::Set,
+          num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub smart_money: bool,
+    /// Wallets per cohort (smart and dumb) taken from the leaderboard (1..=500).
+    #[arg(long, env = "HLDL_SMART_TOP_N", default_value_t = 100)]
+    pub smart_top_n: usize,
+    /// Poll cross-venue predicted funding.
+    #[arg(long, env = "HLDL_FUNDING", default_value = "true", action = ArgAction::Set,
+          num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub funding: bool,
+    /// Also poll HIP-3 dex positions of tracked wallets.
+    #[arg(long, env = "HLDL_HIP3_POSITIONS", default_value = "true", action = ArgAction::Set,
+          num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub hip3_positions: bool,
+    /// File of `0xaddress,label` lines naming wallets; reloaded when it changes.
+    #[arg(long, env = "HLDL_LABELS_FILE")]
+    pub labels_file: Option<PathBuf>,
+    /// Serve Prometheus metrics on `/metrics` (authenticated).
+    #[arg(long, env = "HLDL_METRICS", default_value = "false", action = ArgAction::Set,
+          num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
+    pub metrics: bool,
     /// Hyperliquid REST weight this server may spend per minute (upstream limit is 1200 per IP).
     #[arg(long, env = "HLDL_HL_WEIGHT_PER_MIN", default_value_t = 800)]
     pub hl_weight_per_min: u32,
@@ -223,6 +253,10 @@ pub struct ServerConfig {
     pub log_format: LogFormat,
     pub store: StoreConfig,
     pub sources: SourcesConfig,
+    /// Wallet labels loaded at startup, with the file they came from.
+    pub labels: Option<LabelsFile>,
+    /// Serve `/metrics`.
+    pub metrics: bool,
 }
 
 // Hand-written so key digests never end up in logs.
@@ -238,6 +272,8 @@ impl fmt::Debug for ServerConfig {
             .field("trust_proxy", &self.trust_proxy)
             .field("trusted_proxies", &self.trusted_proxies)
             .field("cors", &self.cors)
+            .field("labels", &self.labels.as_ref().map(|l| l.labels.len()))
+            .field("metrics", &self.metrics)
             .finish_non_exhaustive()
     }
 }
@@ -282,6 +318,8 @@ impl Default for ServerConfig {
             log_format: LogFormat::Pretty,
             store: StoreConfig::default(),
             sources: SourcesConfig::default(),
+            labels: None,
+            metrics: false,
         }
     }
 }
@@ -452,6 +490,17 @@ impl ServeArgs {
         if !(1..=100_000).contains(&self.max_concurrency) {
             return err("HLDL_MAX_CONCURRENCY must be between 1 and 100000");
         }
+        if !(1..=MAX_SMART_TOP_N).contains(&self.smart_top_n) {
+            return err(format!(
+                "HLDL_SMART_TOP_N must be between 1 and {MAX_SMART_TOP_N}"
+            ));
+        }
+        let labels = match self.labels_file {
+            Some(path) => Some(
+                LabelsFile::load(path).map_err(|e| ConfigError(format!("HLDL_LABELS_FILE {e}")))?,
+            ),
+            None => None,
+        };
 
         let store = StoreConfig {
             whale_trade_usd: whale,
@@ -467,6 +516,11 @@ impl ServeArgs {
             polymarket: self.polymarket,
             poly_min_usd: poly_min,
             whale_poll_share: self.whale_poll_share,
+            hlp: self.hlp,
+            smart_money: self.smart_money,
+            smart_top_n: self.smart_top_n,
+            funding: self.funding,
+            hip3_positions: self.hip3_positions,
             ..SourcesConfig::default()
         };
         if let Err(e) = sources.validate() {
@@ -494,6 +548,8 @@ impl ServeArgs {
             log_format: self.log_format,
             store,
             sources,
+            labels,
+            metrics: self.metrics,
         })
     }
 }
