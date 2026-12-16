@@ -2,11 +2,15 @@
 name = "hldl-server"
 description = "HL-DL-API HTTP server: Hyperliquid data layer with liquidations, whales and order flow"
 version.workspace = true
+publish = false
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 hldl-core.workspace = true
@@ -19,6 +23,8 @@ dotenvy.workspace = true
 futures-util.workspace = true
 governor.workspace = true
 hex.workspace = true
+hyper = { version = "1.13.1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1.22", features = ["server", "server-auto", "server-graceful", "tokio", "http1", "http2"] }
 moka.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
