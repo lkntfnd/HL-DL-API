@@ -1,0 +1,102 @@
+# HL-DL-API with Caddy (automatic HTTPS), run from this directory:
+#   docker compose up -d --build
+#
+# Files next to this one (never commit them):
+#   .env          HLDL_DOMAIN=api.example.com   (compose variable, read by this file)
+#   hldl.env      server settings (see ../.env.example): HLDL_API_KEY_HASHES, ...
+#   monitor.env   HLDL_MONITOR_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+#
+# Docker publishes ports through its own firewall rules, which bypass ufw.
+# Only Caddy publishes ports (80, 443); hldl-server publishes none.
+
+name: hldl
+
+services:
+  hldl-server:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: hl-dl-api:local
+    restart: unless-stopped
+    env_file: ./hldl.env
+    environment:
+      # These override hldl.env so the proxy settings cannot drift from the
+      # fixed network below.
+      HLDL_BIND: 0.0.0.0:8080
+      HLDL_TRUST_PROXY: "true"
+      HLDL_TRUSTED_PROXIES: 172.28.0.2/32
+      HLDL_LOG_FORMAT: json
+    networks:
+      hldl:
+        ipv4_address: 172.28.0.3
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    stop_grace_period: 30s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - hldl-server
+    environment:
+      HLDL_DOMAIN: ${HLDL_DOMAIN:?set HLDL_DOMAIN in deploy/.env}
+      HLDL_UPSTREAM: hldl-server:8080
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      hldl:
+        ipv4_address: 172.28.0.2
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+
+  hldl-monitor:
+    image: hl-dl-api:local
+    restart: unless-stopped
+    depends_on:
+      - hldl-server
+    entrypoint: ["/usr/local/bin/hldl-monitor"]
+    env_file: ./monitor.env
+    environment:
+      HLDL_MONITOR_BASE_URL: http://hldl-server:8080
+    networks:
+      hldl:
+        ipv4_address: 172.28.0.4
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  hldl:
+    driver: bridge
+    ipam:
+      config:
+        # Change all four addresses together if this range collides with a
+        # network on your host or provider.
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
+
+volumes:
+  caddy_data:
+  caddy_config:

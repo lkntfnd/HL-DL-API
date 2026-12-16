@@ -1,0 +1,55 @@
+[Unit]
+Description=HL-DL-API server (hldl-server)
+Documentation=https://github.com/lkntfnd/HL-DL-API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Settings come from the env file, which systemd reads as root before the
+# service user is created. Keep it root:root, mode 0600.
+EnvironmentFile=/etc/hldl/hldl.env
+ExecStart=/usr/local/bin/hldl-server serve
+Restart=on-failure
+RestartSec=5
+# The server finishes requests in flight for up to 10 s on SIGTERM.
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+# A transient user and group, created on start and removed on stop.
+DynamicUser=yes
+# /var/lib/hldl. Unused today (data is in memory); ready for persistence.
+StateDirectory=hldl
+StateDirectoryMode=0700
+WorkingDirectory=%S/hldl
+UMask=0077
+
+# Sandbox
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

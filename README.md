@@ -109,10 +109,10 @@ docker build -t hl-dl-api .
 ```
 
 ```bash
-docker run --rm -p 8080:8080 --env-file .env hl-dl-api
+docker run --rm -p 127.0.0.1:8080:8080 --env-file .env -e HLDL_BIND=0.0.0.0:8080 hl-dl-api
 ```
 
-The image is distroless and runs as a non-root user. In Docker the server binds `0.0.0.0:8080`; put a TLS reverse proxy in front of it.
+The image is distroless and runs as a non-root user. `HLDL_BIND=0.0.0.0:8080` is needed inside the container (the `.env` value is for native installs); the port is published on loopback only. For production use the Compose setup in [docs/DEPLOY.md](docs/DEPLOY.md), which puts Caddy with automatic HTTPS in front.
 
 ### Monitor
 

@@ -1,0 +1,29 @@
+# HL-DL-API reverse proxy. Caddy obtains and renews the TLS certificate
+# (Let's Encrypt) for the domain automatically.
+#
+# HLDL_DOMAIN   public host name, for example api.example.com (required)
+# HLDL_UPSTREAM address of hldl-server (default 127.0.0.1:8080; the Docker
+#               Compose file sets hldl-server:8080)
+#
+# No `log` block on purpose: an access log records the request URI, and a
+# client may send its key in the query string. Enable one only with a filter
+# that drops the query and the X-API-Key and Authorization headers.
+
+{$HLDL_DOMAIN} {
+	# Compress JSON only. Responses of other types, including the
+	# text/event-stream live stream, are never buffered for compression.
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type application/json*
+		}
+	}
+
+	# Server-sent events need no extra setting: Caddy flushes responses with
+	# Content-Type text/event-stream immediately, and its upstream and
+	# stream timeouts are unlimited by default.
+	reverse_proxy {$HLDL_UPSTREAM:127.0.0.1:8080}
+
+	header -Server
+}

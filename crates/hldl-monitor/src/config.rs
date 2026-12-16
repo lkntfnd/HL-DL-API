@@ -64,11 +64,11 @@ pub struct Cli {
     pub interval_secs: u64,
 
     /// Per-request timeout in seconds.
-    #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(long, env = "HLDL_MONITOR_TIMEOUT_SECS", default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout_secs: u64,
 
     /// Maximum number of checks in flight.
-    #[arg(long, default_value_t = 8, value_parser = parse_concurrency)]
+    #[arg(long, env = "HLDL_MONITOR_CONCURRENCY", default_value_t = 8, value_parser = parse_concurrency)]
     pub concurrency: usize,
 
     /// Telegram bot token (environment only, so it never appears in argv).
