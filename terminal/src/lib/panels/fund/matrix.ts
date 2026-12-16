@@ -81,6 +81,11 @@ export function buildMatrix(rows: readonly FundingRow[]): MatrixRow[] {
   });
 }
 
+export function inMarket(coin: string, market: 'crypto' | 'hip3' | 'all'): boolean {
+  if (market === 'all') return true;
+  return coin.includes(':') === (market === 'hip3');
+}
+
 export function sortValue(row: MatrixRow, key: string): number | string | null {
   if (key === 'coin') return row.coin;
   if (key === 'abs') {

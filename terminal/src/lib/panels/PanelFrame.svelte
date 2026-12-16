@@ -222,8 +222,9 @@
 
   h2 {
     display: flex;
+    flex-shrink: 100;
     gap: var(--space-4);
-    min-width: 0;
+    min-width: 7ch;
     overflow: hidden;
   }
   .mnemonic {
@@ -286,12 +287,21 @@
 
   .controls {
     display: flex;
+    flex-shrink: 1;
     align-items: center;
     gap: var(--space-3);
     min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .symbol,
+  .chip,
+  .actions {
+    flex-shrink: 0;
   }
 
   .status {
+    flex-shrink: 0;
     margin-left: auto;
     font-size: var(--fs-2);
   }

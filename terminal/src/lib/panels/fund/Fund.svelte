@@ -20,6 +20,7 @@
     fundingStep,
     historyRange,
     HL,
+    inMarket,
     inUnit,
     parseHistory,
     sortMatrix,
@@ -46,7 +47,13 @@
 
   const venues = $derived(venuesOf(funding.data?.data ?? []));
   const sort = $derived<SortState>({ key: settings.sortKey, dir: settings.sortDir });
-  const rows = $derived(sortMatrix(buildMatrix(funding.data?.data ?? []), sort.key, sort.dir));
+  const rows = $derived(
+    sortMatrix(
+      buildMatrix(funding.data?.data ?? []).filter((r) => inMarket(r.coin, settings.market)),
+      sort.key,
+      sort.dir,
+    ),
+  );
 
   const unitLabel = $derived(settings.unit === 'apr' ? 'APR%' : '1H%');
   const columns = $derived<GridColumn[]>([

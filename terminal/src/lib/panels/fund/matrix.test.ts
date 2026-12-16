@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { components } from '../../api/schema';
 import {
   annualisedPct,
+  inMarket,
   buildMatrix,
   formatRate,
   fundingStep,
@@ -113,5 +114,13 @@ describe('funding history', () => {
       start_time: 1_765_288_800_000,
       end_time: 1_765_893_600_000,
     });
+  });
+});
+
+describe('inMarket', () => {
+  it('splits crypto perps from HIP-3 markets by the dex prefix', () => {
+    expect(['BTC', 'xyz:TSLA', 'ETH'].filter((c) => inMarket(c, 'crypto'))).toEqual(['BTC', 'ETH']);
+    expect(['BTC', 'xyz:TSLA', 'ETH'].filter((c) => inMarket(c, 'hip3'))).toEqual(['xyz:TSLA']);
+    expect(['BTC', 'xyz:TSLA'].filter((c) => inMarket(c, 'all'))).toEqual(['BTC', 'xyz:TSLA']);
   });
 });

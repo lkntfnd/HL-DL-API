@@ -1,6 +1,7 @@
 import { definePanel } from '../define';
 
 export type FundSettings = {
+  market: 'crypto' | 'hip3' | 'all';
   unit: 'apr' | 'hourly';
   sortKey: string;
   sortDir: 'asc' | 'desc';
@@ -16,12 +17,22 @@ export default definePanel({
   symbolScoped: false,
   topics: [],
   defaultSettings: {
+    market: 'crypto',
     unit: 'apr',
     sortKey: 'v:hyperliquid',
     sortDir: 'desc',
     historyDays: 7,
   } as FundSettings,
   fields: {
+    market: {
+      type: 'enum',
+      label: 'Markets',
+      options: [
+        { value: 'crypto', label: 'Crypto perps (cross-venue)' },
+        { value: 'hip3', label: 'HIP-3 markets' },
+        { value: 'all', label: 'All' },
+      ],
+    },
     unit: {
       type: 'enum',
       label: 'Rate unit',
