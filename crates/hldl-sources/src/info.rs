@@ -376,6 +376,16 @@ impl InfoClient {
             .ok_or(SourceError::Decode)
     }
 
+    /// `fundingHistory` raw JSON for `[start_ms, end_ms]` (upstream caps the rows per call).
+    pub async fn funding_history(
+        &self,
+        _coin: &str,
+        _start_ms: Millis,
+        _end_ms: Millis,
+    ) -> Result<Bytes, SourceError> {
+        todo!()
+    }
+
     /// Names of all HIP-3 perp dexes (excludes the main dex).
     pub async fn perp_dexs(&self) -> Result<Vec<String>, SourceError> {
         let raw = self.post(&json!({"type": "perpDexs"}), W_STANDARD).await?;

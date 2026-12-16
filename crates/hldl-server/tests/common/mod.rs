@@ -114,6 +114,7 @@ fn ctx(coin: &str, dex: &str, mark: f64) -> AssetCtx {
         open_interest: 1_000.0,
         open_interest_usd: 1_000.0 * mark,
         day_volume_usd: 5_000_000.0,
+        prev_day_px: Some(mark * 0.95),
         max_leverage: 20,
         updated: now_ms(),
     }

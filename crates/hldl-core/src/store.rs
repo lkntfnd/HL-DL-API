@@ -640,6 +640,7 @@ mod tests {
             open_interest: 0.0,
             open_interest_usd: 0.0,
             day_volume_usd: 0.0,
+            prev_day_px: None,
             max_leverage: 10,
             updated: 0,
         }

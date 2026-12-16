@@ -174,6 +174,9 @@ pub struct AssetCtx {
     pub open_interest: f64,
     pub open_interest_usd: f64,
     pub day_volume_usd: f64,
+    /// Price 24 hours ago (Hyperliquid `prevDayPx`), if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev_day_px: Option<f64>,
     pub max_leverage: u32,
     pub updated: Millis,
 }

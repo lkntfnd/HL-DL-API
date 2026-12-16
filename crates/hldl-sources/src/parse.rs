@@ -313,6 +313,7 @@ pub(crate) fn parse_meta_and_ctxs(body: &[u8], dex: &str, now: Millis) -> Option
                 open_interest,
                 open_interest_usd: finite(open_interest * mark_px)?,
                 day_volume_usd: finite(c.day_ntl_vlm.0)?,
+                prev_day_px: None,
                 max_leverage: u.max_leverage.unwrap_or(0),
                 updated: now,
             })
