@@ -9,35 +9,25 @@ HL-DL-API is two projects:
 
 ### Done
 
-| Area | Status |
-|---|---|
-| Hyperliquid trades, mids, market contexts (main dex and HIP-3) | Live |
-| Whale discovery and position tracking, near-liquidation scanner | Live |
-| Liquidations: Hyperliquid (backstop and tracked wallets), Binance, Bybit, OKX | Live |
-| Order flow: imbalance, CVD, large trades | Live |
-| Wallet proxy: account, open orders, fills, flow | Live |
-| Polymarket whale fills and leaderboard | Live |
-| Security: hashed keys, rate limits, per-key upstream quota, proxy trust, connection caps | Live |
-| Monitor with Telegram alerts | Live |
-| CI: fmt, clippy, tests, cargo-deny | Live |
-
-### In progress
-
 | Area | Endpoints |
 |---|---|
-| HLP vault positioning, net delta history, flips, sentiment z-score, liquidator status | `/api/hlp/*` |
-| Smart and dumb money from the Hyperliquid leaderboard, cohort positioning signals | `/api/smart_money/*` |
-| Trade-derived OHLCV bars, universe, latest ticks | `/api/bars`, `/api/universe`, `/api/ticks/latest` |
-| Open-interest history and changes, market movers | `/api/open_interest/*`, `/api/movers.json` |
-| Cross-venue predicted funding (Hyperliquid, Binance, Bybit), funding history | `/api/funding*` |
+| Hyperliquid trades, mids, market contexts (main dex and HIP-3) | `/api/prices`, `/api/universe`, `/api/ticks/latest` |
+| Whale discovery and position tracking, crypto/HIP-3 split, near-liquidation scanner and history | `/api/positions*`, `/api/position_snapshots` |
+| Live position changes of tracked wallets | `/api/positions/changes.json`, SSE `positions` |
 | Liquidation map from tracked liquidation prices | `/api/liquidation_levels/{coin}` |
-| Live position changes of tracked wallets (opened, increased, reduced, closed, flipped) | `/api/positions/changes.json`, SSE `positions` |
-| Near-liquidation snapshot history | `/api/position_snapshots` |
-| HIP-3 positions of tracked wallets, crypto/HIP-3 split | `?market=` on position endpoints |
-| Wallet labels and tags (whale, watchlist, smart, dumb, HLP, liquidator) | all wallet listings |
-| More SSE topics: large trades, position changes, HLP flips, mids | `/api/stream` |
-| Prometheus metrics | `/metrics` |
-| Deployment guide for a German VPS, systemd units, Caddy, Docker Compose, release builds | `docs/DEPLOY.md` |
+| Liquidations: Hyperliquid (backstop and tracked wallets), Binance, Bybit, OKX | `/api/*liquidations*` |
+| Smart and dumb money (leaderboard cohorts and positioning signals) | `/api/smart_money/*` |
+| HLP positions, net delta history, flips, sentiment, liquidator status | `/api/hlp/*` |
+| Order flow, CVD, large trades, buyers, trade-built OHLCV bars | `/api/orderflow.json`, `/api/cvd/{coin}`, `/api/bars*`, `/api/buyers.json` |
+| Open-interest history and changes, market movers | `/api/open_interest/*`, `/api/movers.json` |
+| Cross-venue predicted funding and funding history | `/api/funding*` |
+| Wallet proxy: account, open orders, fills, flow | `/api/account/*`, `/api/user/*` |
+| Polymarket whale fills and leaderboard | `/api/poly/*` |
+| Wallet labels and tags on every wallet listing | `HLDL_LABELS_FILE` |
+| Live streams: liquidations, whale and large trades, position changes, HLP flips, mids, Polymarket | `/api/stream` |
+| Security: hashed keys, rate limits, per-key upstream quota, proxy trust, connection caps, bounded caches | |
+| Operations: monitor with Telegram alerts, Prometheus metrics, deploy guide, systemd, Caddy, Compose, release builds | `docs/DEPLOY.md` |
+| CI: fmt, clippy, tests, cargo-deny | |
 
 ### Next
 
