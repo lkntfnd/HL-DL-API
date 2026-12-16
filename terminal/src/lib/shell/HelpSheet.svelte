@@ -38,7 +38,9 @@
     ['Left / Right', 'Switch workspace; Home and End jump to the first or last'],
     ['F2', 'Rename the workspace. Enter saves, Esc cancels. Double-click does the same'],
     ['Alt Shift + arrows', 'Move the focused tab left or right. Dragging a tab works too'],
-    ['+ button', 'New workspace from a preset or blank. NEW does the same'],
+    ['+ button', 'New workspace from a preset, blank, or custom (empty). NEW does the same'],
+    ['Add panel button', 'Pick a function to add to the workspace. ADD does the same'],
+    ['Settings tab', 'Themes, notifications, keys, workspaces and account. SETTINGS does the same'],
     ['Close button', 'Close the workspace; Undo in the status line lasts 10 seconds'],
     ['EXPORT, IMPORT', 'Save workspaces to a JSON file, or add them from one (up to 256 KiB)'],
   ];
@@ -79,6 +81,18 @@
         />
         Single-key shortcuts. Off: use Ctrl K for the command line, HELP or the KEYS button for this sheet.
       </label>
+      <div class="more">
+        <button
+          type="button"
+          onclick={() => {
+            ui.helpOpen = false;
+            ui.onboardingOpen = true;
+          }}
+        >
+          First-run guide
+        </button>
+        <button type="button" onclick={() => ui.openSettings()}>Settings</button>
+      </div>
     </section>
     <section aria-labelledby="help-tabs">
       <h3 id="help-tabs">Keys on a workspace tab</h3>
@@ -201,6 +215,22 @@
   }
   .check input {
     margin: 0;
+  }
+  .more {
+    display: flex;
+    gap: var(--space-3);
+    margin-top: var(--space-4);
+  }
+  .more button {
+    min-height: 24px;
+    padding: 0 var(--space-5);
+    background: transparent;
+    border: 1px solid var(--rule-strong);
+    color: var(--text);
+  }
+  .more button:hover {
+    border-color: var(--amber);
+    color: var(--amber);
   }
   @media (max-width: 899px) {
     .sheet {

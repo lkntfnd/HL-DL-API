@@ -1,7 +1,6 @@
 import { kindForMnemonic, panelDef, type PanelKind } from '../panels/registry';
 import type { SplitDir } from '../state/layout';
-import { presetFromWord } from '../state/manage';
-import type { PresetName } from '../state/presets';
+import { templateFromWord, type NewTemplate } from '../state/manage';
 import { isCoin, LINK_COLORS, type LinkColor, normalizeCoin } from '../state/links';
 
 export type Command =
@@ -13,7 +12,10 @@ export type Command =
   | { type: 'wallet'; address: string }
   | { type: 'split'; dir: SplitDir }
   | { type: 'close' }
-  | { type: 'new'; preset: PresetName | null }
+  | { type: 'new'; template: NewTemplate }
+  | { type: 'settings' }
+  | { type: 'add'; kind: PanelKind }
+  | { type: 'catalog'; query: string }
   | { type: 'rename'; name: string }
   | { type: 'close-workspace' }
   | { type: 'undo' }
@@ -35,7 +37,9 @@ export const KEYWORDS = {
   WALLET: 'Inspect a wallet: WALLET 0x...',
   SPLIT: 'Split the focused panel: SPLIT H (right) or SPLIT V (below)',
   CLOSE: 'Close the focused panel; CLOSE WS closes the workspace',
-  NEW: 'New workspace: NEW <preset> or NEW BLANK',
+  NEW: 'New workspace: NEW <preset>, NEW BLANK or NEW CUSTOM (empty)',
+  ADD: 'Add a panel to the workspace: ADD <function>, or ADD alone for the list',
+  SETTINGS: 'Themes, notifications, keys, workspaces and account',
   RENAME: 'Rename the workspace: RENAME <name>',
   UNDO: 'Reopen the workspace closed in the last 10 seconds',
   EXPORT: 'Download the workspace as JSON; EXPORT ALL for every workspace',
@@ -99,12 +103,20 @@ function parseKeyword(word: Keyword, rest: string[]): ParseResult {
       return fail('Use EXPORT for this workspace or EXPORT ALL.');
     }
     case 'NEW': {
-      if (arg === undefined) return ok({ type: 'new', preset: null });
-      const preset = extra.length === 0 ? presetFromWord(arg) : undefined;
-      return preset === undefined
-        ? fail('Use NEW BLANK or NEW with a preset: Overview, Liquidations, Whales or Scalper.')
-        : ok({ type: 'new', preset });
+      if (arg === undefined) return ok({ type: 'new', template: 'blank' });
+      const template = extra.length === 0 ? templateFromWord(arg) : undefined;
+      return template === undefined
+        ? fail(
+            'Use NEW BLANK, NEW CUSTOM or NEW with a preset: Overview, Liquidations, Whales or Scalper.',
+          )
+        : ok({ type: 'new', template });
     }
+    case 'ADD': {
+      const kind = arg !== undefined && extra.length === 0 ? kindForMnemonic(arg) : null;
+      return ok(kind ? { type: 'add', kind } : { type: 'catalog', query: rest.join(' ') });
+    }
+    case 'SETTINGS':
+      return noArgs({ type: 'settings' });
     case 'RENAME':
       return rest.length === 0
         ? fail('Name the workspace: RENAME <name>.')

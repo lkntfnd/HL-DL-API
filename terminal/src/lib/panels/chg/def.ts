@@ -19,6 +19,7 @@ export default definePanel({
   kind: 'CHG',
   mnemonic: 'CHG',
   title: 'Position changes',
+  description: 'Opened, increased, reduced, closed and flipped positions of tracked wallets.',
   symbolScoped: true,
   topics: ['positions'],
   defaultSettings: {

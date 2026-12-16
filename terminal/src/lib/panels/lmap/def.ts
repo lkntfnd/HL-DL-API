@@ -9,6 +9,7 @@ export default definePanel({
   kind: 'LMAP',
   mnemonic: 'LMAP',
   title: 'Liquidation map',
+  description: 'Tracked liquidation prices per band around the mark, with cumulative sums.',
   symbolScoped: true,
   topics: [],
   defaultSettings: { bandPct: 0.5, rangePct: 15 } as LmapSettings,

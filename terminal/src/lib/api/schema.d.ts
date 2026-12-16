@@ -1013,7 +1013,7 @@ export interface paths {
     };
     /**
      * Live event stream (SSE)
-     * @description Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `mids` (first a snapshot of every coin, then batches of changed coins) and `lagged` (`{"skipped": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.
+     * @description Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids, news, x; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `news` (NewsItem, each new headline), `x_post` (XPost, each newly kept post), `mids` (first a snapshot of every coin, then batches of changed coins) and `lagged` (`{"skipped": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.
      */
     get: operations['streamEvents'];
     put?: never;
@@ -1304,6 +1304,134 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/notify/config': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Notification settings
+     * @description Readable with any key. editable is false with reason admin_required for a key not in `HLDL_ADMIN_KEY_HASHES`, or persistence_required without `HLDL_DATA_DIR` or with an unusable `notify.json`.
+     */
+    get: operations['getNotifyConfig'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/notify/telegram/discover': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Find chats that wrote to a Telegram bot
+     * @description Calls getMe, then getUpdates without an offset (no update is confirmed) and lists the chats seen, newest first. Send any message to the bot first. Stores nothing. Each Telegram call times out after 5 s, the whole request after 10 s. 409 telegram_webhook_active when the bot has a webhook; 400 invalid_param when Telegram rejects the token.
+     */
+    post: operations['discoverTelegramChats'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/notify/telegram': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set the Telegram bot and chat
+     * @description A new bot_token is checked with getMe, which also gives bot_username. Omit bot_token to keep the stored one.
+     */
+    put: operations['setTelegram'];
+    post?: never;
+    /**
+     * Remove the Telegram channel
+     * @description Rules that only used Telegram stop running.
+     */
+    delete: operations['deleteTelegram'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/notify/discord': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set the Discord webhook
+     * @description Omit webhook_url to keep the stored one. mention_user_id: omit to keep, null to clear. Messages ping only that user (allowed_mentions.users).
+     */
+    put: operations['setDiscord'];
+    post?: never;
+    /**
+     * Remove the Discord channel
+     * @description Rules that only used Discord stop running.
+     */
+    delete: operations['deleteDiscord'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/notify/rules': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Replace the rule templates
+     * @description At most 6 rules, one per kind. The alerts engine applies them without a restart.
+     */
+    put: operations['setNotifyRules'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/notify/test': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Send a test message
+     * @description One attempt, no retry. A failed delivery is 200 with delivered false and the provider's reason; 409 not_configured when the channel is not set up.
+     */
+    post: operations['sendTestNotification'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/openapi.json': {
     parameters: {
       query?: never;
@@ -1316,6 +1444,86 @@ export interface paths {
      * @description Public. The OpenAPI 3.1 document compiled into the server. Rate limited per IP. Gzipped once at first use and sent gzipped to clients that accept gzip. Strong `ETag` (SHA-256 of the JSON; `-gzip` suffix for the gzipped representation), `Cache-Control: public, max-age=3600`, `304 Not Modified` on a matching `If-None-Match`.
      */
     get: operations['getOpenApi'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/news': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * News headlines
+     * @description Headlines from the configured RSS and Atom feeds, newest `published` first. Kept for 72 h, at most 2,000 items, deduplicated by URL. Each feed is polled about every 5 minutes with ETag and Last-Modified. Cached for 1 s.
+     */
+    get: operations['getNews'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/news/sources': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * News feeds and their state
+     * @description Every configured feed in configuration order. Empty when HLDL_NEWS=false.
+     */
+    get: operations['getNewsSources'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/x/posts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * High-engagement X posts
+     * @description Posts from the X API v2 recent search for HLDL_X_QUERY over the last 24 h, at most 500 kept. Without HLDL_X_BEARER_TOKEN: `enabled: false`, `reason: "no_token"` and no items. `reason: "error"` means the last search failed (items from earlier searches stay). Cached for 1 s.
+     */
+    get: operations['getXPosts'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/volume_profile/{coin}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Price buckets (volume profile)
+     * @description Buy and sell USD of every Hyperliquid trade the server ingested, by price. Trades are kept in 5-minute slices of 1 bp price cells for 24 h; the window start is rounded down to a slice. The window's price range is split into `buckets` equal rows; a cell that spans rows is split by overlap. Rows are price ascending; empty with `bucket_size` 0 when the window has no trades. Not persisted across restarts. Cached for 1 s.
+     */
+    get: operations['getVolumeProfile'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2191,6 +2399,122 @@ export interface components {
       /** @description Short reason of the last failed snapshot, or why snapshots are off. Never a path. */
       last_error: string | null;
     };
+    /**
+     * @description Maps to the alert rule kind of the same name. A funding rule fires at an absolute hourly rate of 0.05 % or more.
+     * @enum {string}
+     */
+    NotifyRuleKind:
+      | 'liquidation'
+      | 'whale_trade'
+      | 'position_change'
+      | 'near_liquidation'
+      | 'hlp_flip'
+      | 'funding';
+    /** @enum {string} */
+    NotifyChannel: 'telegram' | 'discord';
+    /** @description Rule template. Runs as rule `ui-<kind>`. Fields that do not apply to the kind must be null or empty: min_usd applies to liquidation, whale_trade, position_change and near_liquidation; coins to every kind but hlp_flip; max_distance_pct to near_liquidation only. */
+    NotifyRule: {
+      kind: components['schemas']['NotifyRuleKind'];
+      enabled: boolean;
+      min_usd?: number | null;
+      /** @description Empty means every coin. Compared without case. */
+      coins?: string[];
+      /** @description Null means 5. */
+      max_distance_pct?: number | null;
+      /** @default 300 */
+      cooldown_secs: number;
+      /** @description A rule with no configured channel does not run. */
+      channels?: components['schemas']['NotifyChannel'][];
+    };
+    /** @description Secrets are never returned: token_hint and url_hint are the last 4 characters. */
+    NotifyConfig: {
+      editable: boolean;
+      /** @enum {string|null} */
+      reason: null | 'admin_required' | 'persistence_required';
+      telegram: {
+        configured: boolean;
+        bot_username: string | null;
+        chat_id: string | null;
+        token_hint: string | null;
+      };
+      discord: {
+        configured: boolean;
+        mention_user_id: string | null;
+        url_hint: string | null;
+      };
+      rules: components['schemas']['NotifyRule'][];
+    };
+    /** @description Notification settings managed from the terminal (`$HLDL_DATA_DIR/notify.json`). */
+    NotifyStatus: {
+      /** @description True when `HLDL_DATA_DIR` is set. */
+      enabled: boolean;
+      /**
+       * @description error: the file could not be loaded at startup; it is left untouched and writes return 409 until it is fixed or removed and the server restarts.
+       * @enum {string|null}
+       */
+      store: null | 'missing' | 'ok' | 'error';
+      /** @description Why the file was not loaded; never holds a secret. */
+      error: string | null;
+      telegram: boolean;
+      discord: boolean;
+      rules: number;
+    };
+    /** @description One headline from an RSS 2.0 or Atom feed. */
+    NewsItem: {
+      /** @description Stable 16-hex-digit hash of `url`. */
+      id: string;
+      /** @description Feed name from HLDL_NEWS_FEEDS or the defaults. */
+      source: string;
+      /** @enum {string} */
+      category: 'crypto' | 'markets';
+      /** @description Plain text: HTML stripped, entities decoded, control and format characters removed, at most 300 characters. */
+      title: string;
+      /**
+       * Format: uri
+       * @description http or https link to the article.
+       */
+      url: string;
+      published: components['schemas']['Millis'];
+      /** @description Plain text, at most 400 characters; null when the feed has none or it repeats the title. */
+      summary: string | null;
+    };
+    NewsSource: {
+      name: string;
+      /** @enum {string} */
+      category: 'crypto' | 'markets';
+      /** @description The last fetch succeeded (HTTP 200 with a valid feed, or 304). */
+      ok: boolean;
+      /** @description Time of the last successful fetch. */
+      last_fetch: components['schemas']['Millis'] | null;
+      /** @description Items from this source held now. */
+      items: number;
+    };
+    /** @description A post from the X API v2 recent search, with metrics as of the last poll. */
+    XPost: {
+      id: string;
+      /** @description Display name, plain text. */
+      author: string;
+      handle: string;
+      /** @description Plain text on one line, at most 600 characters. */
+      text: string;
+      /** Format: uri */
+      url: string;
+      created: components['schemas']['Millis'];
+      likes: number;
+      reposts: number;
+      replies: number;
+      quotes: number;
+      /** @description Impressions when X reports them. */
+      views: number | null;
+      /** @description likes + reposts + replies + quotes + floor(views / 100). */
+      engagement: number;
+    };
+    ProfileRow: {
+      /** @description Low edge of the bucket. */
+      price: number;
+      buy_usd: number;
+      sell_usd: number;
+    };
   };
   responses: {
     /** @description Invalid parameter. code is one of the invalid_* codes, time_range_too_large or window_required. */
@@ -2271,6 +2595,24 @@ export interface components {
     };
     /** @description code is upstream_timeout (upstream did not answer) or timeout (request took longer than 30 s). */
     GatewayTimeout: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        'application/json': components['schemas']['Error'];
+      };
+    };
+    /** @description code admin_required: the endpoint needs a key listed in `HLDL_ADMIN_KEY_HASHES`. */
+    Forbidden: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        'application/json': components['schemas']['Error'];
+      };
+    };
+    /** @description code persistence_required (no `HLDL_DATA_DIR`, or `notify.json` could not be loaded at startup), not_configured (test of a channel that is not set up), telegram_webhook_active or telegram_conflict (discovery). */
+    Conflict: {
       headers: {
         [name: string]: unknown;
       };
@@ -4574,6 +4916,7 @@ export interface operations {
             hl_budget_per_min: number;
             open_streams: number;
             persistence: components['schemas']['Persistence'];
+            notify: components['schemas']['NotifyStatus'];
           };
         };
       };
@@ -4589,7 +4932,15 @@ export interface operations {
       query?: {
         /** @description Topics to subscribe to, comma-separated. */
         topics?: (
-          'liquidations' | 'whales' | 'poly' | 'large_trades' | 'positions' | 'hlp' | 'mids'
+          | 'liquidations'
+          | 'whales'
+          | 'poly'
+          | 'large_trades'
+          | 'positions'
+          | 'hlp'
+          | 'mids'
+          | 'news'
+          | 'x'
         )[];
       };
       header?: never;
@@ -5156,6 +5507,272 @@ export interface operations {
       504: components['responses']['GatewayTimeout'];
     };
   };
+  getNotifyConfig: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['NotifyConfig'];
+        };
+      };
+      401: components['responses']['Unauthorized'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  discoverTelegramChats: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          bot_token: string;
+        };
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            bot_username: string;
+            chats: {
+              id: string;
+              title: string;
+              /** @enum {string} */
+              type: 'private' | 'group' | 'supergroup' | 'channel';
+            }[];
+          };
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      502: components['responses']['BadGateway'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  setTelegram: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          bot_token?: string;
+          chat_id: string;
+        };
+      };
+    };
+    responses: {
+      /** @description The updated settings */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['NotifyConfig'];
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      502: components['responses']['BadGateway'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  deleteTelegram: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The updated settings */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['NotifyConfig'];
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  setDiscord: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          webhook_url?: string;
+          mention_user_id?: string | null;
+        };
+      };
+    };
+    responses: {
+      /** @description The updated settings */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['NotifyConfig'];
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  deleteDiscord: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The updated settings */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['NotifyConfig'];
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  setNotifyRules: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          rules: components['schemas']['NotifyRule'][];
+        };
+      };
+    };
+    responses: {
+      /** @description The updated settings */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['NotifyConfig'];
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  sendTestNotification: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          channel: components['schemas']['NotifyChannel'];
+        };
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            delivered: boolean;
+            error: string | null;
+          };
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
   getOpenApi: {
     parameters: {
       query?: never;
@@ -5193,6 +5810,145 @@ export interface operations {
       429: components['responses']['TooManyRequests'];
       500: components['responses']['InternalError'];
       503: components['responses']['Unavailable'];
+    };
+  };
+  getNews: {
+    parameters: {
+      query?: {
+        category?: 'crypto' | 'markets' | 'all';
+        limit?: number;
+        /** @description Only items published at or after this time (epoch ms). */
+        since?: components['schemas']['Millis'];
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: components['schemas']['NewsItem'][];
+          };
+        };
+      };
+      /** @description Invalid input. `invalid_param`, `invalid_query`. */
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  getNewsSources: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            sources: components['schemas']['NewsSource'][];
+          };
+        };
+      };
+      401: components['responses']['Unauthorized'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  getXPosts: {
+    parameters: {
+      query?: {
+        limit?: number;
+        sort?: 'engagement' | 'recent';
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            enabled: boolean;
+            /** @enum {string|null} */
+            reason: 'no_token' | 'error' | null;
+            items: components['schemas']['XPost'][];
+          };
+        };
+      };
+      /** @description Invalid input. `invalid_param`, `invalid_query`. */
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  getVolumeProfile: {
+    parameters: {
+      query?: {
+        window?: '15m' | '1h' | '4h' | '24h';
+        buckets?: number;
+      };
+      header?: never;
+      path: {
+        /** @description Coin known to the server: BTC, kPEPE or HIP-3 dex:TICKER. Exact match first, then upper-cased ticker with lower-cased dex. */
+        coin: components['parameters']['CoinPath'];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            coin: components['schemas']['Coin'];
+            /** @enum {string} */
+            window: '15m' | '1h' | '4h' | '24h';
+            /** @description Mark price, or mid when no mark is known. */
+            mark: number | null;
+            bucket_size: number;
+            rows: components['schemas']['ProfileRow'][];
+          };
+        };
+      };
+      /** @description Invalid input. `invalid_coin`, `invalid_window`, `window_not_allowed`, `invalid_param`, `invalid_query`, `invalid_path`. */
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      /** @description Not found. `unknown_coin`. */
+      404: components['responses']['NotFound'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
     };
   };
 }

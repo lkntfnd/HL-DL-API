@@ -16,6 +16,7 @@ export default definePanel({
   kind: 'NEAR',
   mnemonic: 'NEAR',
   title: 'Near liquidation',
+  description: 'Tracked positions closest to their liquidation price.',
   symbolScoped: false,
   topics: [],
   defaultSettings: {

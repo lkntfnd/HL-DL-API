@@ -61,22 +61,37 @@ export function blankWorkspace(id: string, name: string): Workspace {
   };
 }
 
+export function emptyWorkspace(id: string, name: string): Workspace {
+  return { id, name, root: null, panels: {}, links: emptyLinks(), focused: null };
+}
+
+/** What a new workspace starts from: a preset, one quote monitor, or nothing (the panel catalog). */
+export type NewTemplate = PresetName | 'blank' | 'custom';
+
 export function createWorkspace(
   list: readonly Workspace[],
-  preset: PresetName | null,
+  template: NewTemplate,
   stamp: number,
 ): Outcome<{ workspaces: Workspace[]; workspace: Workspace }> {
   if (list.length >= MAX_WORKSPACES) {
     return { ok: false, error: `At most ${MAX_WORKSPACES} workspaces fit; close one first.` };
   }
   const id = freshId(ids(list), stamp);
-  const name = uniqueName(preset ? PRESETS[preset].name : 'Workspace', names(list));
-  const workspace = preset ? presetWorkspace(preset, id, name) : blankWorkspace(id, name);
+  const base =
+    template === 'blank' ? 'Workspace' : template === 'custom' ? 'Custom' : PRESETS[template].name;
+  const name = uniqueName(base, names(list));
+  const workspace =
+    template === 'blank'
+      ? blankWorkspace(id, name)
+      : template === 'custom'
+        ? emptyWorkspace(id, name)
+        : presetWorkspace(template, id, name);
   return { ok: true, workspaces: [...list, workspace], workspace };
 }
 
-export function presetFromWord(word: string): PresetName | null | undefined {
-  if (word.toLowerCase() === 'blank') return null;
+export function templateFromWord(word: string): NewTemplate | undefined {
+  const lower = word.toLowerCase();
+  if (lower === 'blank' || lower === 'custom') return lower;
   return findPreset(word) ?? undefined;
 }
 

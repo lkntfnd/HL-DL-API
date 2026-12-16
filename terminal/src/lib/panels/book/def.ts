@@ -9,6 +9,7 @@ export default definePanel({
   kind: 'BOOK',
   mnemonic: 'BOOK',
   title: 'Order book',
+  description: 'Hyperliquid order book depth around the mid for one coin.',
   symbolScoped: true,
   topics: [],
   defaultSettings: { grouping: '1' } as BookSettings,

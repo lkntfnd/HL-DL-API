@@ -17,6 +17,8 @@ export interface StreamEventMap {
   position_change: S['PositionChange'];
   hlp_flip: S['HlpFlip'];
   mids: { time: number; mids: Record<string, number> };
+  news: S['NewsItem'];
+  x_post: S['XPost'];
   lagged: { skipped: number };
 }
 
@@ -30,6 +32,8 @@ export const TOPIC_OF_EVENT: { readonly [E in StreamEventName]: Topic | null } =
   position_change: 'positions',
   hlp_flip: 'hlp',
   mids: 'mids',
+  news: 'news',
+  x_post: 'x',
   lagged: null,
 };
 

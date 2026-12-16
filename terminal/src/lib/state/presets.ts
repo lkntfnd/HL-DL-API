@@ -3,7 +3,9 @@ import { type LayoutNode, leaf, split } from './layout';
 import { emptyLinks, type LinkColor } from './links';
 import { createPanel, type PanelInstance, type Workspace } from './workspace';
 
-type Slot = [kind: PanelKind, link: LinkColor | null];
+type Slot =
+  | [kind: PanelKind, link: LinkColor | null]
+  | [kind: PanelKind, link: LinkColor | null, settings: Record<string, unknown>];
 
 interface PresetSpec {
   name: string;
@@ -100,6 +102,17 @@ export const PRESETS = {
         [0.56, 0.22, 0.22],
       ),
   },
+  news: {
+    name: 'News',
+    short: 'NWS',
+    slots: [
+      ['NEWS', null, { category: 'crypto' }],
+      ['NEWS', null, { category: 'markets' }],
+      ['XFEED', null],
+    ],
+    layout: (ids) =>
+      split('row', [split('col', [at(ids, 0), at(ids, 1)], [0.55, 0.45]), at(ids, 2)], [0.6, 0.4]),
+  },
 } satisfies Record<string, PresetSpec>;
 
 export type PresetName = keyof typeof PRESETS;
@@ -109,10 +122,13 @@ export function presetWorkspace(preset: PresetName, id: string, name?: string): 
   const spec: PresetSpec = PRESETS[preset];
   const ids = spec.slots.map((_, i) => `p${i + 1}`);
   const panels: Record<string, PanelInstance> = {};
-  spec.slots.forEach(([kind, link], i) => {
+  spec.slots.forEach(([kind, link, settings], i) => {
     const panelId = ids[i]!;
     const symbol = link === null && panelDef(kind).symbolScoped ? 'BTC' : null;
-    panels[panelId] = createPanel(kind, panelId, link, symbol);
+    const panel = createPanel(kind, panelId, link, symbol);
+    panels[panelId] = settings
+      ? ({ ...panel, settings: { ...panel.settings, ...settings } } as PanelInstance)
+      : panel;
   });
   const links = emptyLinks();
   links.amber = 'BTC';

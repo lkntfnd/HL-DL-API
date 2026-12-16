@@ -10,6 +10,7 @@ export default definePanel({
   kind: 'ALERTS',
   mnemonic: 'ALERTS',
   title: 'Alerts',
+  description: 'Alert rules from the server and the alerts they fired.',
   symbolScoped: false,
   topics: [],
   defaultSettings: { tab: 'recent' } as AlertsSettings,

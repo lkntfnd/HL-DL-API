@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { buildLadder, levelsQuery } from './bands';
+import {
+  bandAt,
+  bandIndexAt,
+  buildLadder,
+  cumulativeLabel,
+  describeBand,
+  levelsQuery,
+} from './bands';
 import { bandAlpha, heatScale } from './heat';
 
 describe('levels query rounding', () => {
@@ -55,6 +62,59 @@ describe('liquidation ladder', () => {
     ]);
     expect(ladder.maxCum).toBe(2300);
     expect(ladder.maxBandUsd).toBe(2000);
+  });
+});
+
+describe('band lookup', () => {
+  const level = (low: number, long: number, short: number) => ({
+    price_low: low,
+    price_high: low + 0.5,
+    long_usd: long,
+    short_usd: short,
+    positions: 2,
+  });
+  const ladder = buildLadder(100, 0.5, 2, [
+    level(98.5, 1000, 0),
+    level(99.5, 500, 0),
+    level(100.5, 0, 2000),
+    level(101.5, 0, 300),
+  ]);
+
+  it.each([
+    [98, 0],
+    [98.49, 0],
+    [98.5, 1],
+    [99.7, 3],
+    [100.75, 5],
+    [101.99, 7],
+    [102, -1],
+    [97.9, -1],
+    [Number.NaN, -1],
+  ])('price %s is in band %s', (p, index) => {
+    expect(bandIndexAt(ladder, p)).toBe(index);
+  });
+
+  it('reads the band under the price with its cumulative sum from the mark', () => {
+    expect(bandAt(ladder, 98.7)).toEqual({
+      low: 98.5,
+      high: 99,
+      longUsd: 1000,
+      shortUsd: 0,
+      positions: 2,
+      side: 'below',
+      cum: 1500,
+    });
+    expect(bandAt(ladder, 101.7)?.cum).toBe(2300);
+    expect(bandAt(ladder, 103)).toBeNull();
+  });
+
+  it('describes a band in words for the readout and screen readers', () => {
+    const fmt = { price: (v: number) => v.toFixed(1), usd: (v: number) => `$${v}` };
+    expect(describeBand(bandAt(ladder, 100.7)!, fmt)).toBe(
+      '100.5 to 101.0: longs $0, shorts $2000, 2 positions. $2000 of shorts liquidate between the mark and here.',
+    );
+    expect(cumulativeLabel(bandAt(ladder, 99)!)).toBe('LONGS TO HERE');
+    expect(cumulativeLabel(bandAt(ladder, 101)!)).toBe('SHORTS TO HERE');
   });
 });
 

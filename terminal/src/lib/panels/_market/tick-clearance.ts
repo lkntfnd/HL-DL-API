@@ -33,12 +33,16 @@ export class TickClearance implements ISeriesPrimitive<Time> {
   #prices: readonly number[] = [];
   #series: ISeriesApi<SeriesType> | null = null;
   #chart: IChartApi | null = null;
-  readonly #background: string;
+  #background: string;
   readonly #renderer: IPrimitivePaneRenderer = { draw: (target) => this.#draw(target) };
   readonly #views: readonly IPrimitivePaneView[] = [{ renderer: () => this.#renderer }];
 
   constructor(background: string) {
     this.#background = background;
+  }
+
+  setBackground(color: string): void {
+    this.#background = color;
   }
 
   /** The series' `priceFormat.tickmarksFormatter`: records which prices the axis labels. */

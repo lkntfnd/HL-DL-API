@@ -17,6 +17,7 @@ export default definePanel({
   kind: 'OI',
   mnemonic: 'OI',
   title: 'Open interest',
+  description: 'Open interest history and the largest open interest changes across coins.',
   symbolScoped: true,
   allCoinsWithoutSymbol: true,
   topics: [],

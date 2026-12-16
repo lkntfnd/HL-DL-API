@@ -12,7 +12,8 @@
     type SeriesType,
     type UTCTimestamp,
   } from 'lightweight-charts';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import { theme } from '../../theme/theme.svelte';
   import { utcDateTime } from '../../format';
   import { TickClearance } from '../_market/tick-clearance';
   import { summarize, toSeries, type ChartPane } from './chart';
@@ -68,10 +69,9 @@
     chart.panes().forEach((pane, i) => pane.setStretchFactor(current[i]?.weight ?? 1));
   }
 
-  onMount(() => {
-    if (!host) return;
+  function options() {
     const rule = token('--rule');
-    chart = createChart(host, {
+    return {
       autoSize: true,
       layout: {
         background: { type: ColorType.Solid, color: token('--panel') },
@@ -101,7 +101,12 @@
         },
       },
       handleScale: { axisPressedMouseMove: false },
-    });
+    };
+  }
+
+  onMount(() => {
+    if (!host) return;
+    chart = createChart(host, options());
     const onMove = (param: MouseEventParams) => {
       if (param.time === undefined) {
         hover = null;
@@ -137,6 +142,16 @@
     }
     data.forEach((d, i) => series[i]?.setData(d));
     if (rebuilt) chart.timeScale().fitContent();
+  });
+
+  $effect(() => {
+    if (theme.revision === 0) return;
+    untrack(() => {
+      if (!chart) return;
+      chart.applyOptions(options());
+      build(panes);
+      panes.forEach((p, i) => series[i]?.setData(toSeries(p.points)));
+    });
   });
 
   const latest = $derived(

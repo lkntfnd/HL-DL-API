@@ -32,9 +32,14 @@ describe('parseCommand', () => {
     ['CLOSE', { type: 'close' }],
     ['close ws', { type: 'close-workspace' }],
     ['CLOSE WORKSPACE', { type: 'close-workspace' }],
-    ['NEW', { type: 'new', preset: null }],
-    ['new blank', { type: 'new', preset: null }],
-    ['new whales', { type: 'new', preset: 'whales' }],
+    ['NEW', { type: 'new', template: 'blank' }],
+    ['new blank', { type: 'new', template: 'blank' }],
+    ['new custom', { type: 'new', template: 'custom' }],
+    ['new whales', { type: 'new', template: 'whales' }],
+    ['SETTINGS', { type: 'settings' }],
+    ['add liq', { type: 'add', kind: 'LIQ' }],
+    ['ADD', { type: 'catalog', query: '' }],
+    ['ADD order book', { type: 'catalog', query: 'order book' }],
     ['RENAME  My   Desk ', { type: 'rename', name: 'My Desk' }],
     ['UNDO', { type: 'undo' }],
     ['EXPORT', { type: 'export', all: false }],
@@ -60,7 +65,11 @@ describe('parseCommand', () => {
     ['LINK teal', 'teal is not a link colour. Use AMBER, CYAN, MAGENTA, LIME or NONE.'],
     ['WALLET 0x123', 'A wallet address is 0x followed by 40 hex characters.'],
     ['CLOSE now', 'Use CLOSE for the panel or CLOSE WS for the workspace.'],
-    ['NEW nope', 'Use NEW BLANK or NEW with a preset: Overview, Liquidations, Whales or Scalper.'],
+    [
+      'NEW nope',
+      'Use NEW BLANK, NEW CUSTOM or NEW with a preset: Overview, Liquidations, Whales or Scalper.',
+    ],
+    ['SETTINGS now', 'SETTINGS takes no arguments.'],
     ['RENAME', 'Name the workspace: RENAME <name>.'],
     ['EXPORT some', 'Use EXPORT for this workspace or EXPORT ALL.'],
     ['IMPORT now', 'IMPORT takes no arguments.'],
@@ -117,7 +126,15 @@ describe('complete', () => {
     expect(labels('LINK ')).toEqual(['AMBER', 'CYAN', 'MAGENTA', 'LIME', 'NONE']);
     expect(labels('split ')).toEqual(['H', 'V']);
     expect(labels('LAYOUT wh')).toEqual(['Whales']);
-    expect(labels('NEW ')).toEqual(['BLANK', 'Overview', 'Liquidations', 'Whales', 'Scalper']);
+    expect(labels('NEW ')).toEqual([
+      'BLANK',
+      'CUSTOM',
+      'Overview',
+      'Liquidations',
+      'Whales',
+      'Scalper',
+      'News',
+    ]);
     expect(labels('new sc')).toEqual(['Scalper']);
     expect(labels('CLOSE ')).toEqual(['WS']);
     expect(labels('export ')).toEqual(['ALL']);

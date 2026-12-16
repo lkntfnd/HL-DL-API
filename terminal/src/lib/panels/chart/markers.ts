@@ -1,7 +1,8 @@
 import type { SeriesMarkerPrice, UTCTimestamp } from 'lightweight-charts';
 import { signedUsd, usd } from '../../format';
 
-export type ChartEvent =
+// The fields a marker needs; chart prints carry more (see prints.ts).
+export type MarkerEvent =
   | { kind: 'liq'; side: 'long' | 'short'; notional: number; time: number }
   | { kind: 'whale'; side: 'buy' | 'sell'; notional: number; time: number };
 
@@ -83,7 +84,7 @@ export function markerPx(spacing: number, size: number): number {
 
 // One marker per bar and side; crowded smaller prints stay in the readout, and markers clear every candle they span.
 export function buildMarkers(
-  events: Iterable<ChartEvent>,
+  events: Iterable<MarkerEvent>,
   intervalMs: number,
   bars: readonly Bar[],
   colors: Record<Tone, string>,

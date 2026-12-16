@@ -38,7 +38,7 @@ export class LiqMapPrimitive implements ISeriesPrimitive<Time> {
   #bands: readonly HeatBand[] = [];
   #series: ISeriesApi<SeriesType> | null = null;
   #requestUpdate: (() => void) | null = null;
-  readonly #fills: readonly string[];
+  #fills: readonly string[];
   readonly #clipTop: number;
   readonly #renderer: IPrimitivePaneRenderer = { draw: (target) => this.#draw(target) };
   readonly #views: readonly IPrimitivePaneView[] = [
@@ -62,6 +62,11 @@ export class LiqMapPrimitive implements ISeriesPrimitive<Time> {
 
   paneViews(): readonly IPrimitivePaneView[] {
     return this.#views;
+  }
+
+  setFills(fills: readonly string[]): void {
+    this.#fills = fills;
+    this.#requestUpdate?.();
   }
 
   setBands(bands: readonly HeatBand[]): void {

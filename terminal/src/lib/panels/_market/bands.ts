@@ -92,3 +92,26 @@ export function buildLadder(
   }
   return { mark, bandPct, rangePct, bands, maxCum: Math.max(longs, shorts), maxBandUsd };
 }
+
+// Bands are contiguous and equal-width, so the band under a price is one division away.
+export function bandIndexAt(ladder: Ladder, price: number): number {
+  const first = ladder.bands[0];
+  if (!first || !Number.isFinite(price)) return -1;
+  const index = Math.floor((price - first.low) / (first.high - first.low));
+  return index >= 0 && index < ladder.bands.length ? index : -1;
+}
+
+export function bandAt(ladder: Ladder, price: number): Band | null {
+  return ladder.bands[bandIndexAt(ladder, price)] ?? null;
+}
+
+export function cumulativeLabel(band: Band): string {
+  return band.side === 'below' ? 'LONGS TO HERE' : 'SHORTS TO HERE';
+}
+
+type Fmt = (value: number) => string;
+
+export function describeBand(band: Band, format: { price: Fmt; usd: Fmt }): string {
+  const what = band.side === 'below' ? 'longs' : 'shorts';
+  return `${format.price(band.low)} to ${format.price(band.high)}: longs ${format.usd(band.longUsd)}, shorts ${format.usd(band.shortUsd)}, ${band.positions} positions. ${format.usd(band.cum)} of ${what} liquidate between the mark and here.`;
+}

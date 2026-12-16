@@ -60,6 +60,8 @@ export interface PanelDef<K extends string, S extends Settings> {
   kind: K;
   mnemonic: string;
   title: string;
+  /** One line for the add-panel catalog. */
+  description?: string;
   symbolScoped: boolean;
   allCoinsWithoutSymbol?: boolean;
   topics: readonly Topic[];

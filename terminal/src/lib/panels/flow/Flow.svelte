@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { useResource } from '../../data/resource.svelte';
+  import { theme } from '../../theme/theme.svelte';
   import { signedPercent, signedUsd, usd, utcDateTime } from '../../format';
   import type { PanelInstance } from '../../state/workspace';
   import { workspaces } from '../../state/workspaces.svelte';
@@ -63,6 +65,9 @@
   }
 
   $effect(() => chart?.setPoints(points));
+  $effect(() => {
+    if (theme.revision > 0) untrack(() => chart)?.retheme();
+  });
 
   const body = $derived.by((): BodyState => {
     if (symbol === null) return { kind: 'no-symbol' };

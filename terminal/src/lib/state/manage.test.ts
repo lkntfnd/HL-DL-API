@@ -11,13 +11,16 @@ import {
   removeWorkspace,
   renameWorkspace,
   restoreWorkspace,
+  templateFromWord,
   uniqueName,
   validateName,
 } from './manage';
-import { defaultWorkspaces, presetWorkspace } from './presets';
+import { presetWorkspace } from './presets';
 import { parseWorkspace, type Workspace } from './workspace';
 
-const list = (): Workspace[] => defaultWorkspaces();
+// A fixed four-workspace fixture, so adding a preset to the defaults does not rewrite these tests.
+const list = (): Workspace[] =>
+  (['overview', 'liquidations', 'whales', 'scalper'] as const).map((p) => presetWorkspace(p, p));
 const idsOf = (l: readonly Workspace[]) => l.map((w) => w.id);
 const namesOf = (l: readonly Workspace[]) => l.map((w) => w.name);
 
@@ -81,20 +84,44 @@ describe('create', () => {
   });
 
   it('adds a blank workspace with one quote monitor', () => {
-    const made = createWorkspace(list(), null, 1_000);
+    const made = createWorkspace(list(), 'blank', 1_000);
     expect(made.ok && made.workspace.name).toBe('Workspace');
     expect(made.ok && Object.values(made.workspace.panels).map((p) => p.kind)).toEqual(['WATCH']);
     expect(made.ok && made.workspace.root).toEqual({ type: 'leaf', panelId: 'p1' });
   });
 
+  it('adds an empty custom workspace that exports and imports intact', () => {
+    const made = createWorkspace(list(), 'custom', 1_000);
+    expect(made.ok && made.workspace).toEqual({
+      id: 'ws-rs',
+      name: 'Custom',
+      root: null,
+      panels: {},
+      links: { amber: null, cyan: null, magenta: null, lime: null },
+      focused: null,
+    });
+    if (!made.ok) return;
+    const parsed = parseImport(JSON.stringify(buildExport([made.workspace])));
+    expect(parsed.ok && parsed.workspaces[0]).toEqual(made.workspace);
+  });
+
+  it.each([
+    ['blank', 'blank'],
+    ['CUSTOM', 'custom'],
+    ['Scalper', 'scalper'],
+    ['nope', undefined],
+  ])('reads NEW %s as %s', (word, template) => {
+    expect(templateFromWord(word)).toBe(template);
+  });
+
   it('stops at 12 workspaces', () => {
     let l = list();
     for (let i = 0; i < 8; i++) {
-      const made = createWorkspace(l, null, i);
+      const made = createWorkspace(l, 'blank', i);
       if (made.ok) l = made.workspaces;
     }
     expect(l.length).toBe(12);
-    expect(createWorkspace(l, null, 99)).toEqual({
+    expect(createWorkspace(l, 'blank', 99)).toEqual({
       ok: false,
       error: 'At most 12 workspaces fit; close one first.',
     });

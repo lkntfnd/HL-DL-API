@@ -28,6 +28,7 @@ export default definePanel({
   kind: 'POS',
   mnemonic: 'POS',
   title: 'Whale positions',
+  description: 'Largest open positions of tracked wallets, longs and shorts.',
   symbolScoped: true,
   allCoinsWithoutSymbol: true,
   topics: ['positions'],

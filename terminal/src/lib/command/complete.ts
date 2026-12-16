@@ -52,9 +52,11 @@ function candidatesFor(previous: string[], ctx: CompleteContext): Candidate[] {
       detail: label === 'NONE' ? 'unlink' : 'link group',
     }));
   }
+  if (head === 'ADD') return functions(false);
   if (head === 'NEW') {
     return [
       { label: 'BLANK', detail: 'one quote monitor' },
+      { label: 'CUSTOM', detail: 'empty, pick panels' },
       ...PRESET_NAMES.map((p) => ({ label: PRESETS[p].name, detail: 'preset' })),
     ];
   }

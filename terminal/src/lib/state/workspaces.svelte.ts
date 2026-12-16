@@ -12,10 +12,12 @@ import {
   removeWorkspace,
   renameWorkspace,
   restoreWorkspace,
+  type NewTemplate,
   type Removed,
 } from './manage';
-import { defaultWorkspaces, findPreset, type PresetName } from './presets';
+import { defaultWorkspaces, findPreset } from './presets';
 import {
+  addPanel,
   closePanel,
   focusPanel,
   moveFocus,
@@ -106,25 +108,32 @@ class WorkspaceStore {
   }
 
   split(dir: SplitDir, panelId = this.active.focused): void {
-    this.#update((ws) => splitPanel(ws, panelId, dir));
+    if (panelId !== null) this.#update((ws) => splitPanel(ws, panelId, dir));
   }
 
+  /** Closing the last panel leaves an empty workspace that shows the panel catalog. */
   close(panelId = this.active.focused): boolean {
     const before = this.active;
-    this.#update((ws) => closePanel(ws, panelId));
+    if (panelId !== null) this.#update((ws) => closePanel(ws, panelId));
     return this.active !== before;
   }
 
+  addPanel(kind: PanelKind, dir: SplitDir): void {
+    this.#update((ws) => addPanel(ws, kind, dir));
+  }
+
+  /** Switches the focused panel to `kind`; in an empty workspace it adds the panel instead. */
   setKind(kind: PanelKind, panelId = this.active.focused): void {
-    this.#update((ws) => setKind(ws, panelId, kind));
+    if (panelId === null) this.addPanel(kind, 'row');
+    else this.#update((ws) => setKind(ws, panelId, kind));
   }
 
   setSymbol(symbol: string | null, panelId = this.active.focused): void {
-    this.#update((ws) => setSymbol(ws, panelId, symbol));
+    if (panelId !== null) this.#update((ws) => setSymbol(ws, panelId, symbol));
   }
 
   setLink(link: LinkColor | null, panelId = this.active.focused): void {
-    this.#update((ws) => setLink(ws, panelId, link));
+    if (panelId !== null) this.#update((ws) => setLink(ws, panelId, link));
   }
 
   updateSettings(panelId: string, patch: Readonly<Record<string, SettingValue>>): void {
@@ -156,14 +165,21 @@ class WorkspaceStore {
     return this.create(preset);
   }
 
-  /** Adds a workspace from a preset, or a blank one with a single quote monitor. */
-  create(preset: PresetName | null): string | null {
-    const made = createWorkspace(this.workspaces, preset, Date.now());
+  create(template: NewTemplate): string | null {
+    const made = createWorkspace(this.workspaces, template, Date.now());
     if (!made.ok) return made.error;
     this.workspaces = made.workspaces;
     this.activate(made.workspace.id);
     this.#save();
     return null;
+  }
+
+  /** Replaces every workspace with the presets. */
+  resetToPresets(): void {
+    this.#clearUndo();
+    this.workspaces = defaultWorkspaces();
+    this.activeId = this.workspaces[0]!.id;
+    this.#save();
   }
 
   rename(id: string, raw: string): string | null {

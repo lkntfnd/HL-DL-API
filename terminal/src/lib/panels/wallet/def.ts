@@ -8,6 +8,7 @@ export default definePanel({
   kind: 'WALLET',
   mnemonic: 'WALLET',
   title: 'Wallet inspector',
+  description: 'Positions, orders, fills and flow of one wallet.',
   symbolScoped: false,
   topics: [],
   defaultSettings: { address: '' } as WalletSettings,

@@ -1,17 +1,19 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { PRESET_NAMES, PRESETS, type PresetName } from '../state/presets';
+  import type { NewTemplate } from '../state/manage';
+  import { PRESET_NAMES, PRESETS } from '../state/presets';
   import Icon from '../ui/Icon.svelte';
 
   interface Props {
-    onpick: (preset: PresetName | null) => void;
+    onpick: (template: NewTemplate) => void;
   }
 
   let { onpick }: Props = $props();
 
-  const items: { preset: PresetName | null; label: string; detail: string }[] = [
-    ...PRESET_NAMES.map((p) => ({ preset: p, label: PRESETS[p].name, detail: 'preset' })),
-    { preset: null, label: 'Blank', detail: 'one quote monitor' },
+  const items: { template: NewTemplate; label: string; detail: string }[] = [
+    ...PRESET_NAMES.map((p) => ({ template: p, label: PRESETS[p].name, detail: 'preset' })),
+    { template: 'blank', label: 'Blank', detail: 'one quote monitor' },
+    { template: 'custom', label: 'Custom', detail: 'empty, pick panels' },
   ];
 
   let open = $state(false);
@@ -33,9 +35,9 @@
     if (returnFocus) trigger?.focus();
   }
 
-  function pick(preset: PresetName | null) {
+  function pick(template: NewTemplate) {
     hide(true);
-    onpick(preset);
+    onpick(template);
   }
 
   function onTriggerKey(e: KeyboardEvent) {
@@ -96,7 +98,7 @@
       onkeydown={onMenuKey}
     >
       {#each items as item (item.label)}
-        <button type="button" role="menuitem" tabindex="-1" onclick={() => pick(item.preset)}>
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => pick(item.template)}>
           <span class="label">{item.label}</span>
           <span class="detail">{item.detail}</span>
         </button>

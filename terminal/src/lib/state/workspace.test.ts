@@ -3,6 +3,7 @@ import { checkRegistry } from '../panels/registry';
 import { leaf, split } from './layout';
 import { defaultWorkspaces, findPreset, presetWorkspace, shortName } from './presets';
 import {
+  addPanel,
   closePanel,
   createPanel,
   effectiveSymbol,
@@ -73,7 +74,46 @@ describe('workspace operations', () => {
     expect(ws.root).toEqual(leaf('p1'));
     expect(ws.focused).toBe('p1');
     expect(Object.keys(ws.panels)).toEqual(['p1']);
-    expect(closePanel(ws, 'p1')).toBe(ws);
+  });
+
+  it('closing the last panel leaves an empty workspace', () => {
+    const one = closePanel(sample(), 'p2');
+    expect(closePanel(one, 'p1')).toEqual({ ...one, root: null, panels: {}, focused: null });
+  });
+
+  it('fills an empty workspace with the first added panel and links coin panels', () => {
+    const empty: Workspace = {
+      ...sample(),
+      root: null,
+      panels: {},
+      focused: null,
+      links: { amber: null, cyan: null, magenta: null, lime: null },
+    };
+    const ws = addPanel(empty, 'CHART', 'row');
+    expect(ws.root).toEqual(leaf('p1'));
+    expect(ws.focused).toBe('p1');
+    expect(ws.panels['p1']).toMatchObject({ kind: 'CHART', link: 'amber', symbol: null });
+    expect(ws.links.amber).toBe('BTC');
+    const two = addPanel(ws, 'LIQ', 'col');
+    expect(two.root).toEqual(split('col', [leaf('p1'), leaf('p2')]));
+    expect(two.focused).toBe('p2');
+    expect(two.panels['p2']).toMatchObject({ kind: 'LIQ', link: 'amber' });
+  });
+
+  it('adds a panel that shows every coin without a link', () => {
+    const ws = addPanel(sample(), 'HLP', 'row');
+    expect(ws.panels['p3']).toMatchObject({ kind: 'HLP', link: null, symbol: null });
+    expect(addPanel(sample(), 'POS', 'row').panels['p3']).toMatchObject({
+      link: null,
+      symbol: null,
+    });
+    expect(ws.root).toEqual(split('row', [leaf('p1'), leaf('p3'), leaf('p2')], [0.25, 0.25, 0.5]));
+  });
+
+  it('leaves an empty workspace unchanged by focus moves, splits and resizes', () => {
+    const empty: Workspace = { ...sample(), root: null, panels: {}, focused: null };
+    expect(moveFocus(empty, 'right')).toBe(empty);
+    expect(splitPanel(empty, 'p1', 'row')).toBe(empty);
   });
 
   it('replaces the kind and resets settings to the new kind defaults', () => {
@@ -193,9 +233,48 @@ describe('persistence boundary', () => {
   });
 });
 
+describe('empty workspaces in storage', () => {
+  it('round-trips a workspace without panels', () => {
+    const raw = {
+      version: 1,
+      activeId: 'c',
+      workspaces: [
+        {
+          id: 'c',
+          name: 'Custom',
+          root: null,
+          panels: {},
+          links: { amber: 'ETH' },
+          focused: null,
+        },
+      ],
+    };
+    expect(parsePersisted(JSON.parse(JSON.stringify(raw)))?.workspaces[0]).toEqual({
+      id: 'c',
+      name: 'Custom',
+      root: null,
+      panels: {},
+      links: { amber: 'ETH', cyan: null, magenta: null, lime: null },
+      focused: null,
+    });
+  });
+
+  it('still rejects a workspace whose root is missing or malformed', () => {
+    const base = { id: 'c', name: 'Custom', panels: {}, focused: null };
+    expect(parsePersisted({ version: 1, workspaces: [base] })).toBeNull();
+    expect(parsePersisted({ version: 1, workspaces: [{ ...base, root: 'leaf' }] })).toBeNull();
+  });
+});
+
 describe('presets', () => {
   it('gives each workspace a three-letter tab label', () => {
-    expect(defaultWorkspaces().map((w) => shortName(w.name))).toEqual(['OVR', 'LIQ', 'WHL', 'SCP']);
+    expect(defaultWorkspaces().map((w) => shortName(w.name))).toEqual([
+      'OVR',
+      'LIQ',
+      'WHL',
+      'SCP',
+      'NWS',
+    ]);
     expect(shortName('my desk')).toBe('MYD');
   });
 

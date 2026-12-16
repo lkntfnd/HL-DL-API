@@ -13,6 +13,7 @@ export default definePanel({
   kind: 'WATCH',
   mnemonic: 'WATCH',
   title: 'Quote monitor',
+  description: 'Mid, change, funding, open interest and volume for every market.',
   symbolScoped: false,
   topics: ['mids'],
   defaultSettings: { market: 'all', sortKey: 'volume', sortDir: 'desc' } as WatchSettings,

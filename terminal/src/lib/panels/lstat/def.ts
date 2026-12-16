@@ -13,6 +13,7 @@ export default definePanel({
   kind: 'LSTAT',
   mnemonic: 'LSTAT',
   title: 'Liquidation totals',
+  description: 'Liquidated USD per window and venue, longs against shorts.',
   symbolScoped: false,
   topics: [],
   defaultSettings: { measure: 'total', window: '1h' } as LstatSettings,

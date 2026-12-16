@@ -1,11 +1,12 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { dropIndex, NAME_MAX } from '../state/manage';
-  import { shortName, type PresetName } from '../state/presets';
+  import { dropIndex, NAME_MAX, type NewTemplate } from '../state/manage';
+  import { shortName } from '../state/presets';
   import { workspaces } from '../state/workspaces.svelte';
   import { fit } from '../ui/fit';
   import Icon from '../ui/Icon.svelte';
   import NewWorkspaceMenu from './NewWorkspaceMenu.svelte';
+  import { ui } from './ui.svelte';
 
   const DRAG_THRESHOLD = 5;
 
@@ -18,7 +19,18 @@
   let dragStartX = 0;
   let suppressClick = false;
 
+  const SETTINGS_ID = 'settings';
   const tabEl = (id: string) => document.getElementById(`tab-${id}`);
+  const selected = (id: string) => !ui.settingsOpen && id === workspaces.activeId;
+
+  function show(id: string) {
+    if (id === SETTINGS_ID) {
+      ui.openSettings();
+      return;
+    }
+    ui.closeSettings();
+    workspaces.activate(id);
+  }
 
   async function focusTab(id: string) {
     await tick();
@@ -39,7 +51,7 @@
   async function startRename(id: string) {
     const ws = workspaces.workspaces.find((w) => w.id === id);
     if (!ws) return;
-    workspaces.activate(id);
+    show(id);
     draft = ws.name;
     renaming = id;
     await tick();
@@ -90,31 +102,37 @@
     await focusTab(id);
   }
 
+  /** Arrow keys move across the workspace tabs and the Settings tab after them. */
   function onTabKey(e: KeyboardEvent, index: number) {
-    const list = workspaces.workspaces;
-    const ws = list[index];
-    if (!ws) return;
-    if (e.key === 'F2') {
+    const ids = [...workspaces.workspaces.map((w) => w.id), SETTINGS_ID];
+    const id = ids[index];
+    if (id === undefined) return;
+    if (id !== SETTINGS_ID && e.key === 'F2') {
       e.preventDefault();
-      void startRename(ws.id);
+      void startRename(id);
       return;
     }
-    if (e.altKey && e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    if (
+      id !== SETTINGS_ID &&
+      e.altKey &&
+      e.shiftKey &&
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+    ) {
       e.preventDefault();
-      void reorder(ws.id, index + (e.key === 'ArrowRight' ? 1 : -1));
+      void reorder(id, index + (e.key === 'ArrowRight' ? 1 : -1));
       return;
     }
     let next: number | null = null;
-    if (e.key === 'ArrowRight') next = (index + 1) % list.length;
-    else if (e.key === 'ArrowLeft') next = (index - 1 + list.length) % list.length;
+    if (e.key === 'ArrowRight') next = (index + 1) % ids.length;
+    else if (e.key === 'ArrowLeft') next = (index - 1 + ids.length) % ids.length;
     else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = list.length - 1;
+    else if (e.key === 'End') next = ids.length - 1;
     if (next === null) return;
     e.preventDefault();
-    const target = list[next];
-    if (!target) return;
-    workspaces.activate(target.id);
-    tabEl(target.id)?.focus();
+    const target = ids[next];
+    if (target === undefined) return;
+    show(target);
+    tabEl(target)?.focus();
   }
 
   function onPointerDown(e: PointerEvent, id: string, index: number) {
@@ -161,84 +179,130 @@
     if (hadFocus) await focusTab(workspaces.activeId);
   }
 
-  async function create(preset: PresetName | null) {
-    const problem = workspaces.create(preset);
+  async function create(template: NewTemplate) {
+    const problem = workspaces.create(template);
     if (problem) {
       workspaces.say(problem);
       return;
     }
-    await focusTab(workspaces.activeId);
+    ui.closeSettings();
+    if (template !== 'custom') {
+      await focusTab(workspaces.activeId);
+      return;
+    }
+    await tick();
+    ui.focusPanel(null);
+  }
+
+  function openCatalog() {
+    ui.closeSettings();
+    ui.catalog = { query: '' };
   }
 </script>
 
 <div class="tabbar">
-  <div class="tabs" role="tablist" aria-label="Workspaces" bind:this={tabRow} {@attach fit}>
-    {#each workspaces.workspaces as ws, i (ws.id)}
-      <div
-        class="tab"
-        role="presentation"
-        data-active={ws.id === workspaces.activeId ? '' : undefined}
-        data-dragging={drag?.active && drag.id === ws.id ? '' : undefined}
-        data-drop={dropSide(i)}
-      >
-        {#if renaming === ws.id}
-          <input
-            class="rename"
-            type="text"
-            aria-label="Workspace name"
-            maxlength={NAME_MAX}
-            size={Math.max(8, draft.length + 1)}
-            autocomplete="off"
-            spellcheck="false"
-            bind:this={renameInput}
-            bind:value={draft}
-            onkeydown={(e) => onRenameKey(e, ws.id)}
-            onblur={() => onRenameBlur(ws.id)}
-          />
-        {:else}
-          <button
-            type="button"
-            role="tab"
-            id="tab-{ws.id}"
-            aria-selected={ws.id === workspaces.activeId}
-            aria-controls="workspace"
-            aria-label={ws.name}
-            aria-keyshortcuts="F2 Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"
-            title="{ws.name}. F2 renames. Alt+Shift+Left or Right moves."
-            tabindex={ws.id === workspaces.activeId ? 0 : -1}
-            onclick={() => {
-              if (!suppressClick) workspaces.activate(ws.id);
-            }}
-            ondblclick={() => void startRename(ws.id)}
-            onkeydown={(e) => onTabKey(e, i)}
-            onpointerdown={(e) => onPointerDown(e, ws.id, i)}
-            onpointermove={onPointerMove}
-            onpointerup={onPointerUp}
-            onpointercancel={() => (drag = null)}
-          >
-            <span data-fit="1">{ws.name}</span><span data-fit-alt="1">{shortName(ws.name)}</span>
-          </button>
-        {/if}
-        {#if workspaces.workspaces.length > 1 && renaming !== ws.id}
-          <button
-            type="button"
-            class="close"
-            aria-label="Close {ws.name} workspace"
-            tabindex={ws.id === workspaces.activeId ? 0 : -1}
-            onclick={(e) => void closeTab(e, ws.id)}
-          >
-            <Icon name="close" />
-          </button>
-        {/if}
-      </div>
-    {/each}
+  <div class="tablist" role="tablist" aria-label="Workspaces and settings">
+    <div class="tabs" role="presentation" bind:this={tabRow} {@attach fit}>
+      {#each workspaces.workspaces as ws, i (ws.id)}
+        <div
+          class="tab"
+          role="presentation"
+          data-active={selected(ws.id) ? '' : undefined}
+          data-dragging={drag?.active && drag.id === ws.id ? '' : undefined}
+          data-drop={dropSide(i)}
+        >
+          {#if renaming === ws.id}
+            <input
+              class="rename"
+              type="text"
+              aria-label="Workspace name"
+              maxlength={NAME_MAX}
+              size={Math.max(8, draft.length + 1)}
+              autocomplete="off"
+              spellcheck="false"
+              bind:this={renameInput}
+              bind:value={draft}
+              onkeydown={(e) => onRenameKey(e, ws.id)}
+              onblur={() => onRenameBlur(ws.id)}
+            />
+          {:else}
+            <button
+              type="button"
+              role="tab"
+              id="tab-{ws.id}"
+              aria-selected={selected(ws.id)}
+              aria-controls="workspace"
+              aria-label={ws.name}
+              aria-keyshortcuts="F2 Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"
+              title="{ws.name}. F2 renames. Alt+Shift+Left or Right moves."
+              tabindex={selected(ws.id) ? 0 : -1}
+              onclick={() => {
+                if (!suppressClick) show(ws.id);
+              }}
+              ondblclick={() => void startRename(ws.id)}
+              onkeydown={(e) => onTabKey(e, i)}
+              onpointerdown={(e) => onPointerDown(e, ws.id, i)}
+              onpointermove={onPointerMove}
+              onpointerup={onPointerUp}
+              onpointercancel={() => (drag = null)}
+            >
+              <span data-fit="1">{ws.name}</span><span data-fit-alt="1">{shortName(ws.name)}</span>
+            </button>
+          {/if}
+          {#if workspaces.workspaces.length > 1 && renaming !== ws.id}
+            <button
+              type="button"
+              class="close"
+              aria-label="Close {ws.name} workspace"
+              tabindex={selected(ws.id) ? 0 : -1}
+              onclick={(e) => void closeTab(e, ws.id)}
+            >
+              <Icon name="close" />
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+    <button
+      type="button"
+      role="tab"
+      id="tab-{SETTINGS_ID}"
+      class="settings-tab"
+      aria-selected={ui.settingsOpen}
+      aria-controls="workspace"
+      aria-label="Settings"
+      title="Settings: themes, notifications, keys"
+      tabindex={ui.settingsOpen ? 0 : -1}
+      data-active={ui.settingsOpen ? '' : undefined}
+      onclick={() => show(SETTINGS_ID)}
+      onkeydown={(e) => onTabKey(e, workspaces.workspaces.length)}
+    >
+      <Icon name="settings" />
+    </button>
   </div>
   <NewWorkspaceMenu onpick={create} />
+  <button
+    type="button"
+    class="tool"
+    aria-label="Add panel"
+    title="Add panel to this workspace (ADD)"
+    aria-haspopup="dialog"
+    aria-expanded={ui.catalog !== null}
+    onclick={openCatalog}
+  >
+    <Icon name="split-right" />
+  </button>
   <p class="visually-hidden" role="status">{announcement}</p>
 </div>
 
 <style>
   .tabbar {
+    display: flex;
+    align-items: stretch;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .tablist {
     display: flex;
     align-items: stretch;
     gap: var(--space-1);
@@ -327,6 +391,32 @@
     .close {
       opacity: 1;
     }
+  }
+  .settings-tab,
+  .tool {
+    display: grid;
+    flex: 0 0 auto;
+    place-items: center;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0 var(--space-2);
+    background: transparent;
+    border: 1px solid var(--rule);
+    color: var(--text-2);
+  }
+  .settings-tab:hover,
+  .tool:hover,
+  .tool[aria-expanded='true'] {
+    color: var(--amber);
+    border-color: var(--amber-dim);
+  }
+  .settings-tab[data-active] {
+    background: var(--amber);
+    border-color: var(--amber);
+    color: var(--on-amber);
+  }
+  .settings-tab[data-active]:focus-visible {
+    outline-color: var(--on-amber);
   }
   .rename {
     min-width: 0;

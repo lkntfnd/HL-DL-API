@@ -4,6 +4,7 @@ import {
   LineSeries,
   LineStyle,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type MouseEventParams,
   type Time,
@@ -16,10 +17,14 @@ import { TickClearance } from '../_market/tick-clearance';
 import { cvdLine, deltaBars, type FlowPoint } from './cvd';
 
 export class FlowChart {
-  readonly palette: Palette;
+  palette: Palette;
+  readonly #el: HTMLElement;
   readonly #chart: IChartApi;
   readonly #cvd: ISeriesApi<'Line'>;
   readonly #delta: ISeriesApi<'Histogram'>;
+  readonly #zero: IPriceLine;
+  readonly #clearance: TickClearance;
+  #points: readonly FlowPoint[] = [];
   readonly #byTime = new Map<number, FlowPoint>();
   readonly #onHover: (point: FlowPoint | null) => void;
   #fitted = false;
@@ -28,17 +33,11 @@ export class FlowChart {
   constructor(el: HTMLElement, onHover: (point: FlowPoint | null) => void) {
     const p = readPalette(el);
     this.palette = p;
+    this.#el = el;
     this.#onHover = onHover;
-    const font = getComputedStyle(el).getPropertyValue('--font-mono').trim() || 'monospace';
-    this.#chart = createChart(el, {
-      ...chartOptions(p, font),
-      rightPriceScale: {
-        borderColor: p.rule,
-        entireTextOnly: true,
-        scaleMargins: { top: 0.12, bottom: 0.08 },
-      },
-    });
+    this.#chart = createChart(el, this.#options(p));
     const clearance = new TickClearance(p.panel);
+    this.#clearance = clearance;
     this.#cvd = this.#chart.addSeries(LineSeries, {
       priceFormat: {
         type: 'custom',
@@ -52,7 +51,7 @@ export class FlowChart {
       priceLineStyle: LineStyle.Dashed,
     });
     this.#cvd.attachPrimitive(clearance);
-    this.#cvd.createPriceLine({
+    this.#zero = this.#cvd.createPriceLine({
       price: 0,
       color: p.text3,
       lineWidth: 1,
@@ -75,7 +74,30 @@ export class FlowChart {
     this.#chart.subscribeCrosshairMove(this.#onCrosshair);
   }
 
+  retheme() {
+    const p = readPalette(this.#el);
+    this.palette = p;
+    this.#chart.applyOptions(this.#options(p));
+    this.#clearance.setBackground(p.panel);
+    this.#cvd.applyOptions({ color: p.text, priceLineColor: p.amber });
+    this.#zero.applyOptions({ color: p.text3 });
+    this.#delta.setData(deltaBars(this.#points, p.up, p.down));
+  }
+
+  #options(p: Palette) {
+    const font = getComputedStyle(this.#el).getPropertyValue('--font-mono').trim() || 'monospace';
+    return {
+      ...chartOptions(p, font),
+      rightPriceScale: {
+        borderColor: p.rule,
+        entireTextOnly: true,
+        scaleMargins: { top: 0.12, bottom: 0.08 },
+      },
+    };
+  }
+
   setPoints(points: readonly FlowPoint[]) {
+    this.#points = points;
     this.#byTime.clear();
     for (const point of points) this.#byTime.set(point.time, point);
     this.#cvd.setData(cvdLine(points));

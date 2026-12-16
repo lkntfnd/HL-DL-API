@@ -18,6 +18,7 @@ export default definePanel({
   kind: 'MOVERS',
   mnemonic: 'MOVERS',
   title: 'Movers',
+  description: 'Coins ranked by price change, volume, open interest change or funding.',
   symbolScoped: false,
   topics: [],
   defaultSettings: {

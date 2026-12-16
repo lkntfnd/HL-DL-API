@@ -104,8 +104,12 @@
       row-gap: var(--space-2);
       height: auto;
     }
-    .command-slot {
+    .command-slot,
+    .header > :global(.tabbar) {
       grid-column: 1 / -1;
+    }
+    .clock {
+      grid-column: 1;
     }
   }
 </style>

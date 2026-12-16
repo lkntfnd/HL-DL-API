@@ -1,20 +1,39 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import type { components } from '../../api/schema';
   import { stream } from '../../api/stream.svelte';
+  import { openWallet } from '../../command/open-wallet';
   import { useResource } from '../../data/resource.svelte';
   import { direction, price, signedPercent, size, usd, utcDateTime } from '../../format';
   import type { PanelInstance } from '../../state/workspace';
   import { workspaces } from '../../state/workspaces.svelte';
+  import { theme } from '../../theme/theme.svelte';
   import type { PanelProps } from '../define';
   import { errorMessage, resourceState, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
-  import { levelsQuery } from '../_market/bands';
+  import BandPositions from '../_market/BandPositions.svelte';
+  import BandReadout from '../_market/BandReadout.svelte';
+  import { bandAt, buildLadder, describeBand, levelsQuery, type Band } from '../_market/bands';
+  import BucketReadout from '../_market/BucketReadout.svelte';
   import { CURSOR_KEYS } from '../_market/cursor';
   import { bandAlpha, HEAT_STEPS } from '../_market/heat';
+  import type { Palette } from '../_market/palette';
+  import Popover from '../_market/Popover.svelte';
+  import {
+    bucketIndexAt,
+    bucketReadout,
+    describeBucket,
+    parseProfile,
+    PROFILE_WINDOWS,
+    profileStats,
+    type ProfileWindow,
+  } from '../_market/profile';
   import Segmented from '../_market/Segmented.svelte';
   import { Visibility } from '../_market/visible.svelte';
+  import { learnIdentities, type Identity } from '../_positions/wallet';
+  import { tradeIdentities } from '../whales/trades';
   import { fit } from '../../ui/fit';
-  import { CandleChart } from './candle-chart';
+  import { CandleChart, type ChartClick } from './candle-chart';
   import {
     candleStart,
     changePct,
@@ -27,7 +46,9 @@
   } from './candles';
   import type { ChartSettings } from './def';
   import { heatBands } from './liqmap';
-  import { buildMarkers, markerText, type Bar, type ChartEvent, type MarkerKey } from './markers';
+  import { buildMarkers, markerText, type Bar, type MarkerKey } from './markers';
+  import { eventKey, printsInBar, type ChartEvent } from './prints';
+  import PrintsList from './PrintsList.svelte';
 
   let { panel, symbol, focused }: PanelProps<'CHART', ChartSettings> = $props();
 
@@ -92,6 +113,30 @@
     { everyMs: 120_000 },
   );
 
+  type Liquidation = components['schemas']['Liquidation'];
+  type WhaleTrade = components['schemas']['Trade'];
+
+  const liqEvent = (l: Liquidation): ChartEvent => ({
+    kind: 'liq',
+    side: l.side,
+    notional: l.notional,
+    time: l.time,
+    px: l.px,
+    sz: l.sz,
+    exchange: l.exchange,
+    user: l.user,
+  });
+  const whaleEvent = (t: WhaleTrade): ChartEvent => ({
+    kind: 'whale',
+    side: t.side,
+    notional: t.notional,
+    time: t.time,
+    px: t.px,
+    sz: t.sz,
+    buyer: t.buyer,
+    seller: t.seller,
+  });
+
   let live = $state.raw<ChartEvent[]>([]);
   let mid = $state<number | null>(null);
 
@@ -127,16 +172,14 @@
     if (wantLiqs) {
       offs.push(
         stream.on('liquidation', (l) => {
-          if (l.coin === coin)
-            batch.push({ kind: 'liq', side: l.side, notional: l.notional, time: l.time });
+          if (l.coin === coin) batch.push(liqEvent(l));
         }),
       );
     }
     if (wantWhales) {
       offs.push(
         stream.on('whale_trade', (t) => {
-          if (t.coin === coin)
-            batch.push({ kind: 'whale', side: t.side, notional: t.notional, time: t.time });
+          if (t.coin === coin) batch.push(whaleEvent(t));
         }),
       );
     }
@@ -161,8 +204,6 @@
     };
   });
 
-  const eventKey = (e: ChartEvent) => `${e.kind}|${e.side}|${e.time}|${e.notional}`;
-
   const events = $derived.by(() => {
     const seen = new Set<string>();
     const out: ChartEvent[] = [];
@@ -176,19 +217,27 @@
       if (e.kind === 'whale' || e.notional >= settings.liqMinUsd) add(e);
     }
     if (settings.liqPrints) {
-      for (const l of liqHistory.data?.data ?? []) {
-        add({ kind: 'liq', side: l.side, notional: l.notional, time: l.time });
-      }
+      for (const l of liqHistory.data?.data ?? []) add(liqEvent(l));
     }
     if (settings.whales) {
-      for (const t of whaleHistory.data?.data ?? []) {
-        add({ kind: 'whale', side: t.side, notional: t.notional, time: t.time });
-      }
+      for (const t of whaleHistory.data?.data ?? []) add(whaleEvent(t));
     }
     return out;
   });
 
+  const identities = $derived.by((): ReadonlyMap<string, Identity> => {
+    const entries: [string, Identity][] = [];
+    for (const l of liqHistory.data?.data ?? []) {
+      if (l.user) entries.push([l.user, { label: l.label ?? null, tags: l.tags ?? [] }]);
+    }
+    entries.push(...tradeIdentities(whaleHistory.data?.data ?? []));
+    return learnIdentities(new Map(), entries);
+  });
+
   let chart = $state.raw<CandleChart | null>(null);
+  let palette = $state.raw<Palette | null>(null);
+  let plotEl = $state<HTMLElement>();
+  let hoverPrice = $state<number | null>(null);
   let hover = $state.raw<Candle | null>(null);
   let last = $state.raw<Candle | null>(null);
   let range = $state.raw<{ first: number; last: number } | null>(null);
@@ -202,18 +251,31 @@
   function mount(el: HTMLElement) {
     const instance = new CandleChart(el, {
       onHover: (c) => (hover = c),
+      onPrice: (p) => (hoverPrice = p),
       onLast: (c) => (last = c),
       onSpacing: (px) => (spacing = px),
+      onClick: onChartClick,
     });
     chart = instance;
+    palette = instance.palette;
+    plotEl = el;
     return () => {
       instance.destroy();
       if (chart === instance) chart = null;
       hover = null;
+      hoverPrice = null;
       last = null;
       range = null;
     };
   }
+
+  $effect(() => {
+    if (theme.revision === 0) return;
+    const c = untrack(() => chart);
+    if (!c) return;
+    c.retheme();
+    palette = c.palette;
+  });
 
   $effect(() => {
     const c = chart;
@@ -248,12 +310,12 @@
   });
 
   const plan = $derived(
-    chart
+    palette
       ? buildMarkers(
           events,
           spec.ms,
           bars,
-          { up: chart.palette.up, down: chart.palette.down, amber: chart.palette.amber },
+          { up: palette.up, down: palette.down, amber: palette.amber },
           { spacing, labelMinUsd: LABEL_MIN_USD, labelPx: LABEL_PX },
         )
       : null,
@@ -268,6 +330,125 @@
 
   const overlay = $derived(settings.liqMap && levels.data ? heatBands(levels.data.levels) : null);
   $effect(() => chart?.setBands(overlay?.bands ?? []));
+
+  const ladder = $derived(
+    settings.liqMap && levels.data
+      ? buildLadder(
+          levels.data.mark_px,
+          levels.data.band_pct,
+          levels.data.range_pct,
+          levels.data.levels,
+        )
+      : null,
+  );
+  const hoverBand = $derived(ladder && hoverPrice !== null ? bandAt(ladder, hoverPrice) : null);
+
+  const bucketWindow = $derived<ProfileWindow>(
+    PROFILE_WINDOWS.includes(settings.bucketWindow) ? settings.bucketWindow : '4h',
+  );
+  const bucketCount = $derived(
+    Math.min(200, Math.max(10, Math.round(Number(settings.bucketCount) || 80))),
+  );
+  const profile = useResource(
+    () =>
+      symbol === null || !settings.buckets || !visibility.visible
+        ? null
+        : {
+            endpoint: '/api/volume_profile/{coin}',
+            path: { coin: symbol },
+            query: { buckets: bucketCount, window: bucketWindow },
+          },
+    { everyMs: 15_000, parse: parseProfile },
+  );
+  const shownProfile = $derived(settings.buckets ? profile.data : null);
+  $effect(() => chart?.setProfile(shownProfile));
+  const profileTotal = $derived(shownProfile ? profileStats(shownProfile.rows).total : 0);
+  const hoverBucketIndex = $derived(
+    shownProfile && hoverPrice !== null ? bucketIndexAt(shownProfile, hoverPrice) : -1,
+  );
+  const hoverBucket = $derived(
+    shownProfile ? bucketReadout(shownProfile, hoverBucketIndex, profileTotal) : null,
+  );
+  $effect(() => chart?.setActiveBucket(hoverBucketIndex));
+
+  const bucketNote = $derived.by(() => {
+    if (!settings.buckets) return null;
+    if (profile.error) return `Price buckets: ${errorMessage(profile.error)}`;
+    if (!profile.data) return 'Loading price buckets.';
+    if (profileTotal === 0) return `No ${symbol} trades in the last ${bucketWindow} yet.`;
+    return null;
+  });
+
+  type Pop =
+    | { kind: 'prints'; time: number; x: number; y: number }
+    | { kind: 'band'; band: Band; coin: string; x: number; y: number };
+  let pop = $state.raw<Pop | null>(null);
+  const popPrints = $derived(pop?.kind === 'prints' ? printsInBar(events, pop.time, spec.ms) : []);
+
+  $effect(() => {
+    void symbol;
+    void interval;
+    pop = null;
+  });
+
+  const TOP_KEYS: readonly MarkerKey[] = ['liq-long', 'whale-sell'];
+  const BOTTOM_KEYS: readonly MarkerKey[] = ['liq-short', 'whale-buy'];
+
+  // Markers sit above the high or below the low; a click there on a bar with prints on that side means the marker.
+  function markerTimeAt(c: ChartClick): number | null {
+    if (c.markerId !== null) {
+      const time = Number(c.markerId.split('|')[0]);
+      return Number.isFinite(time) ? time : null;
+    }
+    if (c.time === null || c.price === null) return null;
+    const totals = plan?.totals.get(c.time);
+    const bar = bars.find((b) => b.time === c.time);
+    if (!totals || !bar) return null;
+    const keys = c.price > bar.high ? TOP_KEYS : c.price < bar.low ? BOTTOM_KEYS : [];
+    return keys.some((k) => totals[k] > 0) ? c.time : null;
+  }
+
+  function openBand(at: number | null, x: number, y: number): boolean {
+    const band = ladder && at !== null ? bandAt(ladder, at) : null;
+    if (!band || band.positions === 0 || symbol === null) return false;
+    pop = { kind: 'band', band, coin: symbol, x, y };
+    return true;
+  }
+
+  function onChartClick(c: ChartClick) {
+    const time = markerTimeAt(c);
+    if (time !== null) {
+      pop = { kind: 'prints', time, x: c.x, y: c.y };
+      return;
+    }
+    openBand(c.price, c.x, c.y);
+  }
+
+  function openFromCursor(prefer: 'prints' | 'band') {
+    const cursor = chart?.cursor();
+    if (!chart || !cursor) return;
+    const at = chart.pointOf(cursor.time, cursor.price) ?? { x: 0, y: 0 };
+    const hasPrints = printsInBar(events, cursor.time, spec.ms).length > 0;
+    if (prefer === 'prints' && hasPrints) {
+      pop = { kind: 'prints', time: cursor.time, ...at };
+      return;
+    }
+    if (!openBand(cursor.price, at.x, at.y) && hasPrints) {
+      pop = { kind: 'prints', time: cursor.time, ...at };
+    }
+  }
+
+  function openWalletFromPopover(address: string) {
+    pop = null;
+    openWallet(address, panel.id);
+  }
+
+  function priceStep(from: number): number {
+    const band = ladder?.bands[0];
+    if (band) return band.high - band.low;
+    if (shownProfile) return shownProfile.bucketSize;
+    return Math.max(Math.abs(from) * 0.001, 1e-9);
+  }
 
   const mapNote = $derived.by(() => {
     if (!settings.liqMap) return null;
@@ -289,9 +470,17 @@
     const at = hover && candles.data ? candles.data.findIndex((c) => c.time === hover?.time) : -1;
     return at < 0 ? Math.max(0, candleCount - 1) : at;
   });
+  const fmt = { price, usd };
   const valueText = $derived(
     shown
-      ? `${utcDateTime(shown.time * 1000)} UTC, open ${price(shown.open)}, high ${price(shown.high)}, low ${price(shown.low)}, close ${price(shown.close)}, ${signedPercent(changePct(shown))}, volume ${size(shown.volume)}${shownFlow.length > 0 ? `, prints ${shownFlow.join(' ')}` : ''}`
+      ? [
+          `${utcDateTime(shown.time * 1000)} UTC, open ${price(shown.open)}, high ${price(shown.high)}, low ${price(shown.low)}, close ${price(shown.close)}, ${signedPercent(changePct(shown))}, volume ${size(shown.volume)}${shownFlow.length > 0 ? `, prints ${shownFlow.join(' ')}. Enter lists them` : ''}.`,
+          hoverPrice !== null ? `Cursor at ${price(hoverPrice)}.` : '',
+          hoverBand ? `Liquidation band ${describeBand(hoverBand, fmt)}` : '',
+          hoverBucket ? `Price bucket ${describeBucket(hoverBucket, fmt)}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
       : 'No candle',
   );
 
@@ -309,10 +498,21 @@
   }
 
   function onPlotKey(e: KeyboardEvent) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     const move = CURSOR_KEYS[e.key];
     if (move) {
       e.preventDefault();
       chart?.moveCursor(move);
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const sign = e.key === 'ArrowUp' ? 1 : -1;
+      chart?.moveCursorPrice((from) => from + sign * priceStep(from));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      openFromCursor('prints');
+    } else if (e.key === 'b' || e.key === 'B') {
+      e.preventDefault();
+      openFromCursor('band');
     } else if (e.key === 'Escape') {
       chart?.clearCursor();
     }
@@ -363,8 +563,21 @@
           >
             LIQ MAP
           </button>
+          <button
+            type="button"
+            aria-pressed={settings.buckets}
+            onclick={() => save({ buckets: !settings.buckets })}
+          >
+            <svg viewBox="0 0 16 8" width="16" height="8" aria-hidden="true">
+              <rect x="6" y="0" width="10" height="3" class="up" />
+              <rect x="2" y="5" width="14" height="3" class="down" />
+            </svg>
+            BUCKETS {bucketWindow}
+          </button>
           {#if mapNote}
             <span class="note">{mapNote}</span>
+          {:else if bucketNote}
+            <span class="note">{bucketNote}</span>
           {:else if overlay}
             <span class="ramp" aria-hidden="true">
               {#each { length: HEAT_STEPS } as _, i (i)}
@@ -398,19 +611,64 @@
             WHALE +BUY −SELL
           </button>
         </div>
-        <div
-          class="plot"
-          role="slider"
-          tabindex="0"
-          aria-label="{symbol} {interval} candles. Left and Right step through candles, Home and End jump, Escape returns to the last candle."
-          aria-valuemin={0}
-          aria-valuemax={Math.max(0, candleCount - 1)}
-          aria-valuenow={cursorIndex}
-          aria-valuetext={valueText}
-          onkeydown={onPlotKey}
-          onblur={() => chart?.clearCursor()}
-          {@attach mount}
-        ></div>
+        <div class="plot-wrap">
+          <div
+            class="plot"
+            role="slider"
+            tabindex="0"
+            aria-label="{symbol} {interval} candles. Left and Right step through candles, Up and Down move the price cursor, Home and End jump, Enter lists the prints of the candle, B lists the positions liquidating at the cursor price, Escape returns to the last candle."
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, candleCount - 1)}
+            aria-valuenow={cursorIndex}
+            aria-valuetext={valueText}
+            onkeydown={onPlotKey}
+            onblur={(e) => {
+              if (!(
+                e.relatedTarget instanceof Node &&
+                e.currentTarget.parentElement?.contains(e.relatedTarget)
+              ))
+                chart?.clearCursor();
+            }}
+            {@attach mount}
+          ></div>
+          {#if hoverBand || hoverBucket}
+            <div class="hover" aria-hidden="true">
+              {#if hoverBand}
+                <div class="line" {@attach fit}>
+                  <span class="tag">LIQ</span>
+                  <BandReadout band={hoverBand} fit />
+                </div>
+              {/if}
+              {#if hoverBucket}
+                <div class="line" {@attach fit}>
+                  <span class="tag">VOL</span>
+                  <BucketReadout bucket={hoverBucket} fit />
+                </div>
+              {/if}
+            </div>
+          {/if}
+          {#if pop && symbol}
+            <Popover
+              x={pop.x}
+              y={pop.y}
+              title={pop.kind === 'prints'
+                ? `${symbol} prints, ${utcDateTime(pop.time * 1000).slice(5, 16)} UTC bar`
+                : `${symbol} positions liquidating at ${price(pop.band.low)}–${price(pop.band.high)}`}
+              returnTo={plotEl ?? null}
+              onclose={() => (pop = null)}
+            >
+              {#if pop.kind === 'prints'}
+                {#if popPrints.length > 0}
+                  <PrintsList prints={popPrints} {identities} onopen={openWalletFromPopover} />
+                {:else}
+                  <p class="pop-note">The prints of this bar are no longer loaded.</p>
+                {/if}
+              {:else}
+                <BandPositions coin={pop.coin} band={pop.band} onopen={openWalletFromPopover} />
+              {/if}
+            </Popover>
+          {/if}
+        </div>
       </div>
     {/snippet}
   </PanelFrame>
@@ -527,9 +785,44 @@
   .ramp i[data-heat='6'] {
     background: var(--heat-6);
   }
-  .plot {
+  .plot-wrap {
     position: relative;
     min-height: 0;
+  }
+  .plot {
+    position: absolute;
+    inset: 0;
+  }
+  .hover {
+    position: absolute;
+    top: var(--space-2);
+    left: var(--space-2);
+    z-index: 4;
+    display: grid;
+    max-width: calc(100% - 80px);
+    padding: 0 var(--space-3);
+    background: var(--panel-raised);
+    border: 1px solid var(--rule-strong);
+    color: var(--text);
+    font-size: var(--fs-2);
+    pointer-events: none;
+  }
+  .hover .line {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    height: var(--row-h);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .tag {
+    flex-shrink: 0;
+    color: var(--text-3);
+    font-weight: 700;
+  }
+  .pop-note {
+    padding: var(--space-3) var(--space-4);
+    color: var(--text-2);
   }
   .plot:focus-visible {
     outline: 1px solid var(--amber);

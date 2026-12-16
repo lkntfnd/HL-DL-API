@@ -11,13 +11,16 @@ import lmap from './lmap/def';
 import lstat from './lstat/def';
 import movers from './movers/def';
 import near from './near/def';
+import news from './news/def';
 import oi from './oi/def';
 import poly from './poly/def';
 import pos from './pos/def';
 import smart from './smart/def';
+import vprof from './vprof/def';
 import wallet from './wallet/def';
 import watch from './watch/def';
 import whales from './whales/def';
+import xfeed from './xfeed/def';
 
 export const registry = {
   WATCH: watch,
@@ -39,6 +42,9 @@ export const registry = {
   WALLET: wallet,
   POLY: poly,
   ALERTS: alerts,
+  VPROF: vprof,
+  NEWS: news,
+  XFEED: xfeed,
 } as const;
 
 type Registry = typeof registry;
@@ -67,7 +73,9 @@ export function kindForMnemonic(word: string): PanelKind | null {
 export function checkRegistry(): string[] {
   const problems: string[] = [];
   for (const kind of PANEL_KINDS) {
-    if (registry[kind].kind !== kind) problems.push(`${kind} is registered under the wrong key`);
+    const def: { kind: string; description?: string } = registry[kind];
+    if (def.kind !== kind) problems.push(`${kind} is registered under the wrong key`);
+    if (!def.description?.trim()) problems.push(`${kind} has no description`);
   }
   if (byMnemonic.size !== PANEL_KINDS.length) problems.push('two panels share a mnemonic');
   return problems;

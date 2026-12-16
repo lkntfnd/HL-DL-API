@@ -24,6 +24,7 @@ export default definePanel({
   kind: 'SMART',
   mnemonic: 'SMART',
   title: 'Smart and dumb money',
+  description: 'Net positioning of the best and worst wallets on the leaderboard.',
   symbolScoped: false,
   topics: [],
   defaultSettings: {

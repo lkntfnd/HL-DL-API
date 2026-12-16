@@ -9,6 +9,7 @@ export default definePanel({
   kind: 'FLOW',
   mnemonic: 'FLOW',
   title: 'Order flow and CVD',
+  description: 'Cumulative volume delta and per-minute buy and sell flow for one coin.',
   symbolScoped: true,
   topics: [],
   defaultSettings: { window: '1h' } as FlowSettings,

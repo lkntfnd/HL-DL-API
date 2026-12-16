@@ -13,8 +13,19 @@ export interface RunResult {
 const done = (message: string): RunResult => ({ ok: true, message });
 const refuse = (message: string): RunResult => ({ ok: false, message });
 
+const KEEPS_VIEW = new Set<Command['type']>([
+  'settings',
+  'help',
+  'key',
+  'logout',
+  'export',
+  'import',
+]);
+
 export function runCommand(command: Command): RunResult {
-  const focused = workspaces.active.panels[workspaces.active.focused];
+  const active = workspaces.active;
+  const focused = active.focused === null ? undefined : active.panels[active.focused];
+  if (!KEEPS_VIEW.has(command.type)) ui.closeSettings();
   switch (command.type) {
     case 'function': {
       workspaces.setKind(command.kind);
@@ -41,21 +52,30 @@ export function runCommand(command: Command): RunResult {
     case 'link':
       workspaces.setLink(command.color);
       return done(command.color ? `LINK ${command.color.toUpperCase()}` : 'LINK NONE');
-    case 'wallet':
+    case 'wallet': {
       workspaces.setKind('WALLET');
-      workspaces.updateSettings(workspaces.active.focused, { address: command.address });
+      const id = workspaces.active.focused;
+      if (id !== null) workspaces.updateSettings(id, { address: command.address });
       return done(`WALLET ${command.address}`);
+    }
     case 'split':
       workspaces.split(command.dir);
       return done(command.dir === 'row' ? 'SPLIT H' : 'SPLIT V');
     case 'close':
-      return workspaces.close()
-        ? done('CLOSE')
-        : refuse('The last panel of a workspace stays open.');
+      return workspaces.close() ? done('CLOSE') : refuse('This workspace has no panel to close.');
     case 'new': {
-      const problem = workspaces.create(command.preset);
+      const problem = workspaces.create(command.template);
       return problem ? refuse(problem) : done(`NEW ${workspaces.active.name}`);
     }
+    case 'add':
+      workspaces.addPanel(command.kind, ui.splitDir(active.focused));
+      return done(`ADD ${panelDef(command.kind).mnemonic}`);
+    case 'catalog':
+      ui.catalog = { query: command.query };
+      return done('ADD: pick a function');
+    case 'settings':
+      ui.openSettings();
+      return done('SETTINGS');
     case 'rename': {
       const problem = workspaces.rename(workspaces.activeId, command.name);
       return problem ? refuse(problem) : done(`RENAME ${workspaces.active.name}`);

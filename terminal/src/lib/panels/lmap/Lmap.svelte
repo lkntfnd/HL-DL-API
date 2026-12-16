@@ -1,17 +1,23 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import { openWallet } from '../../command/open-wallet';
   import { useResource } from '../../data/resource.svelte';
   import { price, usd } from '../../format';
+  import { theme } from '../../theme/theme.svelte';
   import type { PanelInstance } from '../../state/workspace';
   import { workspaces } from '../../state/workspaces.svelte';
   import type { PanelProps } from '../define';
   import { resourceState, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
-  import { buildLadder, levelsQuery, type Band } from '../_market/bands';
+  import BandPositions from '../_market/BandPositions.svelte';
+  import BandReadout from '../_market/BandReadout.svelte';
+  import { buildLadder, describeBand, levelsQuery, type Band } from '../_market/bands';
+  import Popover from '../_market/Popover.svelte';
   import { readPalette, type Palette } from '../_market/palette';
   import Segmented from '../_market/Segmented.svelte';
   import type { LmapSettings } from './def';
   import { axisWidthFor, drawLadder, geometry } from './draw';
-  import { indexAtY } from './scale';
+  import { indexAtY, rowSpan } from './scale';
 
   let { panel, symbol, focused }: PanelProps<'LMAP', LmapSettings> = $props();
 
@@ -43,8 +49,10 @@
   let active = $state(-1);
   let size = $state({ width: 0, height: 0 });
   let canvas = $state<HTMLCanvasElement>();
-  let palette: Palette | null = null;
+  let plotEl = $state<HTMLElement>();
+  let palette = $state.raw<Palette | null>(null);
   let font = 'monospace';
+  let pop = $state.raw<{ band: Band; coin: string; x: number; y: number } | null>(null);
 
   const activeBand = $derived<Band | null>(ladder?.bands[active] ?? null);
 
@@ -52,7 +60,19 @@
     if (ladder && active >= ladder.bands.length) active = ladder.bands.length - 1;
   });
 
+  $effect(() => {
+    if (theme.revision === 0) return;
+    const el = untrack(() => plotEl);
+    if (el) palette = readPalette(el);
+  });
+
+  $effect(() => {
+    void symbol;
+    pop = null;
+  });
+
   function observe(el: HTMLElement) {
+    plotEl = el;
     palette = readPalette(el);
     font = getComputedStyle(el).getPropertyValue('--font-mono').trim() || 'monospace';
     const ro = new ResizeObserver(([entry]) => {
@@ -111,9 +131,37 @@
     if (target !== undefined) {
       e.preventDefault();
       active = Math.min(n - 1, Math.max(0, target));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (active < 0) active = bandNearMark();
+      openActive();
     } else if (e.key === 'Escape') {
       active = -1;
     }
+  }
+
+  function openBand(index: number, x: number, y: number) {
+    const band = ladder?.bands[index];
+    if (!band || band.positions === 0 || symbol === null) return;
+    pop = { band, coin: symbol, x, y };
+  }
+
+  function onclick(e: MouseEvent) {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    openBand(active, e.clientX - rect.left, e.clientY - rect.top);
+  }
+
+  function openActive() {
+    const ctx = canvas?.getContext('2d');
+    const g = ctx ? layout(ctx) : null;
+    if (!g || !ladder || active < 0) return;
+    const { y, h } = rowSpan(active, ladder.bands.length, g.plot);
+    openBand(active, g.center, y + h / 2);
+  }
+
+  function openWalletFromPopover(address: string) {
+    pop = null;
+    openWallet(address, panel.id);
   }
 
   function bandNearMark(): number {
@@ -122,13 +170,7 @@
     return i < 0 ? ladder.bands.length - 1 : i;
   }
 
-  function describe(b: Band): string {
-    const side =
-      b.side === 'below'
-        ? `${usd(b.cum)} of longs liquidate between the mark and here`
-        : `${usd(b.cum)} of shorts liquidate between the mark and here`;
-    return `${price(b.low)} to ${price(b.high)}: longs ${usd(b.longUsd)}, shorts ${usd(b.shortUsd)}, ${b.positions} positions. ${side}.`;
-  }
+  const describe = (b: Band) => describeBand(b, { price, usd });
 
   const body = $derived.by((): BodyState => {
     if (symbol === null) return { kind: 'no-symbol' };
@@ -172,15 +214,7 @@
       <div class="layout">
         <div class="readout">
           {#if activeBand}
-            <span class="range">{price(activeBand.low)}–{price(activeBand.high)}</span>
-            <span><b>LONG</b>{usd(activeBand.longUsd)}</span>
-            <span><b>SHORT</b>{usd(activeBand.shortUsd)}</span>
-            <span>
-              <b>{activeBand.side === 'below' ? 'LONGS TO HERE' : 'SHORTS TO HERE'}</b>{usd(
-                activeBand.cum,
-              )}
-            </span>
-            <span><b>POS</b>{activeBand.positions}</span>
+            <BandReadout band={activeBand} />
           {:else}
             <span><b>MARK</b>{price(ladder.mark)}</span>
             <span><b>LONG</b>{usd(levels.data.total_long_usd)}</span>
@@ -189,22 +223,48 @@
             <span class="dim">BAND {ladder.bandPct}% ±{ladder.rangePct}%</span>
           {/if}
         </div>
-        <div
-          class="plot"
-          role="slider"
-          tabindex="0"
-          aria-label="Liquidation bands for {symbol}. Up and Down step through bands, Page Up and Page Down jump ten."
-          aria-valuemin={0}
-          aria-valuemax={Math.max(0, ladder.bands.length - 1)}
-          aria-valuenow={active >= 0 ? active : bandNearMark()}
-          aria-valuetext={activeBand ? describe(activeBand) : `Mark ${price(ladder.mark)}`}
-          {onkeydown}
-          {onpointermove}
-          onpointerleave={() => (active = -1)}
-          onblur={() => (active = -1)}
-          {@attach observe}
-        >
-          <canvas bind:this={canvas} aria-hidden="true"></canvas>
+        <div class="plot-wrap">
+          <!-- svelte-ignore a11y_click_events_have_key_events (Enter on the slider opens the same list) -->
+          <div
+            class="plot"
+            class:clickable={(activeBand?.positions ?? 0) > 0}
+            role="slider"
+            tabindex="0"
+            aria-label="Liquidation bands for {symbol}. Up and Down step through bands, Page Up and Page Down jump ten, Enter lists the tracked positions in the band."
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, ladder.bands.length - 1)}
+            aria-valuenow={active >= 0 ? active : bandNearMark()}
+            aria-valuetext={activeBand ? describe(activeBand) : `Mark ${price(ladder.mark)}`}
+            {onkeydown}
+            {onpointermove}
+            {onclick}
+            onpointerleave={() => {
+              if (!pop) active = -1;
+            }}
+            onblur={(e) => {
+              if (!(
+                e.relatedTarget instanceof Node &&
+                e.currentTarget.parentElement?.contains(e.relatedTarget)
+              ))
+                active = -1;
+            }}
+            {@attach observe}
+          >
+            <canvas bind:this={canvas} aria-hidden="true"></canvas>
+          </div>
+          {#if pop}
+            <Popover
+              x={pop.x}
+              y={pop.y}
+              title="{pop.coin} positions liquidating at {price(pop.band.low)}–{price(
+                pop.band.high,
+              )}"
+              returnTo={plotEl ?? null}
+              onclose={() => (pop = null)}
+            >
+              <BandPositions coin={pop.coin} band={pop.band} onopen={openWalletFromPopover} />
+            </Popover>
+          {/if}
         </div>
         <table class="visually-hidden">
           <caption>
@@ -257,17 +317,21 @@
     color: var(--text-3);
     font-weight: 400;
   }
-  .range {
-    color: var(--amber);
-  }
   .dim {
     margin-left: auto;
     color: var(--text-3);
   }
-  .plot {
+  .plot-wrap {
     position: relative;
     min-height: 0;
+  }
+  .plot {
+    position: absolute;
+    inset: 0;
     cursor: crosshair;
+  }
+  .plot.clickable {
+    cursor: pointer;
   }
   .plot:focus-visible {
     outline: 1px solid var(--amber);

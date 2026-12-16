@@ -21,6 +21,7 @@ export default definePanel({
   kind: 'LIQ',
   mnemonic: 'LIQ',
   title: 'Liquidation tape',
+  description: 'Live liquidations from Hyperliquid, Binance, Bybit and OKX.',
   symbolScoped: true,
   topics: ['liquidations'],
   defaultSettings: {

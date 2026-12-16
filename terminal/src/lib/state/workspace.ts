@@ -3,6 +3,7 @@ import { isPanelKind, panelDef, type PanelKind, type SettingsOf } from '../panel
 import {
   type Direction,
   type LayoutNode,
+  leaf,
   leaves,
   neighbour,
   removeLeaf,
@@ -14,13 +15,14 @@ import { emptyLinks, isCoin, isLinkColor, LINK_COLORS, type LinkColor, type Link
 
 export type PanelInstance = { [K in PanelKind]: PanelInstanceOf<K, SettingsOf<K>> }[PanelKind];
 
+/** An empty workspace has no root, no panels and no focused panel; it shows the add-panel catalog. */
 export interface Workspace {
   id: string;
   name: string;
-  root: LayoutNode;
+  root: LayoutNode | null;
   panels: Record<string, PanelInstance>;
   links: Links;
-  focused: string;
+  focused: string | null;
 }
 
 export function createPanel(
@@ -52,13 +54,14 @@ export function focusPanel(ws: Workspace, id: string): Workspace {
 }
 
 export function moveFocus(ws: Workspace, direction: Direction): Workspace {
+  if (!ws.root || ws.focused === null) return ws;
   const target = neighbour(ws.root, ws.focused, direction);
   return target ? { ...ws, focused: target } : ws;
 }
 
 export function splitPanel(ws: Workspace, id: string, dir: SplitDir): Workspace {
   const source = ws.panels[id];
-  if (!source) return ws;
+  if (!source || !ws.root) return ws;
   const newId = nextPanelId(ws);
   const copy = { ...source, id: newId, settings: { ...source.settings } } as PanelInstance;
   return {
@@ -69,11 +72,11 @@ export function splitPanel(ws: Workspace, id: string, dir: SplitDir): Workspace 
 }
 
 export function closePanel(ws: Workspace, id: string): Workspace {
-  if (!ws.panels[id]) return ws;
+  if (!ws.panels[id] || !ws.root) return ws;
   const root = removeLeaf(ws.root, id);
-  if (root === null) return ws;
   const panels = { ...ws.panels };
   delete panels[id];
+  if (root === null) return { ...ws, root: null, panels, focused: null };
   const focused =
     ws.focused === id
       ? (neighbour(ws.root, id, 'left') ??
@@ -124,7 +127,22 @@ export function resizeSplit(
   index: number,
   delta: number,
 ): Workspace {
-  return { ...ws, root: resize(ws.root, path, index, delta) };
+  return ws.root ? { ...ws, root: resize(ws.root, path, index, delta) } : ws;
+}
+
+/**
+ * Adds a panel of `kind`: it fills an empty workspace, otherwise it splits the focused panel.
+ * Coin panels join the amber link group so they follow the workspace coin; tapes that can show
+ * every coin start unlinked and show every coin.
+ */
+export function addPanel(ws: Workspace, kind: PanelKind, dir: SplitDir): Workspace {
+  const id = nextPanelId(ws);
+  const def: { symbolScoped: boolean; allCoinsWithoutSymbol?: boolean } = panelDef(kind);
+  const scoped = def.symbolScoped && def.allCoinsWithoutSymbol !== true;
+  const links = scoped && ws.links.amber === null ? { ...ws.links, amber: 'BTC' } : ws.links;
+  const panel = createPanel(kind, id, scoped ? 'amber' : null);
+  const root = ws.root && ws.focused !== null ? splitLeaf(ws.root, ws.focused, dir, id) : leaf(id);
+  return { ...withPanel(ws, panel), root, links, focused: id };
 }
 
 function parseField(field: AnyField, raw: unknown, fallback: SettingValue): SettingValue {
@@ -215,6 +233,16 @@ export function parseWorkspace(raw: unknown, fallbackKind?: PanelKind): Workspac
   if (typeof id !== 'string' || id === '' || typeof name !== 'string' || name.trim() === '') {
     return null;
   }
+  const links = emptyLinks();
+  const rawLinks = isRecord(raw['links']) ? raw['links'] : {};
+  for (const color of LINK_COLORS) {
+    const value = rawLinks[color];
+    links[color] = isCoin(value) ? value : null;
+  }
+  const label = name.trim().slice(0, 24);
+  if (raw['root'] === null) {
+    return { id, name: label, root: null, panels: {}, links, focused: null };
+  }
   const seen = new Set<string>();
   const root = parseNode(raw['root'], seen);
   if (!root || !isRecord(raw['panels'])) return null;
@@ -225,17 +253,11 @@ export function parseWorkspace(raw: unknown, fallbackKind?: PanelKind): Workspac
     if (!panel) return null;
     panels[panelId] = panel;
   }
-  const links = emptyLinks();
-  const rawLinks = isRecord(raw['links']) ? raw['links'] : {};
-  for (const color of LINK_COLORS) {
-    const value = rawLinks[color];
-    links[color] = isCoin(value) ? value : null;
-  }
   const focused =
     typeof raw['focused'] === 'string' && seen.has(raw['focused'])
       ? raw['focused']
       : leaves(root)[0]!;
-  return { id, name: name.trim().slice(0, 24), root, panels, links, focused };
+  return { id, name: label, root, panels, links, focused };
 }
 
 export const STORAGE_VERSION = 1;

@@ -10,6 +10,7 @@ export default definePanel({
   kind: 'WHALES',
   mnemonic: 'WHALES',
   title: 'Whale trades',
+  description: 'Large Hyperliquid trades with buyer and seller wallets.',
   symbolScoped: true,
   topics: ['whales', 'large_trades'],
   defaultSettings: { minUsd: 25_000, linkedOnly: false, flashUsd: 1_000_000 } as WhalesSettings,

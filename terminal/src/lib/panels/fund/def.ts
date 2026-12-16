@@ -14,6 +14,7 @@ export default definePanel({
   kind: 'FUND',
   mnemonic: 'FUND',
   title: 'Funding matrix',
+  description: 'Funding rates per coin across Hyperliquid, Binance, Bybit and OKX.',
   symbolScoped: false,
   topics: [],
   defaultSettings: {

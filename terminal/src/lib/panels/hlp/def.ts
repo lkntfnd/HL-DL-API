@@ -12,6 +12,7 @@ export default definePanel({
   kind: 'HLP',
   mnemonic: 'HLP',
   title: 'HLP vault',
+  description: 'Positions of the Hyperliquid HLP vaults and their changes.',
   symbolScoped: false,
   topics: ['hlp'],
   defaultSettings: { hours: 24, sortKey: 'abs', sortDir: 'desc' } as HlpSettings,

@@ -11,6 +11,7 @@ export default definePanel({
   kind: 'POLY',
   mnemonic: 'POLY',
   title: 'Polymarket whales',
+  description: 'Large Polymarket fills and the wallets behind them.',
   symbolScoped: false,
   topics: ['poly'],
   defaultSettings: { minUsd: 5_000, tab: 'tape' } as PolySettings,
