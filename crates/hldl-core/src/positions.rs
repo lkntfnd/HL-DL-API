@@ -1,6 +1,6 @@
 //! Whale discovery and tracked-wallet positions.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -47,7 +47,19 @@ impl Tags {
     /// Names in a fixed order: whale, watchlist, smart, dumb, hlp, liquidator.
     #[must_use]
     pub fn names(self) -> Vec<&'static str> {
-        todo!()
+        const NAMED: [(Tags, &str); 6] = [
+            (Tags::WHALE, "whale"),
+            (Tags::WATCHLIST, "watchlist"),
+            (Tags::SMART, "smart"),
+            (Tags::DUMB, "dumb"),
+            (Tags::HLP, "hlp"),
+            (Tags::LIQUIDATOR, "liquidator"),
+        ];
+        NAMED
+            .iter()
+            .filter(|(flag, _)| self.contains(*flag))
+            .map(|(_, name)| *name)
+            .collect()
     }
 }
 
@@ -95,6 +107,7 @@ impl WhaleRegistry {
             w.volume_usd += notional;
             w.trades = w.trades.saturating_add(1);
             w.last_seen = w.last_seen.max(time);
+            w.tags = w.tags.union(Tags::WHALE);
             return;
         }
         if self.wallets.len() >= self.max {
@@ -123,14 +136,52 @@ impl WhaleRegistry {
     }
     /// Add `tags` to a wallet, inserting it if absent; keeps `pinned` in step
     /// with [`Tags::PINNING`]. Pinned inserts may exceed `max`.
-    pub fn tag(&mut self, _addr: Address, _tags: Tags, _now: Millis) {
-        todo!()
+    ///
+    /// An unpinned insert into a full registry evicts like [`Self::observe`]
+    /// and is dropped when nothing can be evicted.
+    pub fn tag(&mut self, addr: Address, tags: Tags, now: Millis) {
+        if let Some(w) = self.wallets.get_mut(&addr) {
+            w.tags = w.tags.union(tags);
+            w.pinned = w.tags.intersects(Tags::PINNING);
+            return;
+        }
+        let pinned = tags.intersects(Tags::PINNING);
+        if !pinned && self.wallets.len() >= self.max {
+            let Some(victim) = self.eviction_victim() else {
+                return;
+            };
+            self.wallets.remove(&victim);
+        }
+        self.wallets.insert(
+            addr,
+            WhaleInfo {
+                address: addr,
+                first_seen: now,
+                last_seen: now,
+                volume_usd: 0.0,
+                trades: 0,
+                pinned,
+                tags,
+                last_polled: None,
+            },
+        );
     }
     /// Make `tag` (one flag) apply to exactly `addrs`: add it to each of them
     /// and remove it from every other wallet. A wallet left with no tags at all
     /// and no observed trades is removed.
-    pub fn retag(&mut self, _tag: Tags, _addrs: &[Address], _now: Millis) {
-        todo!()
+    pub fn retag(&mut self, tag: Tags, addrs: &[Address], now: Millis) {
+        for addr in addrs {
+            self.tag(*addr, tag, now);
+        }
+        let keep: HashSet<&Address> = addrs.iter().collect();
+        for w in self.wallets.values_mut() {
+            if !keep.contains(&w.address) {
+                w.tags = w.tags.without(tag);
+                w.pinned = w.tags.intersects(Tags::PINNING);
+            }
+        }
+        self.wallets
+            .retain(|_, w| !(w.tags == Tags::empty() && w.trades == 0));
     }
     #[must_use]
     pub fn tags_of(&self, addr: &Address) -> Tags {
@@ -277,6 +328,74 @@ pub struct LiqLevel {
     pub positions: u32,
 }
 
+/// Signed sizes (long positive) and the newest position per coin.
+fn signed_by_coin(a: &AccountSnapshot) -> BTreeMap<&Coin, (f64, &Position)> {
+    let mut map: BTreeMap<&Coin, (f64, &Position)> = BTreeMap::new();
+    for p in &a.positions {
+        if !p.size.is_finite() || p.size == 0.0 {
+            continue;
+        }
+        let signed = match p.side {
+            Side::Long => p.size,
+            Side::Short => -p.size,
+        };
+        let entry = map.entry(&p.coin).or_insert((0.0, p));
+        entry.0 += signed;
+        entry.1 = p;
+    }
+    map.retain(|_, (size, _)| *size != 0.0);
+    map
+}
+
+fn position_px(p: &Position) -> f64 {
+    p.mark_px
+        .filter(|m| m.is_finite() && *m > 0.0)
+        .unwrap_or(p.entry_px)
+}
+
+/// Per-coin changes from `old` to `new`, ordered by coin.
+fn diff_positions(old: &AccountSnapshot, new: &AccountSnapshot) -> Vec<PositionChange> {
+    let before = signed_by_coin(old);
+    let after = signed_by_coin(new);
+    let coins: std::collections::BTreeSet<&Coin> =
+        before.keys().chain(after.keys()).copied().collect();
+    let mut out = Vec::new();
+    for coin in coins {
+        let (kind, size_before, size_after, px_pos, liquidation_px) =
+            match (before.get(coin), after.get(coin)) {
+                (None, Some((n, p))) => (ChangeKind::Opened, 0.0, *n, *p, p.liquidation_px),
+                (Some((o, p)), None) => (ChangeKind::Closed, *o, 0.0, *p, None),
+                (Some((o, _)), Some((n, p))) => {
+                    if (n - o).abs() < 0.001 * o.abs().max(n.abs()) {
+                        continue;
+                    }
+                    let kind = if (*o > 0.0) != (*n > 0.0) {
+                        ChangeKind::Flipped
+                    } else if n.abs() > o.abs() {
+                        ChangeKind::Increased
+                    } else {
+                        ChangeKind::Reduced
+                    };
+                    (kind, *o, *n, *p, p.liquidation_px)
+                }
+                (None, None) => continue,
+            };
+        let px = position_px(px_pos);
+        out.push(PositionChange {
+            address: new.address,
+            coin: Coin::clone(coin),
+            kind,
+            size_before,
+            size_after,
+            delta_usd: (size_after - size_before).abs() * px,
+            px,
+            liquidation_px,
+            time: new.updated,
+        });
+    }
+    out
+}
+
 impl PositionBook {
     #[must_use]
     pub fn new() -> Self {
@@ -286,33 +405,112 @@ impl PositionBook {
     /// with the previous snapshot (none for a wallet seen for the first time).
     /// Size changes below 0.1 % of the larger size are ignored. A snapshot with
     /// no positions removes the wallet (its positions are reported closed).
-    pub fn upsert(&mut self, _snapshot: AccountSnapshot) -> Vec<PositionChange> {
-        todo!()
+    pub fn upsert(&mut self, snapshot: AccountSnapshot) -> Vec<PositionChange> {
+        let addr = snapshot.address;
+        let changes = match self.accounts.get(&addr) {
+            Some(prev) => diff_positions(prev, &snapshot),
+            None => Vec::new(),
+        };
+        if snapshot.positions.is_empty() {
+            self.accounts.remove(&addr);
+        } else {
+            self.accounts.insert(addr, snapshot);
+        }
+        changes
     }
     /// Price bands of `band_pct` percent of `mark_px` (e.g. 0.5) covering
     /// `mark_px * (1 ± range_pct / 100)`, ordered by price ascending, with the
     /// notional of tracked positions whose liquidation price falls in each band.
     /// Empty bands are omitted. Invalid inputs → empty.
     #[must_use]
+    ///
+    /// Longs add to `long_usd` and shorts to `short_usd` whatever side of the
+    /// mark their liquidation price sits on. Needs finite positive inputs,
+    /// `band_pct <= range_pct` and at most 2,000 bands.
     pub fn liquidation_levels(
         &self,
-        _coin: &str,
-        _mark_px: f64,
-        _band_pct: f64,
-        _range_pct: f64,
+        coin: &str,
+        mark_px: f64,
+        band_pct: f64,
+        range_pct: f64,
     ) -> Vec<LiqLevel> {
-        todo!()
+        const MAX_BANDS: f64 = 2_000.0;
+        let valid = |x: f64| x.is_finite() && x > 0.0;
+        if !(valid(mark_px) && valid(band_pct) && valid(range_pct)) || band_pct > range_pct {
+            return Vec::new();
+        }
+        let span = mark_px * range_pct / 100.0;
+        let low = (mark_px - span).max(0.0);
+        let high = mark_px + span;
+        let width = mark_px * band_pct / 100.0;
+        let bands = ((high - low) / width).ceil();
+        if !valid(width) || !bands.is_finite() || bands < 1.0 || bands > MAX_BANDS {
+            return Vec::new();
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let last = bands as usize - 1;
+        let mut acc: BTreeMap<usize, LiqLevel> = BTreeMap::new();
+        for p in self.all_positions().filter(|p| &*p.coin == coin) {
+            let Some(liq) = p.liquidation_px.filter(|l| valid(*l)) else {
+                continue;
+            };
+            if liq < low || liq > high || !p.notional.is_finite() {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let idx = (((liq - low) / width).floor() as usize).min(last);
+            #[allow(clippy::cast_precision_loss)]
+            let band_start = low + idx as f64 * width;
+            let level = acc.entry(idx).or_insert(LiqLevel {
+                price_low: band_start,
+                price_high: band_start + width,
+                long_usd: 0.0,
+                short_usd: 0.0,
+                positions: 0,
+            });
+            match p.side {
+                Side::Long => level.long_usd += p.notional,
+                Side::Short => level.short_usd += p.notional,
+            }
+            level.positions += 1;
+        }
+        acc.into_values().collect()
     }
     /// Positions with `distance_to_liq_pct() <= max_pct` and notional >= `min_notional`,
     /// as snapshots stamped `now`.
     #[must_use]
+    ///
+    /// Positions without a mark or liquidation price are skipped. Sorted by
+    /// address, then coin.
     pub fn near_liq_snapshots(
         &self,
-        _now: Millis,
-        _max_pct: f64,
-        _min_notional: f64,
+        now: Millis,
+        max_pct: f64,
+        min_notional: f64,
     ) -> Vec<NearLiqSnapshot> {
-        todo!()
+        let mut out: Vec<NearLiqSnapshot> = self
+            .all_positions()
+            .filter_map(|p| {
+                let distance_pct = p.distance_to_liq_pct()?;
+                if !(distance_pct <= max_pct && p.notional >= min_notional) {
+                    return None;
+                }
+                Some(NearLiqSnapshot {
+                    time: now,
+                    address: p.address,
+                    coin: Coin::clone(&p.coin),
+                    side: p.side,
+                    size: p.size,
+                    notional: p.notional,
+                    entry_px: p.entry_px,
+                    mark_px: p.mark_px?,
+                    liquidation_px: p.liquidation_px?,
+                    distance_pct,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.address.cmp(&b.address).then_with(|| a.coin.cmp(&b.coin)));
+        out
     }
     #[must_use]
     pub fn account(&self, addr: &Address) -> Option<&AccountSnapshot> {
@@ -642,5 +840,430 @@ mod tests {
         assert!(b.account(&addr(2)).is_some());
         b.prune(301, 100);
         assert!(b.is_empty());
+    }
+
+    #[test]
+    fn tag_names_have_fixed_order() {
+        assert!(Tags::empty().names().is_empty());
+        let all = [
+            Tags::LIQUIDATOR,
+            Tags::HLP,
+            Tags::DUMB,
+            Tags::SMART,
+            Tags::WATCHLIST,
+            Tags::WHALE,
+        ]
+        .into_iter()
+        .fold(Tags::empty(), Tags::union);
+        assert_eq!(
+            all.names(),
+            ["whale", "watchlist", "smart", "dumb", "hlp", "liquidator"]
+        );
+        assert_eq!(Tags::SMART.union(Tags::WHALE).names(), ["whale", "smart"]);
+        assert_eq!(
+            serde_json::to_string(&Tags::HLP.union(Tags::DUMB)).unwrap(),
+            "[\"dumb\",\"hlp\"]"
+        );
+    }
+
+    #[test]
+    fn tag_inserts_with_zero_stats_and_unions_on_existing() {
+        let mut r = WhaleRegistry::new(10);
+        r.tag(addr(1), Tags::SMART, 77);
+        let w = r.list().remove(0);
+        assert_eq!((w.first_seen, w.last_seen, w.trades), (77, 77, 0));
+        assert!(w.volume_usd == 0.0 && w.pinned && w.last_polled.is_none());
+        r.tag(addr(1), Tags::DUMB, 99);
+        let w = r.list().remove(0);
+        assert_eq!(w.first_seen, 77);
+        assert_eq!(w.tags, Tags::SMART.union(Tags::DUMB));
+        assert_eq!(r.tags_of(&addr(1)), w.tags);
+        assert_eq!(r.tags_of(&addr(2)), Tags::empty());
+    }
+
+    #[test]
+    fn tag_pins_an_observed_whale_and_keeps_its_stats() {
+        let mut r = registry_with(10, &[(1, 5.0, 1)]);
+        r.tag(addr(1), Tags::WHALE, 9);
+        assert!(!r.list()[0].pinned, "whale alone does not pin");
+        r.tag(addr(1), Tags::HLP, 9);
+        let w = r.list().remove(0);
+        assert!(w.pinned && w.trades == 1);
+        assert!(w.tags.contains(Tags::WHALE) && w.tags.contains(Tags::HLP));
+    }
+
+    #[test]
+    fn tag_on_full_registry_evicts_unpinned_only_for_unpinned_inserts() {
+        let mut r = registry_with(2, &[(1, 5.0, 1), (2, 6.0, 1)]);
+        r.tag(addr(3), Tags::SMART, 5);
+        assert_eq!(r.len(), 3, "pinned insert may exceed max");
+        r.tag(addr(4), Tags::WHALE, 5);
+        assert!(r.contains(&addr(3)), "pinned survives");
+        assert!(r.contains(&addr(4)));
+        assert_eq!(r.len(), 3, "one unpinned wallet was evicted");
+    }
+
+    #[test]
+    fn observe_marks_pinned_wallet_as_whale_too() {
+        let mut r = WhaleRegistry::new(5);
+        r.pin(addr(1), 0);
+        assert!(!r.tags_of(&addr(1)).contains(Tags::WHALE));
+        r.observe(addr(1), 10.0, 5);
+        assert_eq!(r.tags_of(&addr(1)), Tags::WATCHLIST.union(Tags::WHALE));
+    }
+
+    #[test]
+    fn retag_moves_tag_and_recomputes_pinning() {
+        let mut r = registry_with(10, &[(1, 5.0, 1), (2, 6.0, 1)]);
+        r.retag(Tags::SMART, &[addr(1), addr(3)], 50);
+        assert!(r.tags_of(&addr(1)).contains(Tags::SMART));
+        assert!(r.tags_of(&addr(3)).contains(Tags::SMART));
+        assert!(!r.tags_of(&addr(2)).contains(Tags::SMART));
+        assert!(
+            r.list()
+                .iter()
+                .find(|w| w.address == addr(1))
+                .unwrap()
+                .pinned
+        );
+        // Move the tag: wallet 1 loses it and unpins; wallet 3 (no trades) disappears.
+        r.retag(Tags::SMART, &[addr(2)], 60);
+        let w1 = r.list().into_iter().find(|w| w.address == addr(1)).unwrap();
+        assert!(!w1.pinned && w1.tags == Tags::WHALE);
+        assert!(!r.contains(&addr(3)));
+        assert!(r.tags_of(&addr(2)).contains(Tags::SMART));
+        assert_eq!(r.len(), 2);
+    }
+
+    #[test]
+    fn retag_keeps_other_pins_and_trade_history_and_removes_empty() {
+        let mut r = WhaleRegistry::new(10);
+        r.tag(addr(1), Tags::SMART.union(Tags::WATCHLIST), 0);
+        r.tag(addr(2), Tags::SMART, 0);
+        r.tag(addr(4), Tags::DUMB, 0);
+        r.retag(Tags::SMART, &[], 5);
+        let w1 = r.list().into_iter().find(|w| w.address == addr(1)).unwrap();
+        assert_eq!(w1.tags, Tags::WATCHLIST);
+        assert!(w1.pinned, "watchlist still pins");
+        assert!(!r.contains(&addr(2)), "no tags and no trades: removed");
+        assert!(r.contains(&addr(4)));
+        // A wallet with trades but no tags is kept.
+        let mut r = WhaleRegistry::new(10);
+        r.observe(addr(5), 1.0, 0);
+        r.tag(addr(5), Tags::SMART, 0);
+        r.retag(Tags::SMART, &[], 1);
+        r.retag(Tags::WHALE, &[], 1);
+        assert!(r.contains(&addr(5)), "trades > 0 keeps it");
+        assert_eq!(r.tags_of(&addr(5)), Tags::empty());
+    }
+
+    // ---- upsert change detection ----
+
+    fn sized(owner: u8, coin: &str, side: Side, size: f64, mark: Option<f64>) -> Position {
+        let mut p = pos(owner, coin, side, size * 10.0, 10.0, 5.0);
+        p.size = size;
+        p.mark_px = mark;
+        p.entry_px = 7.0;
+        p
+    }
+
+    fn one_change(prev: Position, next: Position) -> Option<PositionChange> {
+        let mut b = PositionBook::new();
+        b.upsert(snap(
+            1,
+            1,
+            vec![prev, sized(1, "ZZZ", Side::Long, 1.0, None)],
+        ));
+        let mut changes = b.upsert(snap(
+            1,
+            2,
+            vec![next, sized(1, "ZZZ", Side::Long, 1.0, None)],
+        ));
+        assert!(changes.len() <= 1);
+        changes.pop()
+    }
+
+    #[test]
+    fn first_snapshot_reports_no_changes() {
+        let mut b = PositionBook::new();
+        let ch = b.upsert(snap(
+            1,
+            1,
+            vec![sized(1, "BTC", Side::Long, 1.0, Some(10.0))],
+        ));
+        assert!(ch.is_empty());
+    }
+
+    #[test]
+    fn opened_closed_increased_reduced_flipped() {
+        let mut b = PositionBook::new();
+        b.upsert(snap(
+            1,
+            1,
+            vec![sized(1, "ETH", Side::Long, 1.0, Some(10.0))],
+        ));
+        // BTC opens (ETH unchanged).
+        let ch = b.upsert(snap(
+            1,
+            2,
+            vec![
+                sized(1, "ETH", Side::Long, 1.0, Some(10.0)),
+                sized(1, "BTC", Side::Short, 2.0, Some(100.0)),
+            ],
+        ));
+        assert_eq!(ch.len(), 1);
+        let c = &ch[0];
+        assert_eq!(c.kind, ChangeKind::Opened);
+        assert_eq!((c.size_before, c.size_after), (0.0, -2.0));
+        assert!((c.px - 100.0).abs() < 1e-9 && (c.delta_usd - 200.0).abs() < 1e-9);
+        assert_eq!(
+            (c.time, c.address, c.liquidation_px),
+            (2, addr(1), Some(5.0))
+        );
+        assert_eq!(&*c.coin, "BTC");
+
+        // ETH increased, BTC reduced in one snapshot: ordered by coin.
+        let ch = b.upsert(snap(
+            1,
+            3,
+            vec![
+                sized(1, "ETH", Side::Long, 3.0, Some(12.0)),
+                sized(1, "BTC", Side::Short, 0.5, Some(90.0)),
+            ],
+        ));
+        assert_eq!(ch.len(), 2);
+        assert_eq!((&*ch[0].coin, ch[0].kind), ("BTC", ChangeKind::Reduced));
+        assert_eq!((ch[0].size_before, ch[0].size_after), (-2.0, -0.5));
+        assert!((ch[0].delta_usd - 1.5 * 90.0).abs() < 1e-9);
+        assert_eq!((&*ch[1].coin, ch[1].kind), ("ETH", ChangeKind::Increased));
+        assert!((ch[1].delta_usd - 2.0 * 12.0).abs() < 1e-9);
+
+        // BTC flips short -> long, ETH closes.
+        let ch = b.upsert(snap(
+            1,
+            4,
+            vec![sized(1, "BTC", Side::Long, 1.0, Some(95.0))],
+        ));
+        assert_eq!(ch.len(), 2);
+        assert_eq!(ch[0].kind, ChangeKind::Flipped);
+        assert_eq!((ch[0].size_before, ch[0].size_after), (-0.5, 1.0));
+        assert!((ch[0].delta_usd - 1.5 * 95.0).abs() < 1e-9);
+        assert_eq!(ch[1].kind, ChangeKind::Closed);
+        assert_eq!((ch[1].size_before, ch[1].size_after), (3.0, 0.0));
+        assert!((ch[1].px - 12.0).abs() < 1e-9, "closed uses the old mark");
+        assert_eq!(ch[1].liquidation_px, None);
+        assert!((ch[1].delta_usd - 36.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn px_falls_back_to_entry_when_no_mark() {
+        let c = one_change(
+            sized(1, "BTC", Side::Long, 1.0, None),
+            sized(1, "BTC", Side::Long, 2.0, None),
+        )
+        .unwrap();
+        assert!((c.px - 7.0).abs() < 1e-9 && (c.delta_usd - 7.0).abs() < 1e-9);
+        let c = one_change(
+            sized(1, "BTC", Side::Long, 1.0, Some(9.0)),
+            sized(1, "BTC", Side::Long, 0.0, None),
+        );
+        assert_eq!(
+            c.unwrap().kind,
+            ChangeKind::Closed,
+            "zero size counts as absent"
+        );
+    }
+
+    #[test]
+    fn change_threshold_is_a_tenth_of_a_percent_of_the_larger_size() {
+        let up = |new: f64| {
+            one_change(
+                sized(1, "BTC", Side::Long, 1_000.0, Some(1.0)),
+                sized(1, "BTC", Side::Long, new, Some(1.0)),
+            )
+        };
+        assert!(up(1_000.5).is_none());
+        assert!(up(1_000.99).is_none());
+        assert_eq!(up(1_002.0).unwrap().kind, ChangeKind::Increased);
+        assert!(up(999.5).is_none());
+        assert_eq!(up(990.0).unwrap().kind, ChangeKind::Reduced);
+        // Tiny flips are still flips.
+        let c = one_change(
+            sized(1, "BTC", Side::Long, 0.0005, Some(1.0)),
+            sized(1, "BTC", Side::Short, 0.0005, Some(1.0)),
+        );
+        assert_eq!(c.unwrap().kind, ChangeKind::Flipped);
+    }
+
+    #[test]
+    fn empty_snapshot_closes_everything_and_removes_wallet() {
+        let mut b = book();
+        let ch = b.upsert(snap(2, 500, vec![]));
+        assert!(ch.is_empty(), "offsetting BTC long and short net to flat");
+        assert!(b.account(&addr(2)).is_none());
+
+        let mut b = book();
+        let ch = b.upsert(snap(1, 500, vec![]));
+        let kinds: Vec<(String, ChangeKind)> =
+            ch.iter().map(|c| (c.coin.to_string(), c.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("BTC".to_owned(), ChangeKind::Closed),
+                ("ETH".to_owned(), ChangeKind::Closed)
+            ]
+        );
+        assert!((ch[0].delta_usd - 100.0).abs() < 1e-9);
+        assert!(b.upsert(snap(1, 600, vec![])).is_empty(), "already gone");
+        assert!(b.upsert(snap(77, 600, vec![])).is_empty(), "never seen");
+    }
+
+    // ---- liquidation levels ----
+
+    fn liq_book() -> PositionBook {
+        let mut b = PositionBook::new();
+        let mut a = pos(1, "BTC", Side::Long, 1_000.0, 100.0, 95.2); // band [95, 95.5)
+        a.size = 10.0;
+        let c = pos(2, "BTC", Side::Long, 500.0, 100.0, 95.4);
+        let d = pos(3, "BTC", Side::Short, 300.0, 100.0, 104.9);
+        let e = pos(4, "BTC", Side::Short, 200.0, 100.0, 90.0); // short liq below mark still counts
+        let out = pos(5, "BTC", Side::Long, 9_000.0, 100.0, 50.0); // outside the range
+        let other = pos(6, "ETH", Side::Long, 9_000.0, 100.0, 95.2);
+        let mut none = pos(7, "BTC", Side::Long, 9_000.0, 100.0, 95.2);
+        none.liquidation_px = None;
+        let mut zero = pos(8, "BTC", Side::Long, 9_000.0, 100.0, 95.2);
+        zero.liquidation_px = Some(0.0);
+        for (n, p) in [
+            (1, a),
+            (2, c),
+            (3, d),
+            (4, e),
+            (5, out),
+            (6, other),
+            (7, none),
+            (8, zero),
+        ] {
+            b.upsert(snap(n, 0, vec![p]));
+        }
+        b
+    }
+
+    #[test]
+    fn liquidation_levels_band_by_price() {
+        let b = liq_book();
+        let levels = b.liquidation_levels("BTC", 100.0, 0.5, 10.0);
+        assert_eq!(levels.len(), 3);
+        // Prices ascending; empty bands omitted.
+        assert!(levels.windows(2).all(|w| w[0].price_low < w[1].price_low));
+        let l0 = &levels[0];
+        assert!((l0.price_low - 90.0).abs() < 1e-9 && (l0.price_high - 90.5).abs() < 1e-9);
+        assert_eq!((l0.long_usd, l0.short_usd, l0.positions), (0.0, 200.0, 1));
+        let l1 = &levels[1];
+        assert!((l1.price_low - 95.0).abs() < 1e-9 && (l1.price_high - 95.5).abs() < 1e-9);
+        assert_eq!((l1.long_usd, l1.short_usd, l1.positions), (1_500.0, 0.0, 2));
+        let l2 = &levels[2];
+        assert!((l2.price_low - 104.5).abs() < 1e-9);
+        assert_eq!((l2.long_usd, l2.short_usd, l2.positions), (0.0, 300.0, 1));
+        assert!(b.liquidation_levels("SOL", 100.0, 0.5, 10.0).is_empty());
+        assert!(b.liquidation_levels("btc", 100.0, 0.5, 10.0).is_empty());
+    }
+
+    #[test]
+    fn liquidation_levels_range_edges_are_inclusive() {
+        let mut b = PositionBook::new();
+        b.upsert(snap(
+            1,
+            0,
+            vec![pos(1, "BTC", Side::Long, 1.0, 100.0, 90.0)],
+        ));
+        b.upsert(snap(
+            2,
+            0,
+            vec![pos(2, "BTC", Side::Short, 2.0, 100.0, 110.0)],
+        ));
+        let levels = b.liquidation_levels("BTC", 100.0, 5.0, 10.0);
+        assert_eq!(levels.len(), 2);
+        assert_eq!(levels[0].long_usd, 1.0);
+        assert_eq!(
+            levels[1].short_usd, 2.0,
+            "upper edge falls in the last band"
+        );
+        assert!((levels[1].price_high - 110.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn liquidation_levels_reject_invalid_inputs() {
+        let b = liq_book();
+        let ok = b.liquidation_levels("BTC", 100.0, 0.5, 10.0);
+        assert!(!ok.is_empty());
+        for (mark, band, range) in [
+            (0.0, 0.5, 10.0),
+            (-1.0, 0.5, 10.0),
+            (f64::NAN, 0.5, 10.0),
+            (f64::INFINITY, 0.5, 10.0),
+            (100.0, 0.0, 10.0),
+            (100.0, -1.0, 10.0),
+            (100.0, f64::NAN, 10.0),
+            (100.0, 0.5, 0.0),
+            (100.0, 0.5, f64::NAN),
+            (100.0, 20.0, 10.0),
+            (100.0, 0.001, 10.0),
+        ] {
+            assert!(
+                b.liquidation_levels("BTC", mark, band, range).is_empty(),
+                "{mark} {band} {range}"
+            );
+        }
+        // 1,000 bands is allowed, 4,000 is over the 2,000 cap.
+        assert!(!b.liquidation_levels("BTC", 100.0, 0.02, 10.0).is_empty());
+        assert!(b.liquidation_levels("BTC", 100.0, 0.01, 20.0).is_empty());
+        // A range wider than 100 % clamps the low edge at zero.
+        assert!(!b.liquidation_levels("BTC", 100.0, 10.0, 150.0).is_empty());
+    }
+
+    // ---- near-liq snapshots ----
+
+    #[test]
+    fn near_liq_snapshots_filter_and_stamp() {
+        let mut b = PositionBook::new();
+        let mut no_mark = pos(3, "BTC", Side::Long, 5_000.0, 100.0, 99.0);
+        no_mark.mark_px = None;
+        let mut no_liq = pos(4, "BTC", Side::Long, 5_000.0, 100.0, 99.0);
+        no_liq.liquidation_px = None;
+        b.upsert(snap(
+            2,
+            0,
+            vec![
+                pos(2, "ETH", Side::Short, 5_000.0, 100.0, 104.0), // 4 %
+                pos(2, "BTC", Side::Long, 50.0, 100.0, 99.0),      // too small
+            ],
+        ));
+        b.upsert(snap(
+            1,
+            0,
+            vec![pos(1, "BTC", Side::Long, 5_000.0, 100.0, 98.0)],
+        )); // 2 %
+        b.upsert(snap(3, 0, vec![no_mark]));
+        b.upsert(snap(4, 0, vec![no_liq]));
+        b.upsert(snap(
+            5,
+            0,
+            vec![pos(5, "BTC", Side::Long, 5_000.0, 100.0, 80.0)],
+        )); // 20 %
+        let got = b.near_liq_snapshots(1_234, 5.0, 1_000.0);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].address, &*got[0].coin), (addr(1), "BTC"));
+        assert_eq!((got[1].address, &*got[1].coin), (addr(2), "ETH"));
+        assert!(got.iter().all(|s| s.time == 1_234));
+        assert!((got[0].distance_pct - 2.0).abs() < 1e-9);
+        assert!((got[0].mark_px - 100.0).abs() < 1e-9);
+        assert!((got[0].liquidation_px - 98.0).abs() < 1e-9);
+        assert_eq!(got[1].side, Side::Short);
+        assert!((got[1].notional - 5_000.0).abs() < 1e-9);
+        // Inclusive thresholds.
+        assert_eq!(b.near_liq_snapshots(0, 2.0, 5_000.0).len(), 1);
+        assert_eq!(b.near_liq_snapshots(0, 20.0, 0.0).len(), 4);
+        assert!(b.near_liq_snapshots(0, f64::NAN, 0.0).is_empty());
+        assert!(b.near_liq_snapshots(0, 5.0, f64::NAN).is_empty());
     }
 }

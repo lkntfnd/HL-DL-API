@@ -767,4 +767,178 @@ mod tests {
             Some(200)
         );
     }
+
+    fn snapshot(updated: Millis, size: f64) -> AccountSnapshot {
+        let mut p = position("BTC", Some(100.0));
+        p.size = size;
+        AccountSnapshot {
+            address: addr(1),
+            account_value: 0.0,
+            total_notional: 0.0,
+            positions: vec![p],
+            updated,
+        }
+    }
+
+    #[test]
+    fn upsert_account_publishes_position_change_on_second_snapshot() {
+        let s = Store::new(cfg());
+        let mut rx = s.subscribe();
+        s.upsert_account(snapshot(10, 1.0));
+        assert!(
+            rx.try_recv().is_err(),
+            "first snapshot has nothing to compare"
+        );
+        assert!(s.position_changes.read().is_empty());
+        s.upsert_account(snapshot(20, 3.0));
+        match rx.try_recv().unwrap() {
+            StreamEvent::PositionChange(c) => {
+                assert_eq!(c.kind, crate::ChangeKind::Increased);
+                assert_eq!((c.size_before, c.size_after, c.time), (1.0, 3.0, 20));
+                assert_eq!(c.address, addr(1));
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
+        assert_eq!(s.position_changes.read().len(), 1);
+        s.upsert_account(snapshot(30, 3.0));
+        assert!(
+            rx.try_recv().is_err(),
+            "unchanged snapshot publishes nothing"
+        );
+        assert_eq!(s.position_changes.read().len(), 1);
+    }
+
+    #[test]
+    fn minute_tick_runs_once_per_minute() {
+        let s = Store::new(StoreConfig {
+            near_liq_min_usd: 0.0,
+            ..cfg()
+        });
+        let mut p = position("BTC", Some(100.0));
+        p.liquidation_px = Some(99.0);
+        s.upsert_account(AccountSnapshot {
+            address: addr(1),
+            account_value: 0.0,
+            total_notional: 0.0,
+            positions: vec![p],
+            updated: 0,
+        });
+        s.minute_tick(5 * MIN + 1);
+        assert_eq!(s.near_liq.read().len(), 1);
+        s.minute_tick(5 * MIN + 59_999);
+        s.minute_tick(5 * MIN + 2);
+        assert_eq!(s.near_liq.read().len(), 1, "same minute is a no-op");
+        s.minute_tick(6 * MIN);
+        assert_eq!(s.near_liq.read().len(), 2);
+        s.minute_tick(5 * MIN);
+        assert_eq!(s.near_liq.read().len(), 2, "earlier minute is a no-op");
+    }
+
+    #[test]
+    fn minute_tick_samples_hlp_and_publishes_flip() {
+        let s = Store::new(cfg());
+        s.set_mids([(Coin::from("BTC"), 60_000.0), (Coin::from("ETH"), 3_000.0)]);
+        let strategy = |side: Side| HlpStrategy {
+            address: addr(9),
+            name: None,
+            account_value: 1.0,
+            positions: vec![Position {
+                side,
+                ..position("BTC", None)
+            }],
+            updated: 0,
+        };
+        let mut rx = s.subscribe();
+        s.upsert_hlp_strategy(strategy(Side::Long));
+        s.minute_tick(MIN);
+        assert!(rx.try_recv().is_err());
+        s.upsert_hlp_strategy(strategy(Side::Short));
+        s.minute_tick(2 * MIN);
+        match rx.try_recv().unwrap() {
+            StreamEvent::HlpFlip(f) => {
+                assert_eq!(
+                    (f.time, f.btc_px, f.eth_px),
+                    (2 * MIN, Some(60_000.0), Some(3_000.0))
+                );
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert_eq!(s.hlp.read().history(0).len(), 2);
+    }
+
+    #[test]
+    fn smart_rankings_tag_wallets_and_feed_the_minute_sample() {
+        let s = Store::new(cfg());
+        let stats = |n: u8| crate::TraderStats {
+            address: addr(n),
+            display_name: None,
+            account_value: 0.0,
+            pnl_day: 0.0,
+            pnl_week: 0.0,
+            pnl_month: 0.0,
+            pnl_all_time: 0.0,
+            roi_day: 0.0,
+            roi_week: 0.0,
+            roi_month: 0.0,
+            roi_all_time: 0.0,
+            volume_month: 0.0,
+        };
+        s.set_smart_rankings(SmartRankings {
+            smart: vec![stats(1)],
+            dumb: vec![stats(2)],
+            updated: 0,
+        });
+        assert!(s.whales.read().tags_of(&addr(1)).contains(Tags::SMART));
+        assert!(s.whales.read().tags_of(&addr(2)).contains(Tags::DUMB));
+        s.set_smart_rankings(SmartRankings {
+            smart: vec![stats(3)],
+            dumb: vec![stats(2)],
+            updated: 0,
+        });
+        assert!(
+            !s.whales.read().contains(&addr(1)),
+            "unranked wallet is dropped"
+        );
+        s.set_smart_rankings(SmartRankings {
+            smart: vec![stats(1)],
+            dumb: Vec::new(),
+            updated: 0,
+        });
+        let mut first = snapshot(1, 1.0);
+        first.positions[0].notional = 100.0;
+        s.upsert_account(first);
+        s.minute_tick(MIN);
+        let mut second = snapshot(2, 1.0);
+        second.positions[0].notional = 300.0;
+        s.upsert_account(second);
+        s.minute_tick(6 * MIN);
+        let sig = s.smart.read().signals(Window::M5, 6 * MIN);
+        assert_eq!(sig.len(), 1);
+        assert!((sig[0].smart_net_change_usd - 200.0).abs() < 1e-9);
+        assert_eq!(sig[0].signal, "accumulating");
+    }
+
+    #[test]
+    fn asset_ctxs_feed_oi_history() {
+        let s = Store::new(cfg());
+        let mut c = ctx("BTC", 10.0);
+        c.open_interest_usd = 5.0;
+        c.updated = 2 * MIN;
+        s.set_asset_ctxs([c]);
+        assert_eq!(s.oi.read().series("BTC", 0, 10 * MIN).len(), 1);
+    }
+
+    #[test]
+    fn trades_feed_bars_and_prune_drops_them() {
+        let s = Store::new(StoreConfig {
+            bar_retention_ms: MIN,
+            oi_retention_ms: MIN,
+            ..cfg()
+        });
+        s.ingest_trade(trade(10.0, 0));
+        assert_eq!(s.bars.read().coins().len(), 1);
+        s.prune(10 * MIN);
+        assert!(s.bars.read().coins().is_empty());
+    }
 }
