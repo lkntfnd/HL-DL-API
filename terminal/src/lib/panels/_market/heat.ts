@@ -1,0 +1,23 @@
+export const HEAT_STEPS = 6;
+export const HEAT_DECADES = 3;
+
+export interface HeatScale {
+  max: number;
+  floor: number;
+  step(usd: number): number;
+}
+
+// Log scale over the three decades below the largest band, so one huge cluster does not wash out the rest.
+export function heatScale(maxUsd: number): HeatScale {
+  const max = Number.isFinite(maxUsd) && maxUsd > 0 ? maxUsd : 0;
+  const top = max > 0 ? Math.log10(max) : 0;
+  return {
+    max,
+    floor: max / 10 ** HEAT_DECADES,
+    step(usd: number): number {
+      if (!(usd > 0) || max === 0) return 0;
+      const fraction = (Math.log10(usd) - top + HEAT_DECADES) / HEAT_DECADES;
+      return Math.min(HEAT_STEPS, Math.max(1, Math.ceil(fraction * HEAT_STEPS - 1e-9)));
+    },
+  };
+}

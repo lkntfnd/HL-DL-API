@@ -1,7 +1,32 @@
-import { placeholderPanel } from '../define';
+import { definePanel } from '../define';
 
-export default placeholderPanel({
+export type LmapSettings = {
+  bandPct: number;
+  rangePct: number;
+};
+
+export default definePanel({
   kind: 'LMAP',
+  mnemonic: 'LMAP',
   title: 'Liquidation map',
   symbolScoped: true,
+  topics: [],
+  defaultSettings: { bandPct: 0.5, rangePct: 15 } as LmapSettings,
+  fields: {
+    bandPct: {
+      type: 'number',
+      label: 'Band (% of mark, step 0.05)',
+      min: 0.05,
+      max: 5,
+      step: 0.05,
+    },
+    rangePct: {
+      type: 'number',
+      label: 'Range (± % of mark)',
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+  },
+  component: () => import('./Lmap.svelte'),
 });

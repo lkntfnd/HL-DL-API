@@ -98,6 +98,7 @@
   .workspace {
     position: relative;
     display: flex;
+    min-width: 0;
     min-height: 0;
     padding: var(--space-1);
   }

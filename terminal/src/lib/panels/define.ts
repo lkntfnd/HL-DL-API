@@ -61,6 +61,7 @@ export interface PanelDef<K extends string, S extends Settings> {
   mnemonic: string;
   title: string;
   symbolScoped: boolean;
+  allCoinsWithoutSymbol?: boolean;
   topics: readonly Topic[];
   defaultSettings: S;
   fields: Fields<S>;
@@ -71,24 +72,4 @@ export function definePanel<const K extends string, S extends Settings>(
   def: PanelDef<K, S>,
 ): PanelDef<K, S> {
   return def;
-}
-
-const NO_SETTINGS = {} as const;
-
-export function placeholderPanel<const K extends string>(def: {
-  kind: K;
-  title: string;
-  symbolScoped: boolean;
-  topics?: readonly Topic[];
-}): PanelDef<K, typeof NO_SETTINGS> {
-  return {
-    kind: def.kind,
-    mnemonic: def.kind,
-    title: def.title,
-    symbolScoped: def.symbolScoped,
-    topics: def.topics ?? [],
-    defaultSettings: NO_SETTINGS,
-    fields: {},
-    component: () => import('./Placeholder.svelte'),
-  };
 }

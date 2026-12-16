@@ -272,7 +272,15 @@ pub async fn stream(
         let s = s.clone();
         async move { s.shutdown_signal().await }
     };
-    let events = futures_util::stream::select(Box::pin(events) as EventStream, mids)
+    // An immediate frame flushes the headers through buffering proxies before the first event.
+    let opened = futures_util::stream::once(std::future::ready(Ok::<_, Infallible>(
+        Event::default().comment("open"),
+    )));
+    let events = opened
+        .chain(futures_util::stream::select(
+            Box::pin(events) as EventStream,
+            mids,
+        ))
         .take_until(Box::pin(shutdown));
     let mut resp = Sse::new(events)
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE))

@@ -1,0 +1,193 @@
+.ptoolbar {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  height: var(--bar-h);
+  padding: 0 var(--space-4);
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  color: var(--text-2);
+  font-size: var(--fs-2);
+  white-space: nowrap;
+}
+.ptoolbar label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.ptoolbar select,
+.ptoolbar input {
+  height: calc(var(--bar-h) - 6px);
+  padding: 0 var(--space-2);
+  background: var(--ground);
+  border: 1px solid var(--rule-strong);
+  color: var(--text);
+}
+.ptoolbar .group {
+  display: flex;
+  gap: var(--space-1);
+}
+.ptoolbar button {
+  height: calc(var(--bar-h) - 6px);
+  padding: 0 var(--space-3);
+  background: transparent;
+  border: 1px solid var(--rule-strong);
+  color: var(--text-3);
+}
+.ptoolbar button[aria-pressed='true'] {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.ptoolbar button:hover:not(:disabled) {
+  color: var(--text);
+}
+.ptoolbar button:disabled {
+  opacity: 0.5;
+}
+.ptoolbar .count {
+  margin-left: auto;
+  color: var(--text-3);
+}
+
+.ptable {
+  width: 100%;
+  table-layout: fixed;
+}
+.ptable thead th {
+  position: sticky;
+  top: var(--ptable-top, 0);
+  z-index: 1;
+  height: var(--row-h);
+  padding: 0 var(--space-3);
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  color: var(--text-3);
+  font-size: var(--fs-2);
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+.ptable thead th.sortable {
+  padding: 0;
+}
+.ptable thead button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--space-3);
+  background: transparent;
+  border: 0;
+  color: var(--text-3);
+  font-size: var(--fs-2);
+  white-space: nowrap;
+}
+.ptable thead th.num button {
+  justify-content: flex-end;
+}
+.ptable thead button:hover,
+.ptable th[aria-sort='ascending'] button,
+.ptable th[aria-sort='descending'] button {
+  color: var(--amber);
+}
+.ptable .num {
+  text-align: right;
+}
+.ptable td,
+.ptable tbody th {
+  height: var(--row-h);
+  padding: 0 var(--space-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+  font-weight: 400;
+  text-align: left;
+}
+.ptable td.num {
+  text-align: right;
+}
+.ptable .strong {
+  color: var(--text);
+  font-weight: 700;
+}
+.ptable tbody tr {
+  cursor: pointer;
+}
+.ptable tbody tr:hover {
+  background: var(--panel-raised);
+}
+.ptable tbody tr[data-selected] {
+  background: var(--amber-wash);
+}
+.ptable tbody tr:focus-visible {
+  outline: 1px solid var(--amber);
+  outline-offset: -1px;
+}
+.ptable tr.linked .coin {
+  color: var(--amber);
+}
+.ptable tr.fresh {
+  animation: ptable-print 1.4s ease-out;
+}
+@keyframes ptable-print {
+  from {
+    background: var(--amber-wash);
+  }
+  to {
+    background: transparent;
+  }
+}
+.ptable .bar-cell {
+  padding-right: var(--space-4);
+}
+.ptable .bar {
+  display: block;
+  height: 8px;
+}
+.ptable .bar[data-heat='1'] {
+  background: var(--heat-1);
+}
+.ptable .bar[data-heat='2'] {
+  background: var(--heat-2);
+}
+.ptable .bar[data-heat='3'] {
+  background: var(--heat-3);
+}
+.ptable .bar[data-heat='4'] {
+  background: var(--heat-4);
+}
+.ptable .bar[data-heat='5'] {
+  background: var(--heat-5);
+}
+.ptable .bar[data-heat='6'] {
+  background: var(--heat-6);
+}
+.ptable .prox {
+  display: block;
+  height: 8px;
+  background: var(--amber);
+}
+.ptable .prox-track {
+  display: block;
+  border-left: 1px solid var(--rule-strong);
+}
+.pnotice {
+  color: var(--amber);
+}
+
+/* Keeps a wide table from widening the tiled layout; the panel body scrolls instead. */
+.pcontain {
+  contain: inline-size;
+  min-width: 0;
+}
+.pempty {
+  max-width: 72ch;
+  padding: var(--space-5);
+  color: var(--text-2);
+}

@@ -51,6 +51,14 @@
       <button type="button" onclick={() => workspaces.dismissNotice()}>Dismiss</button>
     </span>
   {/if}
+  <a
+    class="item attribution"
+    href="https://www.tradingview.com/"
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    CHARTS BY TRADINGVIEW
+  </a>
   <span class="item hint">? KEYS</span>
 </footer>
 
@@ -67,6 +75,17 @@
     font-size: var(--fs-2);
     white-space: nowrap;
     overflow: hidden;
+  }
+  .attribution {
+    margin-left: auto;
+    color: var(--text-3);
+    text-decoration: none;
+  }
+  .attribution:hover,
+  .attribution:focus-visible {
+    color: var(--amber);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .item[data-tone='ok'] {
     color: var(--amber);
@@ -85,7 +104,6 @@
     color: var(--text);
   }
   .hint {
-    margin-left: auto;
     color: var(--text-3);
   }
 </style>

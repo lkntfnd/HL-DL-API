@@ -1,0 +1,68 @@
+.misc-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.misc-table thead th {
+  position: sticky;
+  top: var(--head-top, 0px);
+  z-index: 1;
+  height: var(--row-h);
+  padding: 0 var(--space-3);
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  color: var(--text-3);
+  font-size: var(--fs-2);
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+.misc-table thead th.sortable {
+  padding: 0;
+}
+.misc-table thead th button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--space-3);
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font-size: inherit;
+  white-space: nowrap;
+}
+.misc-table thead th.num button {
+  justify-content: flex-end;
+}
+.misc-table thead th button:hover,
+.misc-table thead th[aria-sort='ascending'],
+.misc-table thead th[aria-sort='descending'] {
+  color: var(--amber);
+}
+.misc-table td,
+.misc-table tbody th {
+  height: var(--row-h);
+  padding: 0 var(--space-3);
+  overflow: hidden;
+  color: var(--text-2);
+  font-weight: 400;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.misc-table .num,
+.misc-table thead th.num {
+  text-align: right;
+}
+.misc-table .strong {
+  color: var(--text);
+  font-weight: 700;
+}
+.misc-table tbody tr:hover {
+  background: var(--panel-raised);
+}
+.misc-table tbody tr:focus-visible {
+  outline: 1px solid var(--amber);
+  outline-offset: -1px;
+}

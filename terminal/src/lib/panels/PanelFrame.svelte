@@ -104,7 +104,9 @@
       <span class="title">{def.title}</span>
     </h2>
     {#if def.symbolScoped || symbol !== null}
-      <span class="symbol" class:missing={symbol === null}>{symbol ?? 'NO COIN'}</span>
+      <span class="symbol" class:missing={symbol === null && !def.allCoinsWithoutSymbol}>
+        {symbol ?? (def.allCoinsWithoutSymbol ? 'ALL COINS' : 'NO COIN')}
+      </span>
     {/if}
     <button
       type="button"
@@ -322,6 +324,7 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
+    contain: inline-size;
   }
   .body:focus-visible {
     outline-offset: -2px;

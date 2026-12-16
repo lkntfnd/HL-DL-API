@@ -1,0 +1,166 @@
+import {
+  CandlestickSeries,
+  createChart,
+  createSeriesMarkers,
+  HistogramSeries,
+  LineStyle,
+  type IChartApi,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type MouseEventParams,
+  type SeriesMarkerBar,
+  type Time,
+  type UTCTimestamp,
+} from 'lightweight-charts';
+import { priceDecimals } from '../../format';
+import { chartOptions } from '../_market/chart';
+import { cursorIndex, placeCursor, type CursorMove } from '../_market/cursor';
+import { readPalette, withAlpha, type Palette } from '../_market/palette';
+import { applyMid, type Candle } from './candles';
+import { LiqMapPrimitive, type HeatBand } from './liqmap';
+
+const INITIAL_BARS = 160;
+const BAND_ALPHA = 0.42;
+const VOLUME_ALPHA = 0.45;
+
+export interface CandleChartEvents {
+  onHover(candle: Candle | null): void;
+  onLast(candle: Candle | null): void;
+}
+
+export class CandleChart {
+  readonly palette: Palette;
+  readonly #chart: IChartApi;
+  readonly #candles: ISeriesApi<'Candlestick'>;
+  readonly #volume: ISeriesApi<'Histogram'>;
+  readonly #markers: ISeriesMarkersPluginApi<Time>;
+  readonly #liqMap: LiqMapPrimitive;
+  readonly #byTime = new Map<number, Candle>();
+  readonly #events: CandleChartEvents;
+  #last: Candle | undefined;
+  #cursor: number | null = null;
+  #decimals = -1;
+  #fitted = false;
+
+  constructor(el: HTMLElement, events: CandleChartEvents) {
+    const p = readPalette(el);
+    this.palette = p;
+    this.#events = events;
+    const font = getComputedStyle(el).getPropertyValue('--font-mono').trim() || 'monospace';
+    this.#chart = createChart(el, chartOptions(p, font));
+    this.#candles = this.#chart.addSeries(CandlestickSeries, {
+      upColor: 'rgba(0, 0, 0, 0)',
+      borderUpColor: p.up,
+      wickUpColor: p.up,
+      downColor: p.down,
+      borderDownColor: p.down,
+      wickDownColor: p.down,
+      priceLineColor: p.amber,
+      priceLineStyle: LineStyle.Dashed,
+    });
+    this.#candles.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.22 } });
+    this.#volume = this.#chart.addSeries(HistogramSeries, {
+      priceScaleId: 'volume',
+      priceFormat: { type: 'volume' },
+      lastValueVisible: false,
+      priceLineVisible: false,
+    });
+    this.#chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
+    this.#markers = createSeriesMarkers(this.#candles, []);
+    this.#liqMap = new LiqMapPrimitive(p.heat.map((c) => withAlpha(c, BAND_ALPHA)));
+    this.#candles.attachPrimitive(this.#liqMap);
+    this.#chart.subscribeCrosshairMove(this.#onCrosshair);
+  }
+
+  setCandles(candles: readonly Candle[], mid: number | null, now: number, intervalMs: number) {
+    this.#byTime.clear();
+    for (const c of candles) this.#byTime.set(c.time, c);
+    this.#last = candles[candles.length - 1];
+    this.#setPrecision();
+    this.#candles.setData([...candles]);
+    this.#volume.setData(candles.map((c) => this.#volumeBar(c)));
+    if (!this.#fitted && candles.length > 0) {
+      this.#fitted = true;
+      const scale = this.#chart.timeScale();
+      if (candles.length > INITIAL_BARS) {
+        scale.setVisibleLogicalRange({
+          from: candles.length - INITIAL_BARS,
+          to: candles.length + 4,
+        });
+      } else {
+        scale.fitContent();
+      }
+    }
+    if (mid !== null) this.live(mid, now, intervalMs);
+    else this.#events.onLast(this.#last ?? null);
+  }
+
+  live(mid: number, now: number, intervalMs: number) {
+    const next = applyMid(this.#last, mid, now, intervalMs);
+    if (!next) return;
+    this.#last = next;
+    this.#byTime.set(next.time, next);
+    this.#candles.update(next);
+    this.#volume.update(this.#volumeBar(next));
+    this.#events.onLast(next);
+  }
+
+  range(): { first: number; last: number } | null {
+    const first = this.#byTime.keys().next();
+    return first.done || !this.#last ? null : { first: first.value, last: this.#last.time };
+  }
+
+  moveCursor(move: CursorMove) {
+    const times = [...this.#byTime.keys()];
+    if (times.length === 0) return;
+    const index = cursorIndex(
+      times.length,
+      this.#cursor === null ? -1 : times.indexOf(this.#cursor),
+      move,
+    );
+    const candle = this.#byTime.get(times[index]!)!;
+    this.#cursor = candle.time;
+    placeCursor(this.#chart, this.#candles, index, candle.time, candle.close);
+    this.#events.onHover(candle);
+  }
+
+  clearCursor() {
+    this.#cursor = null;
+    this.#chart.clearCrosshairPosition();
+    this.#events.onHover(null);
+  }
+
+  setMarkers(markers: SeriesMarkerBar<UTCTimestamp>[]) {
+    this.#markers.setMarkers(markers);
+  }
+
+  setBands(bands: readonly HeatBand[]) {
+    this.#liqMap.setBands(bands);
+  }
+
+  destroy() {
+    this.#chart.unsubscribeCrosshairMove(this.#onCrosshair);
+    this.#chart.remove();
+  }
+
+  #volumeBar(c: Candle) {
+    const color = c.close >= c.open ? this.palette.up : this.palette.down;
+    return { time: c.time, value: c.volume, color: withAlpha(color, VOLUME_ALPHA) };
+  }
+
+  #setPrecision() {
+    const ref = this.#last?.close;
+    if (ref === undefined) return;
+    const decimals = priceDecimals(ref);
+    if (decimals === this.#decimals) return;
+    this.#decimals = decimals;
+    this.#candles.applyOptions({
+      priceFormat: { type: 'price', precision: decimals, minMove: 10 ** -decimals },
+    });
+  }
+
+  readonly #onCrosshair = (param: MouseEventParams<Time>) => {
+    const candle = typeof param.time === 'number' ? this.#byTime.get(param.time) : undefined;
+    this.#events.onHover(candle ?? null);
+  };
+}
