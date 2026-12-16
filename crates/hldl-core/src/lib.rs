@@ -4,14 +4,23 @@
 //! the HTTP layer reads from it. Every collection is bounded by time and count.
 
 pub mod flow;
+pub mod hlp;
+pub mod market;
 pub mod positions;
 pub mod series;
+pub mod smart;
 pub mod store;
 pub mod types;
 
 pub use flow::{CoinFlow, CvdPoint, FlowBuckets, FlowSummary};
-pub use positions::{PositionBook, WhaleInfo, WhaleRegistry};
+pub use hlp::{HlpDeltaPoint, HlpFlip, HlpNet, HlpSentiment, HlpState, HlpStrategy, HlpSummary};
+pub use market::{Bar, BarStore, FundingVenue, OiChange, OiHistory, OiPoint, PredictedFunding};
+pub use positions::{
+    ChangeKind, LiqLevel, NearLiqSnapshot, PositionBook, PositionChange, Tags, WhaleInfo,
+    WhaleRegistry,
+};
 pub use series::{RingWindow, Timestamped};
+pub use smart::{CohortNet, SmartMoney, SmartRankings, SmartSignal, TraderStats};
 pub use store::{FeedHealth, FeedStatusBoard, Store, StoreConfig, StreamEvent};
 pub use types::*;
 

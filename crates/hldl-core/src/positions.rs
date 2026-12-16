@@ -4,7 +4,58 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::{AccountSnapshot, Address, Millis, Position, Side};
+use crate::{AccountSnapshot, Address, Coin, Millis, Position, Side};
+
+/// Why a wallet is tracked. Serializes as a list of names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Tags(u8);
+
+impl Tags {
+    /// Discovered from whale-sized trades.
+    pub const WHALE: Self = Self(1);
+    /// Configured watchlist.
+    pub const WATCHLIST: Self = Self(1 << 1);
+    /// Top of the leaderboard by 30-day PnL.
+    pub const SMART: Self = Self(1 << 2);
+    /// Bottom of the leaderboard by 30-day PnL.
+    pub const DUMB: Self = Self(1 << 3);
+    pub const HLP: Self = Self(1 << 4);
+    pub const LIQUIDATOR: Self = Self(1 << 5);
+    /// Tags that pin a wallet (never evicted).
+    pub const PINNING: Self = Self((1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5));
+
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+    #[must_use]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+    /// Names in a fixed order: whale, watchlist, smart, dumb, hlp, liquidator.
+    #[must_use]
+    pub fn names(self) -> Vec<&'static str> {
+        todo!()
+    }
+}
+
+impl Serialize for Tags {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.names().serialize(s)
+    }
+}
 
 /// What we know about a discovered whale wallet.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -15,8 +66,9 @@ pub struct WhaleInfo {
     /// Sum of notional of whale-sized trades observed for this wallet.
     pub volume_usd: f64,
     pub trades: u64,
-    /// Configured watchlist entries are never evicted.
+    /// True when `tags` intersects [`Tags::PINNING`]; pinned wallets are never evicted.
     pub pinned: bool,
+    pub tags: Tags,
     pub last_polled: Option<Millis>,
 }
 
@@ -60,24 +112,29 @@ impl WhaleRegistry {
                 volume_usd: notional,
                 trades: 1,
                 pinned: false,
+                tags: Tags::WHALE,
                 last_polled: None,
             },
         );
     }
-    /// Add a pinned watchlist wallet.
+    /// Add a pinned watchlist wallet (same as `tag(addr, Tags::WATCHLIST, now)`).
     pub fn pin(&mut self, addr: Address, now: Millis) {
-        self.wallets
-            .entry(addr)
-            .and_modify(|w| w.pinned = true)
-            .or_insert(WhaleInfo {
-                address: addr,
-                first_seen: now,
-                last_seen: now,
-                volume_usd: 0.0,
-                trades: 0,
-                pinned: true,
-                last_polled: None,
-            });
+        self.tag(addr, Tags::WATCHLIST, now);
+    }
+    /// Add `tags` to a wallet, inserting it if absent; keeps `pinned` in step
+    /// with [`Tags::PINNING`]. Pinned inserts may exceed `max`.
+    pub fn tag(&mut self, _addr: Address, _tags: Tags, _now: Millis) {
+        todo!()
+    }
+    /// Make `tag` (one flag) apply to exactly `addrs`: add it to each of them
+    /// and remove it from every other wallet. A wallet left with no tags at all
+    /// and no observed trades is removed.
+    pub fn retag(&mut self, _tag: Tags, _addrs: &[Address], _now: Millis) {
+        todo!()
+    }
+    #[must_use]
+    pub fn tags_of(&self, addr: &Address) -> Tags {
+        self.wallets.get(addr).map_or(Tags::empty(), |w| w.tags)
     }
 
     fn eviction_victim(&self) -> Option<Address> {
@@ -149,18 +206,113 @@ pub struct PositionBook {
     accounts: HashMap<Address, AccountSnapshot>,
 }
 
+/// Kind of change between two snapshots of one wallet's position in one coin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Opened,
+    Increased,
+    Reduced,
+    Closed,
+    /// Long to short or short to long between snapshots.
+    Flipped,
+}
+
+/// A tracked wallet changed a position between two polls.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PositionChange {
+    pub address: Address,
+    pub coin: Coin,
+    pub kind: ChangeKind,
+    /// Signed size before (positive long, negative short; 0 when opened).
+    pub size_before: f64,
+    /// Signed size after (0 when closed).
+    pub size_after: f64,
+    /// USD value of `|size_after - size_before|` at `px`.
+    pub delta_usd: f64,
+    /// Mark (or entry, if no mark) price of the newer snapshot, or of the older one when closed.
+    pub px: f64,
+    /// Liquidation price after the change, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liquidation_px: Option<f64>,
+    pub time: Millis,
+}
+
+impl crate::Timestamped for PositionChange {
+    fn ts(&self) -> Millis {
+        self.time
+    }
+}
+
+/// One-minute snapshot of a position close to liquidation.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NearLiqSnapshot {
+    pub time: Millis,
+    pub address: Address,
+    pub coin: Coin,
+    pub side: Side,
+    pub size: f64,
+    pub notional: f64,
+    pub entry_px: f64,
+    pub mark_px: f64,
+    pub liquidation_px: f64,
+    pub distance_pct: f64,
+}
+
+impl crate::Timestamped for NearLiqSnapshot {
+    fn ts(&self) -> Millis {
+        self.time
+    }
+}
+
+/// Tracked liquidation prices of one coin grouped into a price band.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LiqLevel {
+    pub price_low: f64,
+    pub price_high: f64,
+    /// Notional of long positions liquidated inside this band (below the mark).
+    pub long_usd: f64,
+    /// Notional of short positions liquidated inside this band (above the mark).
+    pub short_usd: f64,
+    pub positions: u32,
+}
+
 impl PositionBook {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
-    /// Replace the wallet's snapshot. A snapshot with no positions removes the wallet.
-    pub fn upsert(&mut self, snapshot: AccountSnapshot) {
-        if snapshot.positions.is_empty() {
-            self.accounts.remove(&snapshot.address);
-        } else {
-            self.accounts.insert(snapshot.address, snapshot);
-        }
+    /// Replace the wallet's snapshot and return what changed per coin compared
+    /// with the previous snapshot (none for a wallet seen for the first time).
+    /// Size changes below 0.1 % of the larger size are ignored. A snapshot with
+    /// no positions removes the wallet (its positions are reported closed).
+    pub fn upsert(&mut self, _snapshot: AccountSnapshot) -> Vec<PositionChange> {
+        todo!()
+    }
+    /// Price bands of `band_pct` percent of `mark_px` (e.g. 0.5) covering
+    /// `mark_px * (1 ± range_pct / 100)`, ordered by price ascending, with the
+    /// notional of tracked positions whose liquidation price falls in each band.
+    /// Empty bands are omitted. Invalid inputs → empty.
+    #[must_use]
+    pub fn liquidation_levels(
+        &self,
+        _coin: &str,
+        _mark_px: f64,
+        _band_pct: f64,
+        _range_pct: f64,
+    ) -> Vec<LiqLevel> {
+        todo!()
+    }
+    /// Positions with `distance_to_liq_pct() <= max_pct` and notional >= `min_notional`,
+    /// as snapshots stamped `now`.
+    #[must_use]
+    pub fn near_liq_snapshots(
+        &self,
+        _now: Millis,
+        _max_pct: f64,
+        _min_notional: f64,
+    ) -> Vec<NearLiqSnapshot> {
+        todo!()
     }
     #[must_use]
     pub fn account(&self, addr: &Address) -> Option<&AccountSnapshot> {

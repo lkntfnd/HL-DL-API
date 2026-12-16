@@ -11,8 +11,10 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::{
-    AccountSnapshot, AssetCtx, Coin, FlowBuckets, Liquidation, Millis, PolyTrade, PolyTrader,
-    PositionBook, RingWindow, Trade, WhaleRegistry, now_ms,
+    AccountSnapshot, Address, AssetCtx, BarStore, Coin, FlowBuckets, HlpFlip, HlpState,
+    HlpStrategy, Liquidation, Millis, NearLiqSnapshot, OiHistory, PolyTrade, PolyTrader,
+    PositionBook, PositionChange, PredictedFunding, RingWindow, SmartMoney, SmartRankings, Tags,
+    Trade, WhaleRegistry, now_ms,
 };
 
 const MIN: Millis = 60_000;
@@ -26,20 +28,32 @@ pub struct StoreConfig {
     pub whale_trade_usd: f64,
     /// Trades at or above this notional are large trades. Default 100_000.
     pub large_trade_usd: f64,
-    pub liquidation_retention_ms: Millis, // 7d
-    pub liquidation_max: usize,           // 1_000_000
-    pub trade_retention_ms: Millis,       // 15m
-    pub trade_max: usize,                 // 200_000
-    pub whale_trade_retention_ms: Millis, // 24h
-    pub whale_trade_max: usize,           // 100_000
-    pub large_trade_retention_ms: Millis, // 24h
-    pub large_trade_max: usize,           // 50_000
-    pub flow_retention_ms: Millis,        // 24h
-    pub whale_registry_max: usize,        // 5_000
-    pub position_max_age_ms: Millis,      // 1h
-    pub poly_retention_ms: Millis,        // 7d
-    pub poly_max: usize,                  // 100_000
-    pub stream_capacity: usize,           // 4_096
+    pub liquidation_retention_ms: Millis,     // 7d
+    pub liquidation_max: usize,               // 1_000_000
+    pub trade_retention_ms: Millis,           // 15m
+    pub trade_max: usize,                     // 200_000
+    pub whale_trade_retention_ms: Millis,     // 24h
+    pub whale_trade_max: usize,               // 100_000
+    pub large_trade_retention_ms: Millis,     // 24h
+    pub large_trade_max: usize,               // 50_000
+    pub flow_retention_ms: Millis,            // 24h
+    pub whale_registry_max: usize,            // 5_000
+    pub position_max_age_ms: Millis,          // 1h
+    pub poly_retention_ms: Millis,            // 7d
+    pub poly_max: usize,                      // 100_000
+    pub stream_capacity: usize,               // 4_096
+    pub bar_retention_ms: Millis,             // 48h
+    pub oi_retention_ms: Millis,              // 48h
+    pub hlp_retention_ms: Millis,             // 7d
+    pub smart_retention_ms: Millis,           // 48h
+    pub position_change_retention_ms: Millis, // 24h
+    pub position_change_max: usize,           // 100_000
+    pub near_liq_retention_ms: Millis,        // 24h
+    pub near_liq_max: usize,                  // 300_000
+    /// Snapshot positions within this distance to liquidation. Default 15.
+    pub near_liq_max_pct: f64,
+    /// ... with at least this notional. Default 10_000.
+    pub near_liq_min_usd: f64,
 }
 
 impl Default for StoreConfig {
@@ -61,6 +75,16 @@ impl Default for StoreConfig {
             poly_retention_ms: 7 * DAY,
             poly_max: 100_000,
             stream_capacity: 4_096,
+            bar_retention_ms: 2 * DAY,
+            oi_retention_ms: 2 * DAY,
+            hlp_retention_ms: 7 * DAY,
+            smart_retention_ms: 2 * DAY,
+            position_change_retention_ms: DAY,
+            position_change_max: 100_000,
+            near_liq_retention_ms: DAY,
+            near_liq_max: 300_000,
+            near_liq_max_pct: 15.0,
+            near_liq_min_usd: 10_000.0,
         }
     }
 }
@@ -72,7 +96,12 @@ impl Default for StoreConfig {
 pub enum StreamEvent {
     Liquidation(Liquidation),
     WhaleTrade(Trade),
+    /// Trade at or above `large_trade_usd` (also published as `WhaleTrade` when whale-sized).
+    LargeTrade(Trade),
     PolyWhale(PolyTrade),
+    /// A tracked wallet opened, changed or closed a position.
+    PositionChange(PositionChange),
+    HlpFlip(HlpFlip),
 }
 
 /// Health of one upstream feed.
@@ -152,7 +181,17 @@ pub struct Store {
     pub whales: RwLock<WhaleRegistry>,
     pub poly_trades: RwLock<RingWindow<PolyTrade>>,
     pub poly_leaders: RwLock<Vec<PolyTrader>>,
+    pub bars: RwLock<BarStore>,
+    pub oi: RwLock<OiHistory>,
+    pub funding: RwLock<HashMap<Coin, PredictedFunding>>,
+    pub hlp: RwLock<HlpState>,
+    pub smart: RwLock<SmartMoney>,
+    pub position_changes: RwLock<RingWindow<PositionChange>>,
+    pub near_liq: RwLock<RingWindow<NearLiqSnapshot>>,
+    /// Operator-provided wallet names.
+    pub labels: RwLock<HashMap<Address, Arc<str>>>,
     pub feeds: FeedStatusBoard,
+    last_minute: RwLock<Millis>,
     events: broadcast::Sender<StreamEvent>,
     symbols: RwLock<HashSet<Coin>>,
 }
@@ -183,7 +222,19 @@ impl Store {
             whales: RwLock::new(WhaleRegistry::new(cfg.whale_registry_max)),
             poly_trades: RwLock::new(RingWindow::new(cfg.poly_retention_ms, cfg.poly_max)),
             poly_leaders: RwLock::new(Vec::new()),
+            bars: RwLock::new(BarStore::new(cfg.bar_retention_ms)),
+            oi: RwLock::new(OiHistory::new(cfg.oi_retention_ms)),
+            funding: RwLock::new(HashMap::new()),
+            hlp: RwLock::new(HlpState::new(cfg.hlp_retention_ms)),
+            smart: RwLock::new(SmartMoney::new(cfg.smart_retention_ms)),
+            position_changes: RwLock::new(RingWindow::new(
+                cfg.position_change_retention_ms,
+                cfg.position_change_max,
+            )),
+            near_liq: RwLock::new(RingWindow::new(cfg.near_liq_retention_ms, cfg.near_liq_max)),
+            labels: RwLock::new(HashMap::new()),
             feeds: FeedStatusBoard::default(),
+            last_minute: RwLock::new(0),
             events,
             symbols: RwLock::new(HashSet::new()),
             cfg,
@@ -209,8 +260,10 @@ impl Store {
         let is_whale = t.notional >= self.cfg.whale_trade_usd;
         self.trades.write().push(t.clone());
         self.flow.write().record(&t);
+        self.bars.write().record(&t);
         if is_large {
             self.large_trades.write().push(t.clone());
+            self.publish(StreamEvent::LargeTrade(t.clone()));
         }
         if is_whale {
             self.whale_trades.write().push(t.clone());
@@ -247,9 +300,83 @@ impl Store {
     }
     /// Upsert contexts by coin.
     pub fn set_asset_ctxs<I: IntoIterator<Item = AssetCtx>>(&self, ctxs: I) {
+        let ctxs: Vec<AssetCtx> = ctxs.into_iter().collect();
+        {
+            let mut oi = self.oi.write();
+            for c in &ctxs {
+                oi.record(c);
+            }
+        }
         self.asset_ctxs
             .write()
             .extend(ctxs.into_iter().map(|c| (c.coin.clone(), c)));
+    }
+    /// Replace predicted funding for the given coins.
+    pub fn set_predicted_funding<I: IntoIterator<Item = PredictedFunding>>(&self, items: I) {
+        self.funding
+            .write()
+            .extend(items.into_iter().map(|f| (f.coin.clone(), f)));
+    }
+    /// Store an HLP strategy snapshot (fills `mark_px` from mids when absent).
+    pub fn upsert_hlp_strategy(&self, mut s: HlpStrategy) {
+        {
+            let mids = self.mids.read();
+            for p in s.positions.iter_mut().filter(|p| p.mark_px.is_none()) {
+                p.mark_px = mids.get(&p.coin).copied();
+            }
+        }
+        self.hlp.write().upsert_strategy(s);
+    }
+    /// Replace leaderboard rankings and retag the ranked wallets in the
+    /// registry (`SMART` / `DUMB`) so their positions are polled.
+    pub fn set_smart_rankings(&self, r: SmartRankings) {
+        let now = now_ms();
+        let smart: Vec<Address> = r.smart.iter().map(|t| t.address).collect();
+        let dumb: Vec<Address> = r.dumb.iter().map(|t| t.address).collect();
+        {
+            let mut whales = self.whales.write();
+            whales.retag(Tags::SMART, &smart, now);
+            whales.retag(Tags::DUMB, &dumb, now);
+        }
+        self.smart.write().set_rankings(r);
+    }
+    /// Replace operator wallet labels.
+    pub fn set_labels(&self, labels: HashMap<Address, Arc<str>>) {
+        *self.labels.write() = labels;
+    }
+    #[must_use]
+    pub fn label(&self, addr: &Address) -> Option<Arc<str>> {
+        self.labels.read().get(addr).cloned()
+    }
+    /// Once per wall-clock minute (no-op otherwise): HLP delta sample (publishes
+    /// `HlpFlip`), smart-money positioning sample, near-liquidation snapshots.
+    /// Call about once per second.
+    pub fn minute_tick(&self, now: Millis) {
+        let minute = now - now.rem_euclid(MIN);
+        {
+            let mut last = self.last_minute.write();
+            if *last >= minute {
+                return;
+            }
+            *last = minute;
+        }
+        let (btc, eth) = {
+            let mids = self.mids.read();
+            (mids.get("BTC").copied(), mids.get("ETH").copied())
+        };
+        let flip = self.hlp.write().sample(now, btc, eth);
+        if let Some(f) = flip {
+            self.publish(StreamEvent::HlpFlip(f));
+        }
+        let snaps = {
+            let book = self.positions.read();
+            self.smart.write().sample(now, &book);
+            book.near_liq_snapshots(now, self.cfg.near_liq_max_pct, self.cfg.near_liq_min_usd)
+        };
+        let mut near = self.near_liq.write();
+        for s in snaps {
+            near.push(s);
+        }
     }
     pub fn set_poly_leaders(&self, leaders: Vec<PolyTrader>) {
         *self.poly_leaders.write() = leaders;
@@ -266,7 +393,19 @@ impl Store {
                 p.mark_px = mids.get(&p.coin).copied();
             }
         }
-        self.positions.write().upsert(snapshot);
+        let changes = self.positions.write().upsert(snapshot);
+        if changes.is_empty() {
+            return;
+        }
+        {
+            let mut ring = self.position_changes.write();
+            for c in &changes {
+                ring.push(c.clone());
+            }
+        }
+        for c in changes {
+            self.publish(StreamEvent::PositionChange(c));
+        }
     }
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<StreamEvent> {
@@ -280,6 +419,10 @@ impl Store {
         self.large_trades.write().prune(now);
         self.flow.write().prune(now);
         self.poly_trades.write().prune(now);
+        self.bars.write().prune(now);
+        self.oi.write().prune(now);
+        self.position_changes.write().prune(now);
+        self.near_liq.write().prune(now);
         self.positions
             .write()
             .prune(now, self.cfg.position_max_age_ms);

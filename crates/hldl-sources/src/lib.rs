@@ -71,6 +71,16 @@ pub struct SourcesConfig {
     pub polymarket: bool,
     /// Polymarket whale fill threshold in USD. Default 1_000.
     pub poly_min_usd: f64,
+    /// Poll HLP strategy vaults. Default true.
+    pub hlp: bool,
+    /// Poll the Hyperliquid leaderboard and track ranked wallets. Default true.
+    pub smart_money: bool,
+    /// Wallets per cohort (smart and dumb) taken from the leaderboard. Default 100.
+    pub smart_top_n: usize,
+    /// Poll cross-venue predicted funding. Default true.
+    pub funding: bool,
+    /// Also poll HIP-3 dex positions of tracked wallets seen trading HIP-3 coins. Default true.
+    pub hip3_positions: bool,
 }
 
 impl Default for SourcesConfig {
@@ -87,6 +97,11 @@ impl Default for SourcesConfig {
             okx: true,
             polymarket: true,
             poly_min_usd: 1_000.0,
+            hlp: true,
+            smart_money: true,
+            smart_top_n: 100,
+            funding: true,
+            hip3_positions: true,
         }
     }
 }
