@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{AccountSnapshot, Address, Coin, Millis, Position, Side};
 
@@ -69,8 +69,26 @@ impl Serialize for Tags {
     }
 }
 
+/// Unknown names are ignored so newer servers stay readable.
+impl<'de> Deserialize<'de> for Tags {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let names = Vec::<std::borrow::Cow<'de, str>>::deserialize(d)?;
+        Ok(names.iter().fold(Self::empty(), |t, n| {
+            t.union(match n.as_ref() {
+                "whale" => Self::WHALE,
+                "watchlist" => Self::WATCHLIST,
+                "smart" => Self::SMART,
+                "dumb" => Self::DUMB,
+                "hlp" => Self::HLP,
+                "liquidator" => Self::LIQUIDATOR,
+                _ => Self::empty(),
+            })
+        }))
+    }
+}
+
 /// What we know about a discovered whale wallet.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WhaleInfo {
     pub address: Address,
     pub first_seen: Millis,
@@ -258,7 +276,7 @@ pub struct PositionBook {
 }
 
 /// Kind of change between two snapshots of one wallet's position in one coin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
     Opened,
@@ -270,7 +288,7 @@ pub enum ChangeKind {
 }
 
 /// A tracked wallet changed a position between two polls.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PositionChange {
     pub address: Address,
     pub coin: Coin,
@@ -296,7 +314,7 @@ impl crate::Timestamped for PositionChange {
 }
 
 /// One-minute snapshot of a position close to liquidation.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NearLiqSnapshot {
     pub time: Millis,
     pub address: Address,
@@ -317,7 +335,7 @@ impl crate::Timestamped for NearLiqSnapshot {
 }
 
 /// Tracked liquidation prices of one coin grouped into a price band.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiqLevel {
     pub price_low: f64,
     pub price_high: f64,

@@ -5,12 +5,12 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Address, Coin, Millis, Position, Side};
 
 /// One HLP strategy vault.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpStrategy {
     pub address: Address,
     /// Upstream vault name when known.
@@ -22,7 +22,7 @@ pub struct HlpStrategy {
 }
 
 /// Net HLP exposure in one coin across all strategies (positive = net long).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpNet {
     pub coin: Coin,
     pub size: f64,
@@ -30,7 +30,7 @@ pub struct HlpNet {
     pub strategies: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpSummary {
     pub account_value: f64,
     pub strategies: u32,
@@ -42,7 +42,7 @@ pub struct HlpSummary {
 }
 
 /// Per-minute sample of HLP net delta.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpDeltaPoint {
     pub time: Millis,
     pub net_delta_usd: f64,
@@ -51,7 +51,7 @@ pub struct HlpDeltaPoint {
 }
 
 /// Net delta crossed zero between two samples.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpFlip {
     pub time: Millis,
     pub from_delta_usd: f64,

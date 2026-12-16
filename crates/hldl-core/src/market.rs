@@ -5,12 +5,12 @@ use std::{
     sync::Arc,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{AssetCtx, Coin, Millis, Trade, Window};
 
 /// One OHLCV bar. `time` is the bar start (epoch ms, aligned to the interval).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bar {
     pub time: Millis,
     pub open: f64,
@@ -177,7 +177,7 @@ impl BarStore {
 }
 
 /// Open interest, funding and mark price sampled at most once per minute.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OiPoint {
     pub time: Millis,
     pub open_interest: f64,
@@ -187,7 +187,7 @@ pub struct OiPoint {
 }
 
 /// Change of open interest over a window.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OiChange {
     pub coin: Coin,
     pub from_usd: f64,
@@ -306,7 +306,7 @@ impl OiHistory {
 }
 
 /// Funding of one coin on one venue, normalised to an hourly rate.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FundingVenue {
     /// e.g. "hyperliquid", "binance", "bybit".
     pub venue: Arc<str>,
@@ -319,7 +319,7 @@ pub struct FundingVenue {
 }
 
 /// Predicted funding across venues for one coin.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PredictedFunding {
     pub coin: Coin,
     pub venues: Vec<FundingVenue>,

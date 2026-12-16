@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Coin, Millis, Trade, TradeSide, Window};
 
@@ -19,7 +19,7 @@ struct Bucket {
 }
 
 /// Aggregated flow for one coin (or the total, with `coin == "ALL"`).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CoinFlow {
     pub coin: Coin,
     pub buy_usd: f64,
@@ -32,7 +32,7 @@ pub struct CoinFlow {
     pub imbalance: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FlowSummary {
     pub window: Window,
     pub total: CoinFlow,
@@ -41,7 +41,7 @@ pub struct FlowSummary {
 }
 
 /// One point of a cumulative volume delta series (per minute).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CvdPoint {
     pub time: Millis,
     pub delta: f64,

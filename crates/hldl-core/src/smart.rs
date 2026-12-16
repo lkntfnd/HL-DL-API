@@ -3,12 +3,12 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Address, Coin, Millis, PositionBook, Side, Window};
 
 /// Leaderboard statistics of one wallet.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraderStats {
     pub address: Address,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,7 +26,7 @@ pub struct TraderStats {
 }
 
 /// Top and bottom wallets by 30-day PnL.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SmartRankings {
     pub smart: Vec<TraderStats>,
     pub dumb: Vec<TraderStats>,
@@ -34,7 +34,7 @@ pub struct SmartRankings {
 }
 
 /// Net positioning of one cohort in one coin at one minute.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CohortNet {
     pub long_usd: f64,
     pub short_usd: f64,

@@ -1,0 +1,31 @@
+[package]
+name = "hldl-client"
+description = "Typed async Rust client for the HL-DL-API HTTP API and live stream"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+hldl-core.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+hldl-server.workspace = true
+hldl-sources.workspace = true
+axum.workspace = true
+
+[lints]
+workspace = true
