@@ -53,7 +53,9 @@ Engineering choices:
 
 - API keys are never stored in plain text. The server keeps SHA-256 hashes and compares digests in constant time.
 - Keys are accepted in the `X-API-Key` header or as `Authorization: Bearer`. Query-string keys are off by default.
-- Rate limits per key and per IP, and a separate limit on failed authentication attempts.
+- Rate limits per key and per IP, limits on failed authentication per IP and globally, and a per-key share of the upstream budget so one client cannot starve the others.
+- `X-Forwarded-For` is honoured only from configured proxy addresses.
+- Header-read timeout, HTTP/2 keep-alive checks and an open-connection cap against slow-client attacks.
 - Strict input validation: addresses, coins (must exist in the live universe), windows, intervals and numeric ranges are checked before any work or upstream call.
 - GET and HEAD only, small body limit, request timeouts, global concurrency limit, panic isolation.
 - Security headers on every response; credentials are redacted from logs.
@@ -132,6 +134,9 @@ All settings are environment variables (a `.env` file is loaded if present). See
 | `HLDL_WATCHLIST` | none | Wallets that are always tracked |
 | `HLDL_WHALE_USD` | `25000` | Whale trade threshold |
 | `HLDL_HL_WEIGHT_PER_MIN` | `800` | Hyperliquid REST weight budget (HL allows 1200 per IP) |
+| `HLDL_UPSTREAM_SHARE_PER_KEY` | `0.25` | Share of the proxy budget one key may spend per minute |
+| `HLDL_TRUST_PROXY`, `HLDL_TRUSTED_PROXIES` | `false`, loopback | Use `X-Forwarded-For` only from these proxies |
+| `HLDL_MAX_CONNECTIONS` | `4096` | Open connection cap |
 | `HLDL_BINANCE`, `HLDL_BYBIT`, `HLDL_OKX`, `HLDL_POLYMARKET` | `true` | Optional sources |
 
 ## API
@@ -140,7 +145,7 @@ Full reference with parameters and example responses: [docs/API.md](docs/API.md)
 
 | Group | Endpoints |
 |---|---|
-| Health | `/health`, `/api/poly/health` (no key) |
+| Health | `/health`, `/api/poly/health` (no key), `/api/status.json` (version, budget, feed errors) |
 | Liquidations | `/api/liquidations/{window}.json`, `/api/liquidations/stats.json`, `/api/all_liquidations/{window}.json`, `/api/all_liquidations/stats.json`, `/api/all_liquidations/totals.json`, `/api/{binance,bybit,okx}_liquidations/{window}.json` |
 | Trades and whales | `/api/trades.json`, `/api/large_trades.json`, `/api/whales.json`, `/api/whale_addresses.txt`, `/api/whales/wallets.json` |
 | Order flow | `/api/orderflow.json`, `/api/imbalance/{window}.json`, `/api/cvd/{coin}` |
@@ -152,10 +157,20 @@ Full reference with parameters and example responses: [docs/API.md](docs/API.md)
 
 Windows: liquidations `10m 1h 4h 12h 24h 2d 7d`; imbalance `5m 15m 1h 4h 24h`; totals `5m 15m 1h 2h 3h 4h`.
 
+## How liquidations are detected
+
+| Venue | Source |
+|---|---|
+| Binance | `!forceOrder@arr` USD-M futures stream |
+| Bybit | v5 `allLiquidation.{symbol}` topic, USDT perpetuals |
+| OKX | v5 `liquidation-orders` channel, SWAP, size converted with contract value |
+| Hyperliquid | The public trade stream has no liquidation flag. The server reads the fills of the HLP liquidator vault every 30 seconds (it is the counterparty of every backstop liquidation) and the fills of tracked wallets whose positions were near liquidation and then shrank. Book liquidations of untracked wallets are not seen. |
+
 ## Limitations
 
 - Data is held in memory. A restart starts from empty history; retention is capped (liquidations 7 days, whale trades 24 hours, order flow 24 hours).
 - Whale positions cover the wallets the server has discovered or that you list, not every Hyperliquid account. Refresh rate depends on the REST weight budget.
+- A wallet with more than 2,000 fills in the requested window returns `422 fills_window_too_large` at the default upstream budget; narrow the window or raise `HLDL_HL_WEIGHT_PER_MIN`.
 - Not included: data that needs a full Hyperliquid node or indexer, such as positions of all wallets, smart-money rankings and HLP strategy internals.
 
 ## Development
