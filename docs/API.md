@@ -19,6 +19,7 @@ serves the HTTP API described here.
 - [Common parameters](#common-parameters)
 - [Wallet labels and tags](#wallet-labels-and-tags)
 - [Persistence](#persistence)
+- [Web terminal](#web-terminal)
 - [Endpoints](#endpoints)
 - [Alerts](#alerts-authenticated)
 - [Live stream (SSE)](#live-stream-sse)
@@ -42,7 +43,7 @@ hldl-server serve                       # `serve` is the default command
 | `HLDL_ALLOW_NO_AUTH` | `false` | Start with no keys; every endpoint becomes public (logged as a warning) |
 | `HLDL_ALLOW_QUERY_KEY` | `false` | Accept the key in the `api_key` query parameter |
 | `HLDL_RATE_PER_MIN` / `HLDL_RATE_BURST` | `3600` / `120` | Per-key limit |
-| `HLDL_PUBLIC_RATE_PER_MIN` / `HLDL_PUBLIC_RATE_BURST` | `120` / `30` | Per-IP limit on public routes and unknown paths |
+| `HLDL_PUBLIC_RATE_PER_MIN` / `HLDL_PUBLIC_RATE_BURST` | `300` / `60` | Per-IP limit on public routes, web terminal files and unknown paths |
 | `HLDL_AUTH_FAIL_PER_MIN` | `10` | Failed authentications per IP per minute before 429 |
 | `HLDL_AUTH_FAIL_GLOBAL_PER_MIN` | `600` | Failed authentications per minute across all clients before 429 |
 | `HLDL_API_IP_RATE_PER_MIN` / `HLDL_API_IP_RATE_BURST` | `12000` / `1000` | Per-IP limit on authenticated routes, with or without a key |
@@ -67,6 +68,7 @@ hldl-server serve                       # `serve` is the default command
 | `HLDL_DATA_DIR` | none | Directory for state snapshots (see [Persistence](#persistence)). Unset or empty: no persistence, history is in memory only |
 | `HLDL_SNAPSHOT_SECS` | `60` | Seconds between snapshots (10..=3600). Used only with `HLDL_DATA_DIR` |
 | `HLDL_ALERTS_FILE` | none | TOML file of alert rules and channels (see [Alerts](#alerts-authenticated)). Unset or empty: alerts are off. An invalid file stops the server at startup |
+| `HLDL_TERMINAL_DIR` | none | Directory of the built web terminal, served at `/` (see [Web terminal](#web-terminal)). Unset or empty: `/` is a JSON 404 |
 | `HLDL_HL_WEIGHT_PER_MIN` | `800` | Hyperliquid REST weight this server may spend per minute (1..=1200) |
 | `HLDL_MAX_STREAMS_PER_KEY` / `HLDL_MAX_STREAMS` | `4` / `512` | SSE stream caps |
 | `HLDL_MAX_CONCURRENCY` | `1024` | Requests in flight before `503 overloaded` |
@@ -114,8 +116,8 @@ curl -H "X-API-Key: $HLDL_KEY" http://127.0.0.1:8080/api/trades.json
 |---|---|---|
 | Authenticated routes | SHA-256 of the API key | 3600/min, burst 120 |
 | Authenticated routes | Client IP | 12000/min, burst 1000 |
-| Authenticated routes without a key | Client IP | 120/min, burst 30 (shared with public routes) |
-| Public routes and unknown paths | Client IP | 120/min, burst 30 |
+| Authenticated routes without a key | Client IP | 300/min, burst 60 (shared with public routes) |
+| Public routes, web terminal files and unknown paths | Client IP | 300/min, burst 60 |
 | Failed authentication | Client IP | 10/min |
 | Failed authentication | server | 600/min |
 | Upstream (Hyperliquid) weight | SHA-256 of the API key | 50% of the proxy budget per minute (`HLDL_UPSTREAM_SHARE_PER_KEY`) |
@@ -215,7 +217,8 @@ Upstream response bodies, URLs and internal error text are never returned.
 Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer`,
 `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` and
-`Cache-Control: no-store`.
+`Cache-Control: no-store`. Web terminal files are the exception for caching, and
+its `index.html` for the policy (see [Web terminal](#web-terminal)).
 
 ## Caching
 
@@ -386,6 +389,57 @@ their last events. It is bounded to 20 s, and the process waits up to 25 s for
 it. The worst case is about 36 s, so set the service stop timeout above that.
 The shipped unit uses `TimeoutStopSec=45` and the Compose file
 `stop_grace_period: 45s`.
+
+## Web terminal
+
+With `HLDL_TERMINAL_DIR` set, the server serves the built web terminal (the
+`terminal/dist` output) at `/`. The directory must exist and contain
+`index.html`, or the server exits at startup with code 2. Unset or empty, `/`
+stays a JSON 404.
+
+Every route above keeps priority. Paths whose first segment is `api`, `health`
+or `metrics` never reach the terminal, so an unknown `/api/...` path is still a
+JSON 404.
+
+| Request | Response |
+|---|---|
+| `/`, `/index.html`, or a path whose last segment has no `.` (client routes such as `/workspace/foo`) | `index.html`, 200 |
+| `/assets/<file>` | The file, or a JSON 404 |
+| Any other path with an extension (fonts, favicon) | The file, or a JSON 404 |
+| A path segment starting with `.` (dotfiles, `..`), also percent-encoded | JSON 404 |
+| A method other than GET or HEAD | `405 method_not_allowed` |
+
+| File | `Cache-Control` |
+|---|---|
+| `index.html` | `no-cache` (revalidated with `If-Modified-Since` on each load) |
+| `/assets/*` (content-hashed names) | `public, max-age=31536000, immutable` |
+| Other files | `public, max-age=3600` |
+
+`index.html` carries this policy in place of the API one:
+
+```
+default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline';
+img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none';
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+```
+
+It also carries `Permissions-Policy: camera=(), microphone=(), geolocation=(),
+payment=(), usb=()`. `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
+`X-Content-Type-Options: nosniff` apply as on every response. Other files keep
+the API policy `default-src 'none'`.
+
+When the client accepts it, a `.br` or `.gz` file next to the requested one is
+sent instead, with `Content-Encoding` and `Vary: accept-encoding`. Files
+without one may be compressed on the fly, as JSON responses are.
+
+The terminal files are public: no API key is needed to load them. The `/api`
+calls the terminal makes still need a key. They count against the
+public per-IP limit (300/min, burst 60). A cold page load is about 10
+requests, and a reload is one or two because assets are cached.
+
+The server follows symbolic links inside the directory, including links that
+point outside it. Point `HLDL_TERMINAL_DIR` only at a directory that root owns
+and the service user cannot write.
 
 ## Endpoints
 

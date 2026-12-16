@@ -48,6 +48,7 @@ Both options share these rules:
 - Never expose the server directly. It binds `127.0.0.1:8080` (native) or a private Docker network (compose). Only Caddy faces the internet.
 - Behind Caddy, set `HLDL_TRUST_PROXY=true` and set `HLDL_TRUSTED_PROXIES` to the proxy address only. Otherwise every client shares Caddy's IP in the per-IP rate limits.
 - History lives in memory. It is saved to disk only when `HLDL_DATA_DIR` is set, with a snapshot every `HLDL_SNAPSHOT_SECS` (default 60) and one at shutdown, restored at startup. Without it, a restart begins with empty history and rebuilds it as data arrives (liquidations cover 7 days, whale trades and order flow 24 hours). Native: `HLDL_DATA_DIR=/var/lib/hldl` (section 4.3). Compose: the `hldl-data` volume, already wired (section 6). A full snapshot is about 100 MiB gzipped, so keep a few hundred MiB free for the file, its `.prev` copy and the temporary file. Details: [API.md](API.md#persistence).
+- The web terminal is served at `/` only when `HLDL_TERMINAL_DIR` points at its built files. Native: `/opt/hldl/terminal` (sections 4.1 and 4.3). Compose: `/srv/terminal` in the image (section 6). The release packaging that ships these files is being added; until your release tarball or image contains them, leave `HLDL_TERMINAL_DIR` unset, because the server refuses to start when the directory or its `index.html` is missing. Details: [API.md](API.md#web-terminal).
 
 ## 2. Provision the VPS and check upstream reachability
 
@@ -258,6 +259,16 @@ tar -xzf "hldl-${VERSION}-${TARGET}.tar.gz"
 sudo install -m 0755 -o root -g root "hldl-${VERSION}-${TARGET}/hldl-server" "hldl-${VERSION}-${TARGET}/hldl-monitor" /usr/local/bin/
 ```
 
+If the tarball has a `terminal/` directory (the built web terminal), install it to `/opt/hldl/terminal`, owned by root. The server follows symbolic links in that directory, so the service user must not be able to write there.
+
+```bash
+sudo rm -rf /opt/hldl/terminal && sudo install -d -m 0755 -o root -g root /opt/hldl
+```
+
+```bash
+sudo cp -R "hldl-${VERSION}-${TARGET}/terminal" /opt/hldl/terminal && sudo chown -R root:root /opt/hldl/terminal && sudo chmod -R u=rwX,go=rX /opt/hldl/terminal
+```
+
 **Build from source.** Needs Rust 1.85 or newer. A release build uses fat LTO and one codegen unit. It takes several minutes and a lot of memory; if the build is killed, add swap.
 
 ```bash
@@ -345,6 +356,9 @@ RUST_LOG=info
 # Keep history across restarts. The unit's StateDirectory (section 4.4)
 # creates and owns this directory.
 HLDL_DATA_DIR=/var/lib/hldl
+
+# Serve the web terminal at /. Only if /opt/hldl/terminal exists (section 4.1).
+# HLDL_TERMINAL_DIR=/opt/hldl/terminal
 ```
 
 `HLDL_DATA_DIR` must be `/var/lib/hldl`, the only path the sandboxed service can write. `HLDL_SNAPSHOT_SECS` (default 60, range 10 to 3600) sets the snapshot interval. Leave `HLDL_DATA_DIR` out to run without persistence. Alerts are optional and use their own file (section 4.5).
@@ -395,6 +409,7 @@ Key unit settings:
 | `StateDirectory=hldl` | systemd creates `/var/lib/hldl` before the server starts, gives it to that user and keeps it between restarts. The data lives in `/var/lib/private/hldl`, which `/var/lib/hldl` links to. It is the only path the sandbox leaves writable, hence `HLDL_DATA_DIR=/var/lib/hldl` |
 | `StateDirectoryMode=0700` | Keeps the snapshots unreadable to other users |
 | `ReadOnlyPaths=/etc/hldl` | Makes the settings directory read-only for the service, which only reads there |
+| `ProtectSystem=strict` | Makes the file system read-only for the service, apart from its state directory. `/opt/hldl/terminal` stays readable, so the web terminal needs no unit change |
 | `TimeoutStopSec=45` | Gives the server time to drain connections and write the final snapshot before systemd kills it |
 
 The units also apply the sandbox options listed in the files: no capabilities, read-only system, private `/tmp` and `/dev`, a syscall filter and no writable-executable memory.
@@ -611,6 +626,8 @@ read -rs HLDL_KEY
 curl -N -H @<(printf 'X-API-Key: %s' "$HLDL_KEY") "https://api.example.com/api/stream?topics=liquidations,whales"
 ```
 
+The web terminal needs no Caddy change. The Caddyfile proxies every path to the server and compresses only JSON, so the server's cache headers, security headers and precompressed files pass through unchanged.
+
 Server-sent events (SSE) need no extra Caddy setting. Per the Caddy documentation for `reverse_proxy`, responses with `Content-Type: text/event-stream` are flushed immediately (`flush_interval` is ignored), and the upstream and stream timeouts have no limit by default. The provided Caddyfile sets neither. It compresses only `application/json` responses, so the stream is never buffered for compression. It has no `log` block on purpose: an access log records the request URI, and a client may pass its key in the query string.
 
 A second proxy or a CDN in front of Caddy must not buffer `text/event-stream` either. Caddy must then trust it (`trusted_proxies` in Caddy, and its address in `HLDL_TRUSTED_PROXIES`). The setup in this guide has no such layer.
@@ -666,7 +683,11 @@ HLDL_API_KEY_HASHES=<hash-of-client-key>,<hash-of-monitor-key>
 # HLDL_OKX=false
 # HLDL_POLYMARKET=false
 # HLDL_WATCHLIST=0x...
+# Serve the web terminal at /, from the copy built into the image.
+# HLDL_TERMINAL_DIR=/srv/terminal
 ```
+
+Uncomment `HLDL_TERMINAL_DIR` only when the image contains `/srv/terminal`. Otherwise the server exits at startup with a message naming the variable.
 
 Do not set `HLDL_BIND`, `HLDL_TRUST_PROXY`, `HLDL_TRUSTED_PROXIES` or `HLDL_DATA_DIR` there. The compose file sets them (and `HLDL_LOG_FORMAT=json`) and overrides the file. `HLDL_SNAPSHOT_SECS` can be set there.
 
@@ -827,6 +848,8 @@ sudo cp -p /usr/local/bin/hldl-monitor /usr/local/bin/hldl-monitor.prev
 sudo install -m 0755 -o root -g root "hldl-${VERSION}-${TARGET}/hldl-server" "hldl-${VERSION}-${TARGET}/hldl-monitor" /usr/local/bin/
 ```
 
+If you serve the web terminal, replace `/opt/hldl/terminal` with the two commands from 4.1 before the restart.
+
 ```bash
 sudo systemctl restart hldl-server hldl-monitor
 ```
@@ -959,6 +982,7 @@ To change a value, edit the env file and restart the service.
 - [ ] Only key hashes are in the server's configuration. Every client, and the monitor, has its own key.
 - [ ] `HLDL_ALLOW_NO_AUTH` is unset or `false`; `HLDL_ALLOW_QUERY_KEY` is unset or `false`.
 - [ ] `HLDL_TRUST_PROXY=true` and `HLDL_TRUSTED_PROXIES` lists only the Caddy address.
+- [ ] `HLDL_TERMINAL_DIR` is unset, or points at a root-owned directory the service user cannot write (`/opt/hldl/terminal` native, `/srv/terminal` in the image).
 - [ ] `HLDL_CORS_ORIGINS` is empty or lists the exact origins that need it, not `*`.
 - [ ] Caddy has no access log, or one that drops the query string and the key headers.
 - [ ] Binaries were verified: checksum and `gh attestation verify` for release builds.

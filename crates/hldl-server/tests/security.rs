@@ -181,7 +181,7 @@ async fn keyless_api_requests_are_rate_limited() {
         .iter()
         .position(|c| *c == StatusCode::TOO_MANY_REQUESTS)
         .unwrap();
-    assert!(first_429 <= 31, "public burst is 30, got {first_429}");
+    assert!(first_429 <= 61, "public burst is 60, got {first_429}");
     assert_eq!(
         get(&t.router, "/api/trades.json").await.status,
         StatusCode::OK

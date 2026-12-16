@@ -12,6 +12,7 @@ pub mod poly;
 pub mod positions;
 pub mod smart;
 pub mod stream;
+pub mod terminal;
 pub mod trades;
 pub mod wallet;
 

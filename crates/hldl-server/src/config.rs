@@ -87,9 +87,9 @@ pub struct ServeArgs {
     pub rate_per_min: u32,
     #[arg(long, env = "HLDL_RATE_BURST", default_value_t = 120)]
     pub rate_burst: u32,
-    #[arg(long, env = "HLDL_PUBLIC_RATE_PER_MIN", default_value_t = 120)]
+    #[arg(long, env = "HLDL_PUBLIC_RATE_PER_MIN", default_value_t = 300)]
     pub public_rate_per_min: u32,
-    #[arg(long, env = "HLDL_PUBLIC_RATE_BURST", default_value_t = 30)]
+    #[arg(long, env = "HLDL_PUBLIC_RATE_BURST", default_value_t = 60)]
     pub public_rate_burst: u32,
     #[arg(long, env = "HLDL_AUTH_FAIL_PER_MIN", default_value_t = 10)]
     pub auth_fail_per_min: u32,
@@ -167,6 +167,9 @@ pub struct ServeArgs {
     pub snapshot_secs: u64,
     #[arg(long, env = "HLDL_ALERTS_FILE")]
     pub alerts_file: Option<PathBuf>,
+    /// Serve the built web terminal from this directory at `/`.
+    #[arg(long, env = "HLDL_TERMINAL_DIR")]
+    pub terminal_dir: Option<PathBuf>,
     /// Hyperliquid REST weight this server may spend per minute (upstream limit is 1200 per IP).
     #[arg(long, env = "HLDL_HL_WEIGHT_PER_MIN", default_value_t = 800)]
     pub hl_weight_per_min: u32,
@@ -236,6 +239,8 @@ pub struct ServerConfig {
     pub metrics: bool,
     pub persist: Option<PersistConfig>,
     pub alerts: Option<AlertsConfig>,
+    /// Canonical path of the web terminal build; `None` leaves `/` unserved.
+    pub terminal_dir: Option<PathBuf>,
 }
 
 // Hand-written so key digests never end up in logs.
@@ -261,6 +266,7 @@ impl fmt::Debug for ServerConfig {
                     .as_ref()
                     .map(|a| (a.rules().len(), a.channels().len())),
             )
+            .field("terminal_dir", &self.terminal_dir)
             .finish_non_exhaustive()
     }
 }
@@ -284,8 +290,8 @@ impl Default for ServerConfig {
                 burst: nz(120),
             },
             public_rate: RateConfig {
-                per_min: nz(120),
-                burst: nz(30),
+                per_min: nz(300),
+                burst: nz(60),
             },
             auth_fail_per_min: nz(10),
             auth_fail_global_per_min: nz(600),
@@ -308,6 +314,7 @@ impl Default for ServerConfig {
             metrics: false,
             persist: None,
             alerts: None,
+            terminal_dir: None,
         }
     }
 }
@@ -504,6 +511,10 @@ impl ServeArgs {
             None => None,
         };
 
+        let terminal_dir = non_empty_path(self.terminal_dir)
+            .map(|d| terminal_dir(&d))
+            .transpose()?;
+
         let store = StoreConfig {
             whale_trade_usd: whale,
             large_trade_usd: large,
@@ -554,8 +565,26 @@ impl ServeArgs {
             metrics: self.metrics,
             persist,
             alerts,
+            terminal_dir,
         })
     }
+}
+
+/// The directory must exist and hold a regular `index.html`.
+fn terminal_dir(dir: &Path) -> Result<PathBuf, ConfigError> {
+    let dir = std::fs::canonicalize(dir).map_err(|e| {
+        ConfigError(format!(
+            "HLDL_TERMINAL_DIR could not be opened: {}",
+            e.kind()
+        ))
+    })?;
+    if !dir.is_dir() {
+        return err("HLDL_TERMINAL_DIR is not a directory");
+    }
+    if !dir.join("index.html").is_file() {
+        return err("HLDL_TERMINAL_DIR has no index.html file");
+    }
+    Ok(dir)
 }
 
 fn parse_cors(raw: Option<&str>) -> Result<CorsOrigins, ConfigError> {

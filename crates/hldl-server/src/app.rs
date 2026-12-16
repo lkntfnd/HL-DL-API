@@ -39,7 +39,7 @@ use crate::{
     limits::{self, Limits},
     metrics::{self, Metrics},
     persist::PersistStatus,
-    routes,
+    routes::{self, terminal::Terminal},
 };
 
 pub const BODY_LIMIT: usize = 16 * 1024;
@@ -146,12 +146,15 @@ pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/health", get(routes::health::health))
         .route("/api/poly/health", get(routes::poly::health))
-        .route("/api/openapi.json", get(routes::health::openapi))
-        .fallback(not_found)
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            limits::public_limit,
-        ));
+        .route("/api/openapi.json", get(routes::health::openapi));
+    let public = match state.cfg.terminal_dir.as_deref().map(Terminal::new) {
+        Some(terminal) => public.fallback(move |req: Request| terminal.clone().serve(req)),
+        None => public.fallback(not_found),
+    }
+    .layer(middleware::from_fn_with_state(
+        state.clone(),
+        limits::public_limit,
+    ));
 
     let mut api = routes::api_routes();
     if state.cfg.metrics {
@@ -212,7 +215,8 @@ pub fn router(state: AppState) -> Router {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     ))
-    .layer(SetResponseHeaderLayer::overriding(
+    // The terminal's index.html sets its own policy.
+    .layer(SetResponseHeaderLayer::if_not_present(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
     ))
