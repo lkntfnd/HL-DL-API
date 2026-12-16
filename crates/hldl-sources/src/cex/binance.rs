@@ -70,8 +70,9 @@ pub(crate) fn parse(text: &str, intern: &mut impl FnMut(&str) -> Coin) -> (Vec<L
         let mut bad = 0;
         for i in items {
             match one(i.get(), intern) {
-                Some(l) => out.push(l),
-                None => bad += 1,
+                Ok(Some(l)) => out.push(l),
+                Ok(None) => {}
+                Err(Malformed) => bad += 1,
             }
         }
         return (out, bad);
@@ -80,18 +81,32 @@ pub(crate) fn parse(text: &str, intern: &mut impl FnMut(&str) -> Coin) -> (Vec<L
         return parse(c.data.get(), intern);
     }
     match one(trimmed, intern) {
-        Some(l) => (vec![l], 0),
-        None => (Vec::new(), 1),
+        Ok(l) => (l.into_iter().collect(), 0),
+        Err(Malformed) => (Vec::new(), 1),
     }
 }
 
-fn one(text: &str, intern: &mut impl FnMut(&str) -> Coin) -> Option<Liquidation> {
-    let ev: Event = serde_json::from_str(text).ok()?;
+/// A record that should have parsed but did not.
+struct Malformed;
+
+/// `Ok(None)` is a valid record we do not track (another event type, or a
+/// dated or non-USDT/USDC contract such as `BTCUSDT_260327`).
+fn one(
+    text: &str,
+    intern: &mut impl FnMut(&str) -> Coin,
+) -> Result<Option<Liquidation>, Malformed> {
+    let ev: Event = serde_json::from_str(text).map_err(|_| Malformed)?;
     if ev.e.as_deref().is_some_and(|e| e != "forceOrder") {
-        return None;
+        return Ok(None);
     }
     let o = ev.o;
-    let base = base_from_concat_symbol(&o.s)?;
+    let Some(base) = base_from_concat_symbol(&o.s) else {
+        return Ok(None);
+    };
+    record(&o, base, intern).map(Some).ok_or(Malformed)
+}
+
+fn record(o: &Order, base: &str, intern: &mut impl FnMut(&str) -> Coin) -> Option<Liquidation> {
     let side = match o.side.as_str() {
         "SELL" => Side::Long,
         "BUY" => Side::Short,
@@ -206,8 +221,21 @@ mod tests {
         assert_eq!(parse(&arr, &mut plain_intern).0.len(), 2);
         let wrapped = format!(r#"{{"stream":"!forceOrder@arr","data":{SAMPLE}}}"#);
         assert_eq!(parse(&wrapped, &mut plain_intern).0.len(), 1);
+        // Dated and non-USDT/USDC contracts are filtered, not malformed.
         let dated = SAMPLE.replace("BTCUSDT", "BTCUSDT_250328");
-        assert_eq!(parse(&dated, &mut plain_intern), (Vec::new(), 1));
+        assert_eq!(parse(&dated, &mut plain_intern), (Vec::new(), 0));
+        let mixed = format!(
+            "[{dated},{SAMPLE},{}]",
+            SAMPLE.replace("BTCUSDT", "BTCBUSD")
+        );
+        let (l, bad) = parse(&mixed, &mut plain_intern);
+        assert_eq!((l.len(), bad), (1, 0));
+        let other_event = SAMPLE.replace("forceOrder", "markPriceUpdate");
+        assert_eq!(parse(&other_event, &mut plain_intern), (Vec::new(), 0));
+        assert_eq!(
+            parse(r#"{"e":"forceOrder","o":{}}"#, &mut plain_intern).1,
+            1
+        );
         let nan = SAMPLE
             .replace(r#""ap":"9910""#, r#""ap":"NaN""#)
             .replace(r#""p":"9910""#, r#""p":"x""#);

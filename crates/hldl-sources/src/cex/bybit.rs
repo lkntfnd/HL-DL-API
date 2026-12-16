@@ -200,10 +200,19 @@ pub(crate) fn parse(
     let mut out = Vec::new();
     let mut bad = 0;
     for raw in items {
-        match serde_json::from_str::<RawLiq>(raw.get())
-            .ok()
-            .and_then(|r| liquidation(r, bases, intern))
-        {
+        let Ok(r) = serde_json::from_str::<RawLiq>(raw.get()) else {
+            bad += 1;
+            continue;
+        };
+        // A symbol outside the USDT/USDC linear list is expected, not malformed.
+        let Some(base) = bases
+            .get(&r.s)
+            .map(String::as_str)
+            .or_else(|| base_from_concat_symbol(&r.s))
+        else {
+            continue;
+        };
+        match liquidation(&r, base, intern) {
             Some(l) => out.push(l),
             None => bad += 1,
         }
@@ -219,14 +228,10 @@ pub(crate) fn parse(
 }
 
 fn liquidation(
-    r: RawLiq,
-    bases: &HashMap<String, String>,
+    r: &RawLiq,
+    base: &str,
     intern: &mut impl FnMut(&str) -> Coin,
 ) -> Option<Liquidation> {
-    let base = match bases.get(&r.s) {
-        Some(b) => b.as_str(),
-        None => base_from_concat_symbol(&r.s)?,
-    };
     // Position side, per the Bybit docs.
     let side = match r.side.as_str() {
         "Buy" => Side::Long,
@@ -414,10 +419,12 @@ mod tests {
     fn base_map_wins_and_bad_records_are_counted() {
         let mut bases = HashMap::new();
         bases.insert("BTCPERP".to_owned(), "BTC".to_owned());
-        let msg = r#"{"topic":"allLiquidation.BTCPERP","data":[{"T":1,"s":"BTCPERP","S":"Buy","v":"1","p":"100"},{"T":1,"s":"X","S":"Up","v":"1","p":"1"},{"bad":true}]}"#;
+        let msg = r#"{"topic":"allLiquidation.BTCPERP","data":[{"T":1,"s":"BTCPERP","S":"Buy","v":"1","p":"100"},{"T":1,"s":"ETHUSDT","S":"Up","v":"1","p":"1"},{"T":1,"s":"BTCUSD","S":"Buy","v":"1","p":"1"},{"bad":true}]}"#;
         let (l, h) = parse(msg, &bases, &mut plain_intern);
         assert_eq!(l.len(), 1);
         assert_eq!(&*l[0].coin, "BTC");
+        // ETHUSDT with an unknown side and the junk record are malformed;
+        // the inverse BTCUSD contract is filtered without counting.
         assert_eq!(h.bad, 2);
     }
 
