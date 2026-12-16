@@ -36,6 +36,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: terminal/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: terminal/pnpm-lock.yaml
+      - name: Build the web terminal
+        working-directory: terminal
+        run: pnpm install --frozen-lockfile && pnpm build
       - name: Check the tag matches the workspace version
         env:
           TAG: ${{ github.ref_name }}
@@ -59,6 +70,7 @@ jobs:
           mkdir -p "dist/${name}"
           cp "target/${TARGET}/release/hldl-server" "target/${TARGET}/release/hldl-monitor" "target/${TARGET}/release/hldl" "dist/${name}/"
           cp LICENSE-MIT LICENSE-APACHE README.md "dist/${name}/"
+          cp -R terminal/dist "dist/${name}/terminal"
           tar --owner=0 --group=0 -C dist -czf "dist/${name}.tar.gz" "${name}"
           rm -r "dist/${name}"
           ls -l dist

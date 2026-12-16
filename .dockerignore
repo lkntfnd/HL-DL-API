@@ -4,3 +4,7 @@ target/
 .claude/
 .env
 .env.*
+terminal/node_modules/
+terminal/dist/
+.impeccable/
+.archify/

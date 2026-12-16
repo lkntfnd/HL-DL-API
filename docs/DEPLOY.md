@@ -48,7 +48,7 @@ Both options share these rules:
 - Never expose the server directly. It binds `127.0.0.1:8080` (native) or a private Docker network (compose). Only Caddy faces the internet.
 - Behind Caddy, set `HLDL_TRUST_PROXY=true` and set `HLDL_TRUSTED_PROXIES` to the proxy address only. Otherwise every client shares Caddy's IP in the per-IP rate limits.
 - History lives in memory. It is saved to disk only when `HLDL_DATA_DIR` is set, with a snapshot every `HLDL_SNAPSHOT_SECS` (default 60) and one at shutdown, restored at startup. Without it, a restart begins with empty history and rebuilds it as data arrives (liquidations cover 7 days, whale trades and order flow 24 hours). Native: `HLDL_DATA_DIR=/var/lib/hldl` (section 4.3). Compose: the `hldl-data` volume, already wired (section 6). A full snapshot is about 100 MiB gzipped, so keep a few hundred MiB free for the file, its `.prev` copy and the temporary file. Details: [API.md](API.md#persistence).
-- The web terminal is served at `/` only when `HLDL_TERMINAL_DIR` points at its built files. Native: `/opt/hldl/terminal` (sections 4.1 and 4.3). Compose: `/srv/terminal` in the image (section 6). The release packaging that ships these files is being added; until your release tarball or image contains them, leave `HLDL_TERMINAL_DIR` unset, because the server refuses to start when the directory or its `index.html` is missing. Details: [API.md](API.md#web-terminal).
+- The web terminal is served at `/` when `HLDL_TERMINAL_DIR` points at its built files. Release tarballs ship them in `terminal/` (install to `/opt/hldl/terminal`, sections 4.1 and 4.3). The Docker image ships them at `/srv/terminal` and sets `HLDL_TERMINAL_DIR` itself (section 6). The server refuses to start when the directory or its `index.html` is missing. Details: [API.md](API.md#web-terminal).
 
 ## 2. Provision the VPS and check upstream reachability
 
@@ -357,8 +357,8 @@ RUST_LOG=info
 # creates and owns this directory.
 HLDL_DATA_DIR=/var/lib/hldl
 
-# Serve the web terminal at /. Only if /opt/hldl/terminal exists (section 4.1).
-# HLDL_TERMINAL_DIR=/opt/hldl/terminal
+# Serve the web terminal at / (installed in section 4.1).
+HLDL_TERMINAL_DIR=/opt/hldl/terminal
 ```
 
 `HLDL_DATA_DIR` must be `/var/lib/hldl`, the only path the sandboxed service can write. `HLDL_SNAPSHOT_SECS` (default 60, range 10 to 3600) sets the snapshot interval. Leave `HLDL_DATA_DIR` out to run without persistence. Alerts are optional and use their own file (section 4.5).
@@ -683,11 +683,9 @@ HLDL_API_KEY_HASHES=<hash-of-client-key>,<hash-of-monitor-key>
 # HLDL_OKX=false
 # HLDL_POLYMARKET=false
 # HLDL_WATCHLIST=0x...
-# Serve the web terminal at /, from the copy built into the image.
-# HLDL_TERMINAL_DIR=/srv/terminal
 ```
 
-Uncomment `HLDL_TERMINAL_DIR` only when the image contains `/srv/terminal`. Otherwise the server exits at startup with a message naming the variable.
+The image serves the web terminal from `/srv/terminal` by default. To turn it off, set `HLDL_TERMINAL_DIR=` (empty) in `hldl.env`.
 
 Do not set `HLDL_BIND`, `HLDL_TRUST_PROXY`, `HLDL_TRUSTED_PROXIES` or `HLDL_DATA_DIR` there. The compose file sets them (and `HLDL_LOG_FORMAT=json`) and overrides the file. `HLDL_SNAPSHOT_SECS` can be set there.
 
