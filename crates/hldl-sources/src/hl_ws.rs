@@ -1,25 +1,5 @@
-//! Hyperliquid WebSocket ingest: `trades` for every active perp coin of the
-//! main dex and every HIP-3 dex, and `allMids` per dex.
-//!
-//! Facts from <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions>,
-//! <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/timeouts-and-heartbeats>,
-//! <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits>
-//! and <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/notation>:
-//! - `WsTrade.users` is `[buyer, seller]`; `side` is the aggressing side
-//!   (`B` buy, `A` sell).
-//! - `allMids` takes an optional `dex`; HIP-3 keys are `dex:TICKER`. The docs
-//!   mark `allMids` deprecated in favour of the compressed `fastAssetCtxs`;
-//!   `allMids` still works and needs no decompression.
-//! - The server closes a connection that sent nothing for 60 s; we send
-//!   `{"method":"ping"}` every 30 s (reply `{"channel":"pong"}`).
-//! - Per IP: at most 10 connections, 30 new connections per minute, 1000
-//!   subscriptions, 2000 client messages per minute.
-//!
-//! The coin universe comes from the market-context poller over a `watch`
-//! channel, so no extra REST weight is spent here. Trades are split over
-//! [`TRADE_SHARDS`] connections by a stable hash of the coin; each shard holds
-//! at most [`MAX_SUBS_PER_SHARD`] subscriptions so the total stays under the
-//! 1000 subscription limit together with the mids connection.
+//! Hyperliquid WebSocket ingest: `trades` for every active perp coin and `allMids` per dex.
+//! <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions>, <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/timeouts-and-heartbeats>, <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits>
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -47,7 +27,7 @@ const MAX_MID_SUBS: usize = 60;
 const PING_EVERY: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Active perp coins per dex (`""` = main dex). HIP-3 coins are `dex:TICKER`.
+/// `""` = main dex; HIP-3 coins are `dex:TICKER`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Universe {
     pub(crate) dexes: BTreeMap<String, BTreeSet<String>>,
@@ -80,7 +60,6 @@ async fn wait_for_universe(rx: &mut UniverseRx) -> Result<(), &'static str> {
     }
 }
 
-/// One trades connection: the coins whose hash falls in `shard`.
 #[derive(Debug)]
 pub(crate) struct TradesShard {
     store: Arc<Store>,
@@ -91,7 +70,6 @@ pub(crate) struct TradesShard {
     cap: usize,
     subscribed: HashSet<String>,
     dropped_warned: bool,
-    /// Records which wallets trade HIP-3 coins (when HIP-3 positions are polled).
     hip3: Option<Arc<Hip3Wallets>>,
 }
 
@@ -110,13 +88,11 @@ impl TradesShard {
         }
     }
 
-    /// Also record the buyer and seller of every HIP-3 trade in `tracker`.
     pub(crate) fn with_hip3(mut self, tracker: Option<Arc<Hip3Wallets>>) -> Self {
         self.hip3 = tracker;
         self
     }
 
-    /// Subscription messages for coins of this shard not yet subscribed.
     fn new_subscriptions(&mut self) -> Vec<String> {
         let u = self.universe.borrow_and_update().clone();
         let mut out = Vec::new();
@@ -228,7 +204,6 @@ impl WsHandler for TradesShard {
     }
 }
 
-/// `allMids` for the main dex and every HIP-3 dex.
 #[derive(Debug)]
 pub(crate) struct MidsFeed {
     store: Arc<Store>,
@@ -371,7 +346,6 @@ mod tests {
         let nb = rt.block_on(b.on_tick());
         assert_eq!(na.len() + nb.len(), 1);
         assert!(na.iter().chain(&nb).all(|m| m.contains("HYPE")));
-        // Nothing changed: nothing new.
         assert!(rt.block_on(a.on_tick()).is_empty());
     }
 

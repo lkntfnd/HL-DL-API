@@ -1,8 +1,6 @@
 # hldl-alerts
 
-Alert rules for HL-DL-API. Rules live in a TOML file. The server evaluates
-them against live data and sends messages to Telegram, Discord or generic
-webhooks.
+Alert rules for HL-DL-API. Rules live in a TOML file. The server evaluates them against live data and sends messages to Telegram, Discord or generic webhooks.
 
 The server reads the file path from `HLDL_ALERTS_FILE`. With the variable
 unset, alerts are off.
@@ -183,8 +181,8 @@ most 1).
 
 ## Messages
 
-Messages are short, with USD amounts grouped by thousands, prices to about
-five significant digits, wallets shortened to `0x1234…abcd` plus the
+Messages are short. USD amounts are grouped by thousands, prices are shown to about
+five significant digits, and wallets are shortened to `0x1234…abcd` plus the
 operator label and registry tags. Example:
 
 ```

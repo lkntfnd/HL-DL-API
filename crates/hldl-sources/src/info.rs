@@ -1,14 +1,5 @@
 //! Hyperliquid `POST /info` client with a local request-weight budget.
-//!
-//! Raw methods return the upstream JSON body unchanged (`Bytes`) so the
-//! server can cache and forward it without re-encoding.
-//!
-//! Weights per <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits>:
-//! `l2Book`, `allMids`, `clearinghouseState` cost 2; every other info type
-//! used here costs 20; `userFillsByTime` and `fundingHistory` add 1 per 20
-//! returned items and `candleSnapshot` 1 per 60 returned items (charged after
-//! the response).
-//! The REST limit is 1200 weight per minute per IP.
+//! <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits>
 
 use std::{collections::HashMap, time::Duration};
 
@@ -23,22 +14,16 @@ use crate::{
     parse::{self, Fill},
 };
 
-/// Request weight of `l2Book`, `allMids` and `clearinghouseState`.
+/// Weight of `l2Book`, `allMids` and `clearinghouseState`.
 pub const W_LIGHT: u32 = 2;
-/// Request weight of every other info type used here.
+/// Weight of every other info type used here.
 pub const W_STANDARD: u32 = 20;
-/// `userFillsByTime` adds one weight unit per this many returned fills.
 pub const FILLS_ITEMS_PER_WEIGHT: usize = 20;
-/// `fundingHistory` adds one weight unit per this many returned rows.
 pub const FUNDING_ITEMS_PER_WEIGHT: usize = 20;
-/// `candleSnapshot` adds one weight unit per this many returned candles.
 pub const CANDLES_ITEMS_PER_WEIGHT: usize = 60;
-/// Most fills one `userFillsByTime` response holds.
 pub const FILLS_PAGE: usize = 2_000;
-/// Largest accepted response body. Bigger bodies are a decode error.
 const MAX_BODY: usize = 32 << 20;
 
-/// One fill of a wallet, newest-first ordering is applied by callers.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UserFill {
     pub coin: String,
@@ -64,9 +49,7 @@ pub struct InfoClient {
     budget: TokenBucket,
 }
 
-/// The shared HTTP client settings for every REST source. Redirects are
-/// never followed. `https_only` is false only for a loopback test URL
-/// (config validation allows plain http nowhere else).
+/// Redirects are never followed; `https_only` is false only for a loopback test URL.
 pub(crate) fn build_http(https_only: bool) -> Result<reqwest::Client, SourceError> {
     reqwest::Client::builder()
         .use_rustls_tls()
@@ -94,7 +77,7 @@ pub(crate) fn map_reqwest_err(e: &reqwest::Error) -> SourceError {
     }
 }
 
-/// Display a reqwest error without its URL.
+/// Without its URL.
 struct ErrNoUrl<'a>(&'a reqwest::Error);
 
 impl std::fmt::Display for ErrNoUrl<'_> {
@@ -114,7 +97,6 @@ impl std::fmt::Display for ErrNoUrl<'_> {
     }
 }
 
-/// Check the status, read the body up to [`MAX_BODY`] and confirm it is JSON.
 pub(crate) async fn read_json_body(mut resp: reqwest::Response) -> Result<Bytes, SourceError> {
     let status = resp.status();
     if status != reqwest::StatusCode::OK {
@@ -132,7 +114,6 @@ pub(crate) async fn read_json_body(mut resp: reqwest::Response) -> Result<Bytes,
     Ok(body)
 }
 
-/// `GET` a JSON document (used by the CEX and Polymarket sources).
 pub(crate) async fn get_json(http: &reqwest::Client, url: &str) -> Result<Bytes, SourceError> {
     let resp = http
         .get(url)
@@ -143,15 +124,10 @@ pub(crate) async fn get_json(http: &reqwest::Client, url: &str) -> Result<Bytes,
 }
 
 impl InfoClient {
-    /// Build the client (rustls, gzip, 10 s timeout, pooled connections).
-    ///
-    /// The budget is the proxy share of `hl_weight_per_min` (see
-    /// [`crate::BudgetSplit`]); background polling uses separate budgets.
     pub fn new(cfg: &SourcesConfig) -> Result<Self, SourceError> {
         Self::with_budget(cfg, crate::BudgetSplit::from_config(cfg).proxy)
     }
 
-    /// Build a client with an explicit per-minute weight budget.
     pub fn with_budget(cfg: &SourcesConfig, weight_per_min: u32) -> Result<Self, SourceError> {
         let url = crate::config::validate_http_url(&cfg.hl_info_url).map_err(|e| {
             tracing::error!(error = %e, "invalid Hyperliquid info URL");
@@ -164,7 +140,7 @@ impl InfoClient {
         })
     }
 
-    /// A client that shares this one's connection pool but has its own budget.
+    /// Shares this client's connection pool but has its own budget.
     pub(crate) fn sibling(&self, weight_per_min: u32) -> Self {
         Self {
             http: self.http.clone(),
@@ -177,22 +153,17 @@ impl InfoClient {
         &self.http
     }
 
-    /// Remaining weight in the current budget window (for /health).
     #[must_use]
     pub fn budget_remaining(&self) -> u32 {
         self.budget.remaining()
     }
 
-    /// Configured weight per minute of this client's budget.
     #[must_use]
     pub fn budget_per_min(&self) -> u32 {
         self.budget.per_min()
     }
 
-    /// Reserve `weight` for a multi-call request whose total cost is known
-    /// only as an upper bound. The bucket may go into bounded debt.
-    /// Calls made through the reservation do not touch the bucket until the
-    /// reservation is spent; unused weight is returned on drop.
+    /// Calls through the reservation skip the bucket until it is spent; unused weight returns on drop.
     pub fn reserve(&self, weight: u32) -> Result<Reservation<'_>, ReserveError> {
         match self.budget.try_reserve(weight) {
             Ok(()) => Ok(Reservation {
@@ -205,10 +176,8 @@ impl InfoClient {
         }
     }
 
-    /// Largest weight [`InfoClient::reserve`] can ever grant.
     #[must_use]
     pub fn max_reservation(&self) -> u32 {
-        // Capacity derives from a u32 budget.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let max = (2.0 * self.budget.capacity()).floor() as u32;
         max
@@ -241,7 +210,7 @@ impl InfoClient {
         body
     }
 
-    /// `clearinghouseState` raw JSON. `dex` empty = main perp dex.
+    /// `dex` empty = main perp dex.
     pub async fn clearinghouse_state(
         &self,
         user: Address,
@@ -254,13 +223,11 @@ impl InfoClient {
         self.post(&body, W_LIGHT).await
     }
 
-    /// `clearinghouseState` parsed into our model.
     pub async fn account_snapshot(&self, user: Address) -> Result<AccountSnapshot, SourceError> {
         let body = self.clearinghouse_state(user, "").await?;
         parse::parse_clearinghouse(&body, user, hldl_core::now_ms()).ok_or(SourceError::Decode)
     }
 
-    /// `frontendOpenOrders` raw JSON.
     pub async fn open_orders(&self, user: Address, dex: &str) -> Result<Bytes, SourceError> {
         let body = Self::with_dex(
             json!({"type": "frontendOpenOrders", "user": user.to_string()}),
@@ -269,7 +236,6 @@ impl InfoClient {
         self.post(&body, W_STANDARD).await
     }
 
-    /// `userFillsByTime` with the liquidation details kept.
     pub(crate) async fn fills_by_time(
         &self,
         user: Address,
@@ -290,8 +256,7 @@ impl InfoClient {
         Ok(fills)
     }
 
-    /// `userFillsByTime` paid from a reservation (see [`InfoClient::reserve`]).
-    /// Item weight beyond the reservation is charged to the bucket as debt.
+    /// Weight beyond the reservation is charged to the bucket as debt.
     pub async fn user_fills_by_time_reserved(
         &self,
         res: &mut Reservation<'_>,
@@ -316,9 +281,7 @@ impl InfoClient {
         Ok(fills.into_iter().map(|f| f.fill).collect())
     }
 
-    /// `userFillsByTime` for `[start_ms, end_ms]`, parsed, in upstream order.
-    /// Upstream returns at most 2000 fills per call and only the 10000 most
-    /// recent fills; page by using the last returned time as the next start.
+    /// Upstream returns at most 2000 fills per call and only the 10000 most recent.
     pub async fn user_fills_by_time(
         &self,
         user: Address,
@@ -333,14 +296,12 @@ impl InfoClient {
             .collect())
     }
 
-    /// `l2Book` raw JSON.
     pub async fn l2_book(&self, coin: &str) -> Result<Bytes, SourceError> {
         self.post(&json!({"type": "l2Book", "coin": coin}), W_LIGHT)
             .await
     }
 
-    /// `candleSnapshot` raw JSON. `interval` is one of 1m 3m 5m 15m 30m 1h 2h 4h 8h 12h 1d 3d 1w 1M.
-    /// Upstream returns at most the 5000 most recent candles.
+    /// `interval` is one of 1m 3m 5m 15m 30m 1h 2h 4h 8h 12h 1d 3d 1w 1M; upstream returns at most the 5000 most recent candles.
     pub async fn candle_snapshot(
         &self,
         coin: &str,
@@ -360,17 +321,14 @@ impl InfoClient {
         Ok(raw)
     }
 
-    /// `metaAndAssetCtxs` for one dex, parsed. Coins of a non-main dex are `dex:TICKER`.
-    /// Delisted assets are left out.
+    /// Coins of a non-main dex are `dex:TICKER`; delisted assets are left out.
     pub async fn asset_ctxs(&self, dex: &str) -> Result<Vec<AssetCtx>, SourceError> {
         let body = Self::with_dex(json!({"type": "metaAndAssetCtxs"}), dex);
         let raw = self.post(&body, W_STANDARD).await?;
         parse::parse_meta_and_ctxs(&raw, dex, hldl_core::now_ms()).ok_or(SourceError::Decode)
     }
 
-    /// `allMids` for one dex, parsed. Only perp coins are returned; spot
-    /// pairs and outcome tokens included by upstream for the main dex are
-    /// dropped.
+    /// Only perp coins: spot pairs and outcome tokens are dropped.
     pub async fn all_mids(&self, dex: &str) -> Result<HashMap<String, f64>, SourceError> {
         let body = Self::with_dex(json!({"type": "allMids"}), dex);
         let raw = self.post(&body, W_LIGHT).await?;
@@ -379,10 +337,7 @@ impl InfoClient {
             .ok_or(SourceError::Decode)
     }
 
-    /// `fundingHistory` raw JSON for `[start_ms, end_ms]` (both inclusive).
-    /// Upstream returns at most 500 rows per call (oldest first); page by
-    /// using the last returned time + 1 as the next start. Costs 20 plus 1 per
-    /// 20 returned rows (charged after the response).
+    /// Both bounds inclusive; upstream returns at most 500 rows per call, oldest first.
     pub async fn funding_history(
         &self,
         coin: &str,
@@ -403,14 +358,11 @@ impl InfoClient {
         Ok(raw)
     }
 
-    /// `predictedFundings` raw JSON: per main-dex coin, the next funding rate
-    /// on Hyperliquid and on the CEX venues upstream compares against.
     pub async fn predicted_fundings(&self) -> Result<Bytes, SourceError> {
         self.post(&json!({"type": "predictedFundings"}), W_STANDARD)
             .await
     }
 
-    /// `vaultDetails` raw JSON (name, relationship, portfolio, followers).
     pub async fn vault_details(&self, vault: Address) -> Result<Bytes, SourceError> {
         self.post(
             &json!({"type": "vaultDetails", "vaultAddress": vault.to_string()}),
@@ -419,24 +371,20 @@ impl InfoClient {
         .await
     }
 
-    /// Names of all HIP-3 perp dexes (excludes the main dex).
+    /// Excludes the main dex.
     pub async fn perp_dexs(&self) -> Result<Vec<String>, SourceError> {
         let raw = self.post(&json!({"type": "perpDexs"}), W_STANDARD).await?;
         parse::parse_perp_dexs(&raw).ok_or(SourceError::Decode)
     }
 }
 
-/// Why a reservation was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReserveError {
-    /// The budget will have room after this long.
     Wait(Duration),
-    /// The weight exceeds what the budget can ever grant.
     NeverFits,
 }
 
-/// Weight set aside by [`InfoClient::reserve`]. Unused weight goes back to
-/// the budget on drop.
+/// Unused weight goes back to the budget on drop.
 #[derive(Debug)]
 pub struct Reservation<'a> {
     budget: &'a TokenBucket,
@@ -445,19 +393,17 @@ pub struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
-    /// Weight spent through this reservation so far.
     #[must_use]
     pub fn spent(&self) -> u32 {
         self.spent
     }
 
-    /// Weight still reserved.
     #[must_use]
     pub fn remaining(&self) -> u32 {
         self.remaining
     }
 
-    /// Spend `w` up front; false (nothing spent) if the reservation is short.
+    /// False (nothing spent) if the reservation is short.
     fn take(&mut self, w: u32) -> bool {
         if self.remaining < w {
             return false;
@@ -467,7 +413,7 @@ impl Reservation<'_> {
         true
     }
 
-    /// Spend `w` known after a response; any excess becomes bucket debt.
+    /// Any excess becomes bucket debt.
     fn pay(&mut self, w: u32) {
         let from_res = w.min(self.remaining);
         self.remaining -= from_res;
@@ -486,7 +432,6 @@ impl Drop for Reservation<'_> {
     }
 }
 
-/// Extra weight for `n` returned items at one unit per `per` items.
 #[must_use]
 pub fn items_weight(n: usize, per: usize) -> u32 {
     u32::try_from(n / per.max(1)).unwrap_or(u32::MAX)
@@ -521,10 +466,9 @@ mod tests {
             assert_eq!(r.remaining(), 70);
             assert_eq!(c.budget_remaining(), 180);
         }
-        // The unused 70 came back.
         assert_eq!(c.budget_remaining(), 250);
         let mut r = c.reserve(10).expect("fits");
-        r.pay(40); // 30 beyond the reservation is charged as debt
+        r.pay(40);
         drop(r);
         assert_eq!(c.budget_remaining(), 210);
     }
@@ -598,13 +542,12 @@ mod tests {
             hl_info_url: format!("http://{addr}/info"),
             ..SourcesConfig::default()
         };
-        let c = InfoClient::with_budget(&cfg, 600).expect("client"); // capacity 300
+        let c = InfoClient::with_budget(&cfg, 600).expect("client");
         let raw = c
             .funding_history("BTC", 1_700_000_000_000, 1_701_800_000_000)
             .await
             .expect("history");
         assert_eq!(&raw[..], body.as_bytes(), "raw passthrough");
-        // 20 base + 500 / 20 = 25 for the rows.
         assert_eq!(c.budget_remaining(), 300 - 45);
         c.funding_history("BTC", 0, 1).await.expect("empty");
         assert_eq!(c.budget_remaining(), 300 - 45 - 20);

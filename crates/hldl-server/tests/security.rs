@@ -123,21 +123,18 @@ async fn failed_auth_lockout_spares_valid_keys() {
     assert_eq!(limited.code(), "auth_rate_limited");
     assert!(limited.headers.contains_key("retry-after"));
 
-    // A valid key from the locked IP still passes.
     assert_eq!(
         send(&t.router, attempt([198, 51, 100, 7], KEY))
             .await
             .status,
         StatusCode::OK
     );
-    // A wrong key from the locked IP stays 429.
     assert_eq!(
         send(&t.router, attempt([198, 51, 100, 7], "hldl_guess2"))
             .await
             .status,
         StatusCode::TOO_MANY_REQUESTS
     );
-    // Other clients are unaffected.
     assert_eq!(
         send(&t.router, attempt([198, 51, 100, 8], "hldl_guess"))
             .await
@@ -165,7 +162,6 @@ async fn global_failed_auth_ceiling() {
     let last = last.unwrap();
     assert_eq!(last.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(last.code(), "auth_rate_limited");
-    // Valid keys are unaffected by the ceiling.
     assert_eq!(
         get(&t.router, "/api/trades.json").await.status,
         StatusCode::OK
@@ -186,7 +182,6 @@ async fn keyless_api_requests_are_rate_limited() {
         .position(|c| *c == StatusCode::TOO_MANY_REQUESTS)
         .unwrap();
     assert!(first_429 <= 31, "public burst is 30, got {first_429}");
-    // Keyed requests from the same IP are not affected.
     assert_eq!(
         get(&t.router, "/api/trades.json").await.status,
         StatusCode::OK
@@ -384,8 +379,6 @@ async fn forwarded_for_only_from_trusted_proxies() {
             .body(Body::empty())
             .unwrap()
     };
-    // Trusted peer: the rightmost untrusted hop is the client; the
-    // spoofable left entries and trusted hops do not matter.
     assert_eq!(
         send(
             &t.router,
@@ -407,7 +400,6 @@ async fn forwarded_for_only_from_trusted_proxies() {
             .status,
         StatusCode::UNAUTHORIZED
     );
-    // Untrusted peer: the header is ignored and the peer is the client.
     assert_eq!(
         send(&t.router, bad([198, 51, 100, 1], "203.0.113.11"))
             .await

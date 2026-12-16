@@ -1,12 +1,5 @@
-//! Defensive parsers for Hyperliquid payloads plus helpers shared by every
-//! source. Upstream numbers arrive as decimal strings or JSON numbers; a
-//! record with a missing, unparsable or non-finite required number is skipped,
-//! never a panic.
-//!
-//! Shapes follow <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint>,
-//! <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals>
-//! and <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions>,
-//! checked against live responses.
+//! Defensive parsers for Hyperliquid payloads plus helpers shared by every source.
+//! <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint>, <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals>, <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions>
 
 use std::{fmt, sync::Arc};
 
@@ -21,12 +14,10 @@ use serde_json::value::RawValue;
 
 use crate::info::UserFill;
 
-/// A number that may be encoded as a JSON string or a JSON number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Num(pub(crate) f64);
 
 impl Num {
-    /// The value if it is finite.
     pub(crate) fn finite(self) -> Option<f64> {
         self.0.is_finite().then_some(self.0)
     }
@@ -62,8 +53,7 @@ impl<'de> Deserialize<'de> for Num {
     }
 }
 
-/// An integer that may be encoded as a JSON string or a JSON number
-/// (OKX sends millisecond timestamps as strings).
+/// OKX sends millisecond timestamps as strings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Int(pub(crate) i64);
 
@@ -106,9 +96,7 @@ pub(crate) fn parse_address(s: &str) -> Option<Address> {
     s.parse().ok()
 }
 
-/// Unicode format characters (general category Cf): invisible characters
-/// and bidirectional overrides that can make one text look like another
-/// (for example U+202E reversing an address). Unicode 15.1.
+/// Unicode 15.1 format characters (category Cf), e.g. U+202E reversing an address.
 pub(crate) fn is_format_char(c: char) -> bool {
     matches!(
         u32::from(c),
@@ -136,8 +124,7 @@ pub(crate) fn is_format_char(c: char) -> bool {
     )
 }
 
-/// Upstream free text made safe to show: no control or format (Cf)
-/// characters, trimmed, at most `max` characters; `None` if nothing is left.
+/// No control or format (Cf) characters, trimmed, at most `max` characters; `None` if nothing is left.
 pub(crate) fn clean_text(s: &str, max: usize) -> Option<String> {
     let t: String = s
         .chars()
@@ -148,14 +135,12 @@ pub(crate) fn clean_text(s: &str, max: usize) -> Option<String> {
     (!t.is_empty()).then(|| t.to_owned())
 }
 
-/// Coins that belong in the perp mids map. Spot pairs (`@107`, `PURR/USDC`)
-/// and outcome tokens (`#114910`) are left out.
+/// Spot pairs (`@107`, `PURR/USDC`) and outcome tokens (`#114910`) are left out.
 pub(crate) fn is_perp_coin(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('@') && !name.starts_with('#') && !name.contains('/')
 }
 
-/// Full coin name for a coin of `dex`. HIP-3 universes already carry the
-/// `dex:` prefix; add it only if missing.
+/// HIP-3 universes already carry the `dex:` prefix; add it only if missing.
 pub(crate) fn qualified_coin(dex: &str, name: &str) -> String {
     if dex.is_empty() || name.contains(':') {
         name.to_owned()
@@ -164,8 +149,7 @@ pub(crate) fn qualified_coin(dex: &str, name: &str) -> String {
     }
 }
 
-/// Strict side letters: `B` = bid/buy, `A` = ask/sell. For trades the letter
-/// is the aggressing side.
+/// `B` = bid/buy, `A` = ask/sell; for trades the letter is the aggressing side.
 pub(crate) fn trade_side(s: &str) -> Option<TradeSide> {
     match s {
         "B" => Some(TradeSide::Buy),
@@ -173,8 +157,6 @@ pub(crate) fn trade_side(s: &str) -> Option<TradeSide> {
         _ => None,
     }
 }
-
-// ---------------------------------------------------------------- WebSocket
 
 #[derive(Deserialize)]
 pub(crate) struct WsEnvelope<'a> {
@@ -198,8 +180,7 @@ struct WsTrade {
     users: Option<Vec<String>>,
 }
 
-/// Parse the `data` of a `trades` message. `users` is `[buyer, seller]`.
-/// Returns the trades and the number of skipped records.
+/// `users` is `[buyer, seller]`; returns the trades and the number of skipped records.
 pub(crate) fn parse_ws_trades(
     data: &RawValue,
     intern: &mut impl FnMut(&str) -> Coin,
@@ -252,13 +233,11 @@ struct WsMids {
     mids: std::collections::HashMap<String, serde_json::Value>,
 }
 
-/// Parse the `data` of an `allMids` message into perp mids.
 pub(crate) fn parse_ws_mids(data: &RawValue) -> Option<Vec<(String, f64)>> {
     let m: WsMids = serde_json::from_str(data.get()).ok()?;
     Some(perp_mids(m.mids))
 }
 
-/// Perp entries with a positive finite price; one bad value skips only itself.
 pub(crate) fn perp_mids(
     map: std::collections::HashMap<String, serde_json::Value>,
 ) -> Vec<(String, f64)> {
@@ -268,7 +247,6 @@ pub(crate) fn perp_mids(
         .collect()
 }
 
-/// A JSON number or decimal string as `f64`.
 pub(crate) fn value_f64(v: &serde_json::Value) -> Option<f64> {
     match v {
         serde_json::Value::Number(n) => n.as_f64(),
@@ -277,9 +255,6 @@ pub(crate) fn value_f64(v: &serde_json::Value) -> Option<f64> {
     }
 }
 
-// ---------------------------------------------------------------- REST
-
-/// `allMids` REST response: `{coin: "mid"}`.
 pub(crate) fn parse_all_mids(body: &[u8]) -> Option<Vec<(String, f64)>> {
     let m: std::collections::HashMap<String, serde_json::Value> =
         serde_json::from_slice(body).ok()?;
@@ -291,7 +266,7 @@ struct DexEntry {
     name: String,
 }
 
-/// `perpDexs`: array whose first element (main dex) is `null`.
+/// The first element (main dex) is `null`.
 pub(crate) fn parse_perp_dexs(body: &[u8]) -> Option<Vec<String>> {
     let v: Vec<Option<&RawValue>> = serde_json::from_slice(body).ok()?;
     Some(
@@ -329,13 +304,11 @@ struct RawCtx {
     #[serde(default)]
     mid_px: Option<Num>,
     day_ntl_vlm: Num,
-    /// Optional and informational: a bad value drops only this field.
     #[serde(default)]
     prev_day_px: Option<serde_json::Value>,
 }
 
-/// `metaAndAssetCtxs` for one dex. Delisted assets are skipped. Coins of a
-/// non-main dex are `dex:TICKER`. Returns `None` if the envelope is malformed.
+/// Delisted assets are skipped; coins of a non-main dex are `dex:TICKER`.
 pub(crate) fn parse_meta_and_ctxs(body: &[u8], dex: &str, now: Millis) -> Option<Vec<AssetCtx>> {
     let (meta, ctxs): (Meta, Vec<&RawValue>) = serde_json::from_slice(body).ok()?;
     let dex_arc: Arc<str> = Arc::from(dex);
@@ -414,9 +387,7 @@ struct RawLeverage {
     value: Option<Num>,
 }
 
-/// `clearinghouseState` into an [`AccountSnapshot`]. Positive `szi` is long,
-/// negative is short, zero is skipped. `liquidationPx: null` stays `None`.
-/// `mark_px` is derived as `positionValue / |szi|`.
+/// Positive `szi` is long, negative is short, zero is skipped; `mark_px` is `positionValue / |szi|`.
 pub(crate) fn parse_clearinghouse(
     body: &[u8],
     user: Address,
@@ -494,17 +465,14 @@ struct RawFillLiquidation {
     liquidated_user: Option<String>,
 }
 
-/// A parsed fill plus the liquidation details the public [`UserFill`] omits.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fill {
     pub(crate) fill: UserFill,
-    /// Set when the fill carries a `liquidation` object whose
-    /// `liquidatedUser` parsed. `None` inside `Some` = field absent.
+    /// `None` inside `Some` = field absent.
     pub(crate) liquidated_user: Option<Option<Address>>,
 }
 
-/// `userFills` / `userFillsByTime`. Returns the fills and the item count of
-/// the raw array (for post-hoc weight).
+/// Also returns the item count of the raw array (for post-hoc weight).
 pub(crate) fn parse_fills(body: &[u8]) -> Option<(Vec<Fill>, usize)> {
     let items: Vec<&RawValue> = serde_json::from_slice(body).ok()?;
     let n = items.len();
@@ -541,11 +509,7 @@ fn fill(f: RawFill) -> Option<Fill> {
     })
 }
 
-/// Side of the liquidated position for a liquidation fill seen in the fills
-/// of `owner`. The liquidated account closes (or hands over) its position, so
-/// its own trade side is the opposite of its position side; any other owner
-/// (book counterparty or the backstop liquidator vault) traded the opposite
-/// side of the liquidated account.
+/// The liquidated account's own trade side is the opposite of its position side; any other owner traded the opposite side of the liquidated account.
 pub(crate) fn liquidated_side(owner: Address, liquidated: Address, owner_side: TradeSide) -> Side {
     let liquidated_trade_side = if owner == liquidated {
         owner_side
@@ -561,8 +525,7 @@ pub(crate) fn liquidated_side(owner: Address, liquidated: Address, owner_side: T
     }
 }
 
-/// Build a [`Liquidation`] from a fill of `owner` that carries a
-/// `liquidation` object. Spot fills (`@N`) are ignored.
+/// Spot fills (`@N`) are ignored.
 pub(crate) fn liquidation_from_fill(
     owner: Address,
     f: &Fill,
@@ -585,7 +548,6 @@ pub(crate) fn liquidation_from_fill(
     })
 }
 
-/// Number of elements of a top-level JSON array (0 if it is not an array).
 pub(crate) fn array_len(body: &[u8]) -> usize {
     serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(body).map_or(0, |v| v.len())
 }
@@ -866,10 +828,8 @@ pub(crate) mod tests {
     fn liquidation_side_mapping() {
         let me = addr("0x0000000000000000000000000000000000000001");
         let other = addr("0x0000000000000000000000000000000000000002");
-        // Own fill: selling closes a long, buying closes a short.
         assert_eq!(liquidated_side(me, me, TradeSide::Sell), Side::Long);
         assert_eq!(liquidated_side(me, me, TradeSide::Buy), Side::Short);
-        // Counterparty fill: the counterparty sold, so the liquidated account bought.
         assert_eq!(liquidated_side(me, other, TradeSide::Sell), Side::Short);
         assert_eq!(liquidated_side(me, other, TradeSide::Buy), Side::Long);
     }
@@ -878,7 +838,6 @@ pub(crate) mod tests {
     fn liquidations_from_vault_and_own_fills() {
         let vault = addr("0x2ed5c4484ea3ff8b57d5f2fb152a40d9f2b68308");
         let (fills, _) = parse_fills(FILLS.as_bytes()).expect("parse");
-        // Backstop: the vault took the liquidated short (vault side A).
         let l = liquidation_from_fill(vault, &fills[1], &mut plain_intern).expect("liq");
         assert_eq!(l.side, Side::Short);
         assert_eq!(
@@ -887,9 +846,7 @@ pub(crate) mod tests {
         );
         assert_eq!(l.exchange, hldl_core::Exchange::Hyperliquid);
         assert!((l.notional - 0.080_23 * 179.4).abs() < 1e-9);
-        // Not a liquidation fill.
         assert!(liquidation_from_fill(vault, &fills[2], &mut plain_intern).is_none());
-        // Own fill without liquidatedUser: the owner is the liquidated account.
         let me = addr("0x0000000000000000000000000000000000000009");
         let l = liquidation_from_fill(me, &fills[3], &mut plain_intern).expect("own");
         assert_eq!(l.side, Side::Long);

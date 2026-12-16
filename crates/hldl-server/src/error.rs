@@ -1,7 +1,4 @@
 //! API error type and JSON helpers.
-//!
-//! Every error body is `{"error":"<human message>","code":"<snake_case>"}`.
-//! Upstream bodies, URLs and internal error text never reach the client.
 
 use std::{borrow::Cow, time::Duration};
 
@@ -20,7 +17,6 @@ pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: Cow<'static, str>,
-    /// Seconds for the `Retry-After` header.
     pub retry_after: Option<u64>,
 }
 
@@ -116,7 +112,7 @@ impl IntoResponse for ApiError {
 
 impl From<SourceError> for ApiError {
     fn from(e: SourceError) -> Self {
-        // SourceError's Display is sanitized (no URLs, no bodies); keep it server-side.
+        // SourceError's Display is sanitized (no URLs, no bodies); it stays server-side.
         tracing::warn!(error = %e, "upstream request failed");
         match e {
             SourceError::BudgetExhausted => Self::new(
@@ -139,7 +135,6 @@ impl From<SourceError> for ApiError {
     }
 }
 
-/// Serializes `v` to JSON bytes.
 pub fn to_json<T: Serialize + ?Sized>(v: &T) -> ApiResult<Bytes> {
     serde_json::to_vec(v).map(Bytes::from).map_err(|e| {
         tracing::error!(error = %e, "response serialization failed");
@@ -147,7 +142,6 @@ pub fn to_json<T: Serialize + ?Sized>(v: &T) -> ApiResult<Bytes> {
     })
 }
 
-/// A `200 OK` response with an `application/json` body.
 #[must_use]
 pub fn json_response(body: Bytes) -> Response {
     (

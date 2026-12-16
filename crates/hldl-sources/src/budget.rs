@@ -1,11 +1,4 @@
 //! Local request-weight budget (token bucket).
-//!
-//! The bucket refills continuously at `per_min / 60` weight per second and
-//! holds at most half a minute of weight. With that burst size, any 60 s
-//! window spends at most 1.5 x `per_min`; the default total of 800/min then
-//! stays within Hyperliquid's 1200/min per IP even when every budget bursts.
-//! Weight that is only known after the response (items returned) is charged
-//! afterwards and may push the bucket into debt, which delays later requests.
 
 use std::{
     sync::Mutex,
@@ -33,8 +26,6 @@ impl TokenBucket {
 
     pub(crate) fn new_at(per_min: u32, now: Instant) -> Self {
         let pm = f64::from(per_min);
-        // Enough room for the heaviest single request (60) unless the whole
-        // budget is smaller than that.
         let capacity = (pm / 2.0).max(pm.min(60.0));
         Self {
             per_min,
@@ -78,14 +69,12 @@ impl TokenBucket {
         })
     }
 
-    /// Most tokens the bucket holds; debt is bounded by the same amount.
+    /// Debt is bounded by the same amount.
     pub(crate) fn capacity(&self) -> f64 {
         self.capacity
     }
 
-    /// Take `weight` for a request whose total cost is estimated up front.
-    /// The bucket may go into debt down to `-capacity`; `Err` carries the
-    /// wait until the reservation would fit, or `None` if it never can.
+    /// May go into debt down to `-capacity`; `Err` carries the wait, or `None` if it never fits.
     pub(crate) fn try_reserve(&self, weight: u32) -> Result<(), Option<Duration>> {
         self.try_reserve_at(weight, Instant::now())
     }
@@ -108,7 +97,6 @@ impl TokenBucket {
         })
     }
 
-    /// Return unused reserved weight.
     pub(crate) fn refund(&self, weight: u32) {
         self.refund_at(weight, Instant::now());
     }
@@ -120,7 +108,7 @@ impl TokenBucket {
         });
     }
 
-    /// Charge weight that was only known after the request.
+    /// Weight only known after the request.
     pub(crate) fn charge(&self, weight: u32) {
         self.charge_at(weight, Instant::now());
     }
@@ -139,7 +127,6 @@ impl TokenBucket {
     pub(crate) fn remaining_at(&self, now: Instant) -> u32 {
         self.with_state(now, |st, _| {
             let t = st.tokens.max(0.0).floor();
-            // Bounded by capacity, which came from a u32.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let r = t as u32;
             r
@@ -177,7 +164,7 @@ mod tests {
     #[test]
     fn acquire_spends_and_refills_over_time() {
         let t0 = Instant::now();
-        let b = TokenBucket::new_at(600, t0); // 10 per second, capacity 300
+        let b = TokenBucket::new_at(600, t0);
         for _ in 0..15 {
             assert!(b.try_acquire_at(20, t0));
         }
@@ -187,7 +174,6 @@ mod tests {
         assert_eq!(b.remaining_at(t1), 20);
         assert!(b.try_acquire_at(20, t1));
         assert!(!b.try_acquire_at(1, t1));
-        // Never exceeds capacity.
         let t2 = t1 + Duration::from_secs(3600);
         assert_eq!(b.remaining_at(t2), 300);
     }
@@ -196,12 +182,10 @@ mod tests {
     fn post_hoc_charge_creates_debt() {
         let t0 = Instant::now();
         let b = TokenBucket::new_at(600, t0);
-        b.charge_at(400, t0); // 300 - 400 = -100
+        b.charge_at(400, t0);
         assert_eq!(b.remaining_at(t0), 0);
         assert!(!b.try_acquire_at(2, t0 + Duration::from_secs(10)));
-        // -100 + 10/s * 12 s = 20
         assert!(b.try_acquire_at(20, t0 + Duration::from_secs(12)));
-        // Debt is bounded at -capacity.
         b.charge_at(100_000, t0 + Duration::from_secs(12));
         assert_eq!(b.remaining_at(t0 + Duration::from_secs(72)), 300);
     }
@@ -209,16 +193,15 @@ mod tests {
     #[test]
     fn reservations_may_borrow_up_to_capacity() {
         let t0 = Instant::now();
-        let b = TokenBucket::new_at(600, t0); // capacity 300, 10 per second
+        let b = TokenBucket::new_at(600, t0);
         assert_eq!(b.try_reserve_at(601, t0), Err(None));
-        assert!(b.try_reserve_at(500, t0).is_ok()); // 300 - 500 = -200
-        // A further 200 needs tokens >= -100: 10 s away.
+        assert!(b.try_reserve_at(500, t0).is_ok());
         let wait = b
             .try_reserve_at(200, t0)
             .expect_err("refused")
             .expect("finite wait");
         assert_eq!(wait.as_secs(), 10);
-        b.refund_at(450, t0); // -200 + 450 = 250
+        b.refund_at(450, t0);
         assert_eq!(b.remaining_at(t0), 250);
         b.refund_at(1_000, t0);
         assert_eq!(b.remaining_at(t0), 300);

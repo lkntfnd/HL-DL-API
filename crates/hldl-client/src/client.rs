@@ -26,27 +26,20 @@ const KEY_HEADER: HeaderName = HeaderName::from_static("x-api-key");
 const MAX_KEY_BYTES: usize = 256;
 /// Default total time of one request.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Default time a stream may stay silent. The server sends a comment line
-/// every 15 s, so silence beyond this means the connection is dead.
+/// Default time a stream may stay silent.
 pub const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most bytes kept from an error body.
 const MAX_ERROR_BODY: usize = 64 * 1024;
-/// Default largest response body read (64 MiB). The largest API responses
-/// are a few MiB.
+/// Default largest response body read (64 MiB).
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 << 20;
 
-/// An API key. It is sent as `X-API-Key` and never printed: `Debug` shows
-/// only its length.
+/// An API key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(String);
 
 impl ApiKey {
-    /// Validates a key: surrounding whitespace is trimmed, the rest must be
-    /// 1 to 256 visible ASCII characters.
-    ///
-    /// # Errors
-    /// [`Error::InvalidInput`] for an empty, too long or non-ASCII key.
+    /// Validates a key: surrounding whitespace is trimmed, the rest must be 1 to 256 visible ASCII characters.
     pub fn new(key: impl AsRef<str>) -> Result<Self> {
         let key = key.as_ref().trim();
         if key.is_empty() {
@@ -86,7 +79,7 @@ impl FromStr for ApiKey {
     }
 }
 
-/// A key as given, before validation. `Debug` shows only its length.
+/// A key as given, before validation.
 #[derive(Clone)]
 struct RawKey(String);
 
@@ -121,43 +114,35 @@ impl ClientBuilder {
         }
     }
 
-    /// Largest response body read (default 64 MiB, at least 1 KiB). A larger
-    /// body fails with [`Error::TooLarge`] without being read in full.
+    /// Largest response body read (default 64 MiB, at least 1 KiB).
     #[must_use]
     pub fn max_response_bytes(mut self, bytes: usize) -> Self {
         self.max_response_bytes = bytes.max(1024);
         self
     }
 
-    /// Allow an API key over plain `http` to a host that is not loopback
-    /// (default `false`). The key then travels in clear text, readable by
-    /// anyone on the path; use `https` instead where you can. `http` to
-    /// `localhost`, `127.0.0.0/8` or `::1` is always allowed.
+    /// Allow an API key over plain `http` to a host that is not loopback (default `false`).
     #[must_use]
     pub fn allow_insecure_http(mut self, allow: bool) -> Self {
         self.allow_insecure_http = allow;
         self
     }
 
-    /// The API key sent as `X-API-Key`. Without one only `/health` and
-    /// `/api/poly/health` work.
+    /// The API key sent as `X-API-Key`.
     #[must_use]
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
         self.api_key = Some(RawKey(key.into()));
         self
     }
 
-    /// Total time of one request (default 30 s). The server answers within
-    /// 30 s itself. Streams are not cut by it, see
-    /// [`stream_idle_timeout`](Self::stream_idle_timeout).
+    /// Total time of one request (default 30 s).
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// How long a stream may stay silent before it counts as broken
-    /// (default 45 s; the server sends a keep-alive every 15 s).
+    /// How long a stream may stay silent before it counts as broken (default 45 s; the server sends a keep-alive every 15 s).
     #[must_use]
     pub fn stream_idle_timeout(mut self, timeout: Duration) -> Self {
         self.stream_idle_timeout = timeout;
@@ -172,13 +157,6 @@ impl ClientBuilder {
     }
 
     /// Builds the client.
-    ///
-    /// # Errors
-    /// [`Error::InvalidInput`] for a base URL that is not `http` or `https`,
-    /// carries credentials, a query or a fragment, for an invalid key, or
-    /// for a key with a plain `http` URL to a host that is not loopback
-    /// (unless [`allow_insecure_http`](Self::allow_insecure_http));
-    /// [`Error::Http`] when the HTTP stack cannot start.
     pub fn build(self) -> Result<Client> {
         let base = parse_base_url(&self.base_url)?;
         let key = self
@@ -220,13 +198,11 @@ impl ClientBuilder {
     }
 }
 
-/// `localhost` (and `*.localhost`), `127.0.0.0/8`, `::1`, or an
-/// IPv4-mapped loopback address.
+/// `localhost` (and `*.localhost`), `127.0.0.0/8`, `::1`, or an IPv4-mapped loopback address.
 fn is_loopback(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    // IPv6 literals come bracketed.
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     match bare.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) => ip.is_loopback(),
@@ -259,7 +235,6 @@ fn parse_base_url(raw: &str) -> Result<Url> {
             "the base URL must not have a query or fragment",
         ));
     }
-    // Paths are appended segment by segment: a prefix such as `/hldl` stays.
     if let Ok(mut segs) = url.path_segments_mut() {
         segs.pop_if_empty();
     }
@@ -275,8 +250,7 @@ struct Inner {
     max_response_bytes: usize,
 }
 
-/// Typed client of the HL-DL-API HTTP API. Cheap to clone; clones share
-/// the connection pool.
+/// Typed client of the HL-DL-API HTTP API.
 #[derive(Clone, Debug)]
 pub struct Client {
     inner: Arc<Inner>,
@@ -290,14 +264,10 @@ impl Client {
     }
 
     /// A client with the default settings and an API key.
-    ///
-    /// # Errors
-    /// As [`ClientBuilder::build`].
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self> {
         Self::builder(base_url).api_key(api_key).build()
     }
 
-    /// The base URL.
     #[must_use]
     pub fn base_url(&self) -> &str {
         self.inner.base.as_str()
@@ -381,8 +351,7 @@ impl Client {
     }
 }
 
-/// The body, read chunk by chunk; [`Error::TooLarge`] as soon as it passes
-/// `limit` (or when `Content-Length` already says it will).
+/// The body, read chunk by chunk; [`Error::TooLarge`] as soon as it passes `limit` (or when `Content-Length` already says it will).
 async fn read_body(mut resp: reqwest::Response, limit: usize, endpoint: &str) -> Result<Vec<u8>> {
     let too_large = || Error::TooLarge {
         endpoint: endpoint.to_owned(),
@@ -543,7 +512,6 @@ mod tests {
                     .is_ok(),
                 "{remote}"
             );
-            // No key, nothing secret to send.
             assert!(Client::builder(remote).build().is_ok(), "{remote}");
         }
     }

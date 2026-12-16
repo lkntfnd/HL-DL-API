@@ -20,11 +20,8 @@ use crate::{
 const HOUR: Millis = 3_600_000;
 /// Longest look-back of `hours` on HLP history endpoints (7 days).
 pub const MAX_HOURS: u32 = 168;
-/// Look-backs `/api/hlp/deltas` serves; a requested `hours` is rounded up
-/// to the next of these, so at most six large views are cached.
 pub const DELTA_HOURS: [u32; 6] = [1, 6, 12, 24, 72, 168];
 
-/// The smallest of [`DELTA_HOURS`] at or above `hours`.
 #[must_use]
 pub fn snap_delta_hours(hours: u32) -> u32 {
     DELTA_HOURS
@@ -34,7 +31,6 @@ pub fn snap_delta_hours(hours: u32) -> u32 {
         .unwrap_or(MAX_HOURS)
 }
 
-/// Most flips `/api/hlp/flips` returns.
 pub const MAX_FLIPS: usize = 500;
 
 #[derive(Debug, Deserialize)]
@@ -44,9 +40,7 @@ pub struct PositionsQuery {
 
 #[derive(Debug, Serialize)]
 struct Positions {
-    /// `null` until a strategy vault has been read.
     summary: Option<HlpSummary>,
-    /// Net exposure per coin, largest `|notional_usd|` first.
     combined: Vec<HlpNet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     strategies: Option<Vec<Labeled<HlpStrategy>>>,
@@ -87,10 +81,8 @@ pub struct HoursQuery {
 
 #[derive(Debug, Serialize)]
 struct Deltas {
-    /// The look-back served: the request's `hours` rounded up to 1, 6, 12, 24, 72 or 168.
     hours: u32,
     count: usize,
-    /// One sample per minute, oldest first.
     points: Vec<HlpDeltaPoint>,
     updated: Millis,
 }
@@ -137,7 +129,6 @@ pub async fn flips(
 #[derive(Debug, Serialize)]
 struct Sentiment {
     hours: u32,
-    /// `null` until a strategy vault has been read.
     sentiment: Option<HlpSentiment>,
     updated: Millis,
 }
@@ -171,23 +162,17 @@ pub struct CountUsd {
 pub struct FeedStatus {
     #[serde(flatten)]
     pub feed: FeedHealth,
-    /// Connected and heard from within the last minute.
     pub healthy: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct LiquidatorStatus {
-    /// Time of the newest Hyperliquid liquidation seen since the server started.
     pub last_liquidation: Option<Millis>,
     pub windows: Ordered<&'static str, CountUsd>,
-    /// Health of the source that detects Hyperliquid liquidations.
     pub feed: Option<FeedStatus>,
     pub updated: Millis,
 }
 
-/// Name of the feed that reports Hyperliquid liquidations: a dedicated
-/// `hyperliquid_*liquidat*` feed when one is registered, else the wallet
-/// poller that detects them.
 fn liquidation_feed(feeds: Vec<FeedHealth>) -> Option<FeedHealth> {
     let mut fallback = None;
     for f in feeds {

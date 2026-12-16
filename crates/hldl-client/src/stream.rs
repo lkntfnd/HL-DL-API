@@ -21,41 +21,22 @@ use crate::{
 /// Longest wait the server's `Retry-After` may impose on a reconnect.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 
-/// An event of the live stream. The `event:` name selects the variant.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Event {
-    /// `liquidation`: a forced liquidation on any venue.
     Liquidation(Liquidation),
-    /// `whale_trade`: a trade at or above the whale threshold.
     WhaleTrade(Trade),
-    /// `large_trade`: a trade at or above the large-trade threshold.
     LargeTrade(Trade),
-    /// `poly_whale`: a large Polymarket fill.
     PolyWhale(PolyTrade),
-    /// `position_change`: a tracked wallet changed a position.
     PositionChange(PositionChange),
-    /// `hlp_flip`: the HLP net delta changed sign.
     HlpFlip(HlpFlip),
-    /// `mids`: changed mid prices.
     Mids(MidsBatch),
-    /// `lagged`: this client fell behind and the server skipped events.
-    Lagged {
-        /// Events dropped.
-        skipped: u64,
-    },
-    /// An event name this client does not know; `data` is the raw text.
-    Unknown {
-        /// The `event:` name (`message` when absent).
-        name: String,
-        /// The raw `data:` text.
-        data: String,
-    },
+    Lagged { skipped: u64 },
+    Unknown { name: String, data: String },
 }
 
 impl Event {
-    /// The wire name of the event.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
@@ -83,9 +64,6 @@ fn decode<T: DeserializeOwned>(m: &SseMessage) -> Result<T> {
 }
 
 /// Turns one SSE message into an [`Event`].
-///
-/// # Errors
-/// [`Error::Decode`] when the data does not match the event's type.
 pub fn decode_event(m: &SseMessage) -> Result<Event> {
     Ok(match m.event.as_deref() {
         Some("liquidation") => Event::Liquidation(decode(m)?),
@@ -111,9 +89,6 @@ pub fn decode_event(m: &SseMessage) -> Result<Event> {
     })
 }
 
-/// A boxed stream of events. An `Err` item is either one undecodable event
-/// ([`Error::is_decode`], the stream goes on) or the failure that ends the
-/// stream.
 pub type EventStream = BoxStream<'static, Result<Event>>;
 
 type Body = Pin<Box<dyn Stream<Item = std::result::Result<Bytes, reqwest::Error>> + Send>>;
@@ -186,11 +161,8 @@ async fn single_step(state: Single) -> Option<(Result<Event>, Single)> {
 pub struct ReconnectPolicy {
     /// Wait before the first retry (default 500 ms).
     pub initial_delay: Duration,
-    /// Longest wait (default 30 s).
     pub max_delay: Duration,
-    /// Growth of the wait per consecutive failure (default 2.0).
     pub multiplier: f64,
-    /// Consecutive failures after which the stream gives up (default: never).
     pub max_retries: Option<u32>,
 }
 
@@ -206,8 +178,7 @@ impl Default for ReconnectPolicy {
 }
 
 impl ReconnectPolicy {
-    /// The wait before retry number `attempt` (1 is the first retry) after a
-    /// failure. A server `Retry-After` raises it, up to five minutes.
+    /// The wait before retry number `attempt` (1 is the first retry) after a failure.
     #[must_use]
     pub fn delay(&self, attempt: u32, retry_after: Option<Duration>) -> Duration {
         let exp = i32::try_from(attempt.saturating_sub(1)).unwrap_or(i32::MAX);
@@ -230,7 +201,7 @@ impl ReconnectPolicy {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |t| t.subsec_nanos());
-        let cut = f64::from(nanos % 1_000) / 5_000.0; // 0.0 .. 0.2
+        let cut = f64::from(nanos % 1_000) / 5_000.0;
         d.mul_f64(1.0 - cut)
     }
 }
@@ -250,7 +221,6 @@ struct Reconnecting {
     topics: Vec<Topic>,
     policy: ReconnectPolicy,
     conn: Option<Conn>,
-    /// Consecutive failures since the last event.
     failures: u32,
     wait: Option<Duration>,
     done: bool,
@@ -303,7 +273,6 @@ async fn reconnect_step(mut st: Reconnecting) -> Option<(Result<Event>, Reconnec
                 return Some((Err(e), st));
             }
             None => {
-                // The server closed the stream, as it does on shutdown.
                 st.fail(&Error::Stream("the server closed the stream".to_owned()));
             }
         }
@@ -311,34 +280,12 @@ async fn reconnect_step(mut st: Reconnecting) -> Option<(Result<Event>, Reconnec
 }
 
 impl Client {
-    /// `GET /api/stream?topics=...`: one connection as a stream of events.
-    /// The connection opens on the first poll. The stream ends after the
-    /// first transport error or when the server closes it; use
-    /// [`stream_reconnecting`](Self::stream_reconnecting) to survive that.
-    /// No topic means the server's default (`liquidations`, `whales`, `poly`).
-    ///
-    /// ```no_run
-    /// use futures_util::StreamExt as _;
-    /// use hldl_client::{Client, Topic};
-    ///
-    /// # async fn run() -> Result<(), hldl_client::Error> {
-    /// let client = Client::new("http://127.0.0.1:8080", "key")?;
-    /// let mut events = client.stream(&[Topic::Liquidations, Topic::Whales]);
-    /// while let Some(event) = events.next().await {
-    ///     println!("{:?}", event?);
-    /// }
-    /// # Ok(()) }
-    /// ```
+    /// `GET /api/stream?topics=...`.
     pub fn stream(&self, topics: &[Topic]) -> EventStream {
         stream::unfold(Single::Start(self.clone(), topics.to_vec()), single_step).boxed()
     }
 
-    /// Like [`stream`](Self::stream), but reconnects with capped exponential
-    /// backoff when the connection fails or the server closes it. Each failed
-    /// attempt is also yielded as an `Err` item so the caller can log it; the
-    /// stream goes on unless the error is fatal (bad topic, bad key) or
-    /// `policy.max_retries` is used up, in which case it ends. Events sent
-    /// while disconnected are lost.
+    /// Like [`stream`](Self::stream), but reconnects with capped exponential backoff when the connection fails or the server closes it.
     pub fn stream_reconnecting(&self, topics: &[Topic], policy: ReconnectPolicy) -> EventStream {
         let state = Reconnecting {
             client: self.clone(),

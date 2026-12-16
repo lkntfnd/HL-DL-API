@@ -1,6 +1,4 @@
-//! HLP, smart money, bars, open interest, funding, movers, liquidation map,
-//! position changes and snapshots, buyers, labels, new stream topics and
-//! metrics, on synthetic store data.
+//! Endpoint tests for HLP, smart money, bars, open interest, funding, movers and liquidation maps.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -85,7 +83,6 @@ async fn hlp_routes() {
     ));
     let base = minute(now_ms());
     s.hlp.write().sample(base - 3 * MIN, Some(100_000.0), None);
-    // HLP turns net short: a flip at the next sample.
     s.upsert_hlp_strategy(strategy(
         40,
         vec![position(
@@ -135,7 +132,6 @@ async fn hlp_routes() {
     assert_eq!(j["hours"], 24);
     assert!(j["sentiment"]["signal"].is_string());
 
-    // Liquidations in the seed: HL BTC 100k (2 min), HL ETH 50k (30 min), HL BTC 1k (3 d).
     s.feeds.connected("hyperliquid_whales");
     s.feeds.message("hyperliquid_whales", now_ms());
     let j = get(&t.router, "/api/hlp/liquidators/status").await.json();
@@ -191,7 +187,6 @@ async fn smart_money_routes() {
         let book = s.positions.read();
         s.smart.write().sample(base - 20 * MIN, &book);
     }
-    // Smart wallet 10 adds to its BTC long.
     s.upsert_account(AccountSnapshot {
         address: addr(10),
         account_value: 1_000_000.0,
@@ -270,7 +265,6 @@ async fn smart_money_routes() {
 #[tokio::test]
 async fn bars_universe_and_ticks() {
     let t = app();
-    // The seed holds three BTC trades from the last few seconds.
     let r = get(&t.router, "/api/bars?symbols=btc,ETH,BTC&interval=1m").await;
     assert_eq!(
         r.status,
@@ -394,7 +388,6 @@ async fn open_interest_funding_and_movers() {
     assert_eq!(j["window"], "1h");
     let rows = j["data"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    // BTC: 90M -> 120M (+30M); ETH: 40M -> 34.2M (-5.8M).
     assert_eq!(rows[0]["coin"], "BTC");
     assert!(approx(f(&rows[0]["change_usd"]), 30_000_000.0));
     assert_eq!(
@@ -495,7 +488,6 @@ async fn open_interest_funding_and_movers() {
     ] {
         expect_error(&t, uri, status, code).await;
     }
-    // A valid range reaches the (unreachable) upstream; no detail leaks.
     let r = get(&t.router, "/api/funding/history/BTC").await;
     assert_eq!(r.status, StatusCode::BAD_GATEWAY);
     assert_eq!(r.code(), "upstream_error");
@@ -504,7 +496,6 @@ async fn open_interest_funding_and_movers() {
 #[tokio::test]
 async fn liquidation_levels_map() {
     let t = app();
-    // Seed: BTC longs of 500k (liq 80k) and 250k (liq 98k), mark 100k.
     let j = get(
         &t.router,
         "/api/liquidation_levels/BTC?band_pct=0.52&range_pct=25",
@@ -622,7 +613,6 @@ async fn position_changes() {
     let s = &t.store;
     label(s, &[(addr(10), "Fund A")]);
     s.whales.write().pin(addr(10), now_ms());
-    // Wallet 10: BTC long 500k -> 800k, ETH short closed.
     s.upsert_account(AccountSnapshot {
         address: addr(10),
         account_value: 1_000_000.0,
@@ -696,7 +686,6 @@ async fn position_changes() {
 async fn position_snapshots() {
     let t = app();
     label(&t.store, &[(addr(11), "Degen")]);
-    // Seed: ETH short of wallet 10 (2.5 % from liquidation), BTC long of wallet 11 (2 %).
     t.store.minute_tick(now_ms());
 
     let j = get(&t.router, "/api/position_snapshots").await.json();
@@ -768,7 +757,6 @@ async fn position_snapshots() {
 async fn buyers_and_trade_labels() {
     let t = app();
     label(&t.store, &[(addr(3), "Big Buyer")]);
-    // Seed buys: 30k (buyer 1, whale), 150k (buyer 3, whale and large), 500 (buyer 5).
     let j = get(&t.router, "/api/buyers.json").await.json();
     assert!(approx(f(&j["min_usd"]), 5_000.0));
     assert_eq!(j["count"], 2, "the 150k trade is counted once");
@@ -860,7 +848,6 @@ async fn stream_new_topics() {
     assert_eq!(resp.status(), StatusCode::OK);
     let mut body = resp.into_body();
 
-    // The first mids event carries every coin.
     let seen = read_until(&mut body, &["event: mids"], 5).await;
     assert!(seen.contains("\"xyz:TSLA\":250"), "{seen}");
     assert!(!seen.contains("@107"), "spot keys are skipped: {seen}");
@@ -925,7 +912,6 @@ async fn stream_new_topics() {
     .await;
     assert!(seen.contains("\"tid\":99"), "{seen}");
     assert!(seen.contains("\"kind\":\"closed\""), "{seen}");
-    // The later mids batch holds only the coin that changed.
     let last_mids = seen.rsplit("event: mids").next().unwrap();
     let line = last_mids.lines().find(|l| l.starts_with("data:")).unwrap();
     assert!(!line.contains("BTC") && !line.contains("TSLA"), "{line}");
@@ -1011,7 +997,6 @@ async fn position_snapshots_cache_one_list_per_symbol() {
     let t = app();
     let now = now_ms();
     {
-        // Oldest first, as the minute tick pushes them.
         let mut ring = t.store.near_liq.write();
         ring.push(snap("BTC", Side::Long, 3.0, now - 5 * 60 * MIN));
         ring.push(snap("ETH", Side::Short, 4.0, now - 3 * 60 * MIN));
@@ -1082,7 +1067,6 @@ async fn hlp_deltas_snap_hours_to_few_cache_keys() {
     assert_eq!(j["hours"], 6);
     let j = get(&t.router, "/api/hlp/deltas?hours=100").await.json();
     assert_eq!(j["hours"], 168);
-    // A spread of values within the per-key burst.
     for h in [
         1, 2, 5, 6, 7, 11, 12, 13, 23, 24, 25, 48, 71, 72, 73, 100, 150, 167, 168,
     ] {

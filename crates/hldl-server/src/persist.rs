@@ -1,22 +1,4 @@
-//! State snapshots on disk: restore at startup, write periodically and once
-//! more at shutdown, so a restart or deploy keeps history.
-//!
-//! File: `<dir>/state.json.gz`, gzip of
-//! `{"format":"hldl-state","version":1,"created":<ms>,"state":{...}}` where
-//! `state` is [`StateV1`]. A write goes to `state.json.gz.tmp` (mode 0600),
-//! is synced, the current file becomes `state.json.gz.prev`, the temporary
-//! file is renamed into place and the directory is synced. A file of an
-//! unknown format, a newer version or over a size limit is renamed to
-//! `state.json.gz.rejected-<ms>`; an unreadable one to
-//! `state.json.gz.corrupt-<ms>`; anything that is not a regular file is
-//! moved aside as rejected without being opened. The server then restores
-//! `state.json.gz.prev` if that is usable, else starts empty. Nothing about
-//! the state file stops the server.
-//!
-//! A state file that could not be read (permissions, I/O error) and was not
-//! moved aside is never replaced: [`RestoreOutcome::write_guard`] returns
-//! `None` and [`start`] leaves snapshots off for the run. The writer itself
-//! also replaces only a state file this process read or wrote ([`WriteGuard`]).
+//! State snapshots on disk, restored at startup and written periodically and at shutdown.
 
 use std::{
     cell::{Cell, RefCell},
@@ -37,38 +19,26 @@ use serde::{
 };
 use tokio::{sync::watch, task::JoinHandle};
 
-/// Name of the state file inside [`PersistConfig::dir`].
 pub const STATE_FILE: &str = "state.json.gz";
-/// Value of the `format` field.
 pub const FORMAT: &str = "hldl-state";
 /// Newest `version` this build reads and the one it writes.
 pub const VERSION: u64 = 1;
-/// Default time between snapshots.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(60);
-/// Shortest accepted interval.
 pub const MIN_INTERVAL: Duration = Duration::from_millis(100);
-/// Default bound on the snapshot written at shutdown.
 pub const DEFAULT_FINAL_TIMEOUT: Duration = Duration::from_secs(20);
 /// Default largest state file read (compressed bytes).
 pub const DEFAULT_MAX_COMPRESSED: u64 = 512 << 20;
-/// Default largest decompressed JSON read.
 pub const DEFAULT_MAX_DECOMPRESSED: u64 = 1 << 30;
 /// gzip level: snapshot time matters more than a few percent of file size.
 const COMPRESSION: u32 = 1;
 const IO_BUFFER: usize = 256 << 10;
 
-/// Where and how often to snapshot. Build with [`PersistConfig::new`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistConfig {
-    /// Directory holding the state file; created with mode 0700 when missing.
     pub dir: PathBuf,
-    /// Time between periodic snapshots (at least [`MIN_INTERVAL`]).
     pub interval: Duration,
-    /// Bound on the shutdown snapshot.
     pub final_timeout: Duration,
-    /// Larger state files are rejected unread.
     pub max_compressed_bytes: u64,
-    /// Files that decompress to more than this are rejected.
     pub max_decompressed_bytes: u64,
 }
 
@@ -84,7 +54,6 @@ impl PersistConfig {
             max_decompressed_bytes: DEFAULT_MAX_DECOMPRESSED,
         }
     }
-    /// `<dir>/state.json.gz`.
     #[must_use]
     pub fn state_path(&self) -> PathBuf {
         self.dir.join(STATE_FILE)
@@ -99,8 +68,6 @@ impl PersistConfig {
     }
 }
 
-/// Identity of a file on disk: device, inode, size and modification time.
-/// A file replaced or rewritten by anyone else gets a different stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
     dev: u64,
@@ -127,67 +94,46 @@ impl FileStamp {
     }
 }
 
-/// Which state file the writer may rotate to `.prev`: only one this process
-/// read at startup or wrote since. Get it from [`RestoreOutcome::write_guard`]
-/// (or [`WriteGuard::empty_dir`] for a directory known to hold no state file).
+/// Which state file the writer may rotate to `.prev`: only one this process read at startup or wrote since.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WriteGuard {
-    /// `None`: no state file is expected at the main path.
     expect: Option<FileStamp>,
 }
 
 impl WriteGuard {
-    /// For a directory with no state file: the writer refuses to replace any
-    /// state file that appears there.
     #[must_use]
     pub fn empty_dir() -> Self {
         Self { expect: None }
     }
 }
 
-/// Result of [`restore`]. Every variant leaves a usable store.
-// Made once at startup; boxing the large variant would buy nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RestoreOutcome {
-    /// No state file: first start.
     Missing,
     Restored {
-        /// The file that was read: the state file, or `.prev`.
         path: PathBuf,
-        /// Identity of `state.json.gz` when that is the file read, else `None`.
         main_file: Option<FileStamp>,
-        /// When `.prev` was used because the state file was rejected or
-        /// corrupt: why, and where that file was moved.
         fallback: Option<Fallback>,
-        /// `created` of the file, epoch ms.
         created: Millis,
-        /// Compressed size.
         bytes: u64,
         duration_ms: u64,
         report: ImportReport,
     },
-    /// Unknown format, newer version, over a size limit or not a regular
-    /// file. Moved aside to `moved_to` (None when the rename failed); the
-    /// store stays empty.
     Rejected {
         reason: String,
         moved_to: Option<PathBuf>,
     },
-    /// Not valid gzip or JSON. Moved aside like `Rejected`.
     Corrupt {
         reason: String,
         moved_to: Option<PathBuf>,
     },
-    /// The directory or a state file could not be read; left in place.
-    /// Snapshots must not run, or they would replace that file.
-    Unavailable { reason: String },
+    Unavailable {
+        reason: String,
+    },
 }
 
 impl RestoreOutcome {
-    /// The guard for the snapshot writer, or `None` when a state file was
-    /// left in place unread (unreadable, or a failed move aside): writing
-    /// would rotate it to `.prev` and then overwrite it.
     #[must_use]
     pub fn write_guard(&self) -> Option<WriteGuard> {
         match self {
@@ -210,7 +156,6 @@ impl RestoreOutcome {
         }
     }
 
-    /// A state file was left in place without being read.
     fn left_unread(&self) -> bool {
         match self {
             Self::Missing | Self::Restored { .. } => false,
@@ -220,29 +165,21 @@ impl RestoreOutcome {
     }
 }
 
-/// Why the state file was set aside before `.prev` was restored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fallback {
     pub reason: String,
     pub moved_to: Option<PathBuf>,
 }
 
-/// One completed snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct SnapshotInfo {
-    /// `created` written in the file, epoch ms.
     pub time: Millis,
-    /// Compressed file size.
     pub bytes: u64,
-    /// Export, serialization, compression and write.
     pub duration_ms: u64,
-    /// Time spent copying the store (sum of all lock holds).
     pub export_ms: u64,
-    /// Records written (see [`StateV1::item_count`]).
     pub items: usize,
 }
 
-/// Counters of the snapshot task, shared with whoever reports them.
 #[derive(Clone, Debug, Default)]
 pub struct PersistStatus {
     inner: Arc<Mutex<StatusInner>>,
@@ -250,7 +187,6 @@ pub struct PersistStatus {
 
 #[derive(Debug, Default)]
 struct StatusInner {
-    /// Snapshots are off for this run (the state file could not be read).
     disabled: bool,
     last: Option<SnapshotInfo>,
     snapshots: u64,
@@ -258,7 +194,6 @@ struct StatusInner {
     last_error: Option<String>,
 }
 
-/// Serializable view of [`PersistStatus`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PersistReport {
     pub last_snapshot: Option<SnapshotInfo>,
@@ -268,8 +203,6 @@ pub struct PersistReport {
 }
 
 impl PersistStatus {
-    /// Status of a run whose snapshots are off; `reason` is reported as
-    /// `last_error` and should be short (no paths).
     #[must_use]
     pub fn disabled(reason: &str) -> Self {
         let s = Self::default();
@@ -280,7 +213,6 @@ impl PersistStatus {
         }
         s
     }
-    /// False when snapshots are off for this run.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         !self.inner.lock().disabled
@@ -318,8 +250,7 @@ impl PersistStatus {
     }
 }
 
-/// Text for `last_error`: the error kind or one of this module's own
-/// messages, never a path.
+/// Text for `last_error`: the error kind or one of this module's own messages, never a path.
 fn short_reason(e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::Other | io::ErrorKind::TimedOut | io::ErrorKind::AlreadyExists => {
@@ -329,17 +260,12 @@ fn short_reason(e: &io::Error) -> String {
     }
 }
 
-/// The running snapshot task and its counters.
 #[derive(Debug)]
 pub struct PersistHandle {
-    /// Ends after the shutdown snapshot (bounded by `final_timeout`).
     pub task: JoinHandle<()>,
     pub status: PersistStatus,
 }
 
-/// Load the state file into `store`. Call at startup before the feeds run.
-/// Reads `state.json.gz`, or `state.json.gz.prev` when only that exists (a
-/// crash between the two renames of a write). Logs the outcome.
 pub fn restore(store: &Store, cfg: &PersistConfig) -> RestoreOutcome {
     let start = Instant::now();
     let outcome = restore_inner(store, cfg, start);
@@ -411,8 +337,6 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
             | RestoreOutcome::Corrupt { reason, moved_to } => (reason.clone(), moved_to.clone()),
             _ => return first,
         };
-        // A main file that could not be moved aside still lets `.prev` be
-        // restored; `write_guard` then keeps snapshots off.
         if !exists(&prev) {
             return first;
         }
@@ -422,7 +346,6 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
             path = %prev.display(),
             "state file set aside; trying the previous snapshot"
         );
-        // A failed read imports nothing, so the store is still empty here.
         return match restore_file(store, cfg, prev, start) {
             RestoreOutcome::Restored {
                 path,
@@ -440,7 +363,6 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
                 duration_ms,
                 report,
             },
-            // `.prev` is still there unread: a later rotation would overwrite it.
             other if other.left_unread() => {
                 tracing::error!(outcome = ?other, "the previous snapshot could not be read either");
                 RestoreOutcome::Unavailable {
@@ -482,15 +404,13 @@ fn restore_inner(store: &Store, cfg: &PersistConfig, start: Instant) -> RestoreO
 }
 
 /// Reads one state file into `store`; moves it aside when rejected or corrupt.
-/// `main_file` of a `Restored` result is the stamp of the file read.
 fn restore_file(
     store: &Store,
     cfg: &PersistConfig,
     path: PathBuf,
     start: Instant,
 ) -> RestoreOutcome {
-    // Check before opening: opening a FIFO would block startup. A symlink,
-    // directory, socket or device is not a state file this server wrote.
+    // Checked before opening: opening a FIFO would block startup.
     match fs::symlink_metadata(&path) {
         Ok(m) if m.is_file() => {}
         Ok(_) => {
@@ -515,7 +435,7 @@ fn restore_file(
             };
         }
     };
-    // Re-check on the handle in case the path was swapped after the first check.
+    // Re-checked on the handle in case the path was swapped after the first check.
     let (bytes, stamp) = match file.metadata() {
         Ok(m) if m.is_file() => (m.len(), FileStamp::of(&m)),
         Ok(_) => {
@@ -670,8 +590,6 @@ impl<R: Read> Read for Limited<'_, R> {
     }
 }
 
-/// Checks `format` and `version` as soon as they are read, before the state
-/// (which a newer version may shape differently) is parsed.
 struct EnvelopeSeed<'a> {
     reject: &'a RefCell<Option<String>>,
 }
@@ -750,15 +668,6 @@ struct EnvelopeOut<'a> {
     state: &'a StateV1,
 }
 
-/// Export the store and write it atomically. Blocking: call from a blocking
-/// thread (the task in [`spawn`] does). The current state file is rotated to
-/// `.prev` only when `guard` knows it (this process read or wrote it);
-/// `guard` then records the new file.
-///
-/// # Errors
-/// The directory cannot be created, is not a directory, a write, sync or
-/// rename fails, or the state file there is not the one `guard` expects. The
-/// existing state file is then left in place.
 pub fn snapshot(
     store: &Store,
     cfg: &PersistConfig,
@@ -805,7 +714,6 @@ fn write_state(
             Err(e) => return Err(e),
         }
         fs::rename(&tmp, &main)?;
-        // A rename keeps device, inode, size and modification time.
         guard.expect = Some(written);
         sync_dir(&cfg.dir);
         Ok(bytes)
@@ -872,7 +780,6 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Make the renames durable. Best effort: not every platform syncs directories.
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
@@ -882,14 +789,9 @@ fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
-/// Reason reported as `last_error` when snapshots are off for the run.
 pub const DISABLED_REASON: &str =
     "state file could not be read at startup; snapshots are off so it is not replaced";
 
-/// Start snapshots after [`restore`]. `restored` is `None` when the restore
-/// did not complete (its task panicked). Snapshots run only when the restore
-/// left no state file unread ([`RestoreOutcome::write_guard`]); otherwise the
-/// returned status reports them off and nothing is ever written.
 #[must_use]
 pub fn start(
     store: Arc<Store>,
@@ -912,9 +814,6 @@ pub fn start(
     }
 }
 
-/// Snapshot every `cfg.interval` (first one after one interval) and once more
-/// when `shutdown` turns true or its sender is dropped; the last one is
-/// bounded by `cfg.final_timeout`. Work runs on the blocking pool.
 #[must_use]
 pub fn spawn(
     store: Arc<Store>,

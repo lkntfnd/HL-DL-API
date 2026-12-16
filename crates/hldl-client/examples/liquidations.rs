@@ -1,8 +1,4 @@
 //! Liquidations of the last hour on every venue, with the split per venue.
-//!
-//! ```sh
-//! HLDL_URL=http://127.0.0.1:8080 HLDL_KEY=... cargo run -p hldl-client --example liquidations
-//! ```
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use hldl_client::Client;

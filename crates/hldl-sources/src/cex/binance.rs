@@ -1,18 +1,5 @@
 //! Binance USD-M futures all-market liquidation stream `!forceOrder@arr`.
-//!
-//! <https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams>
-//! and the routing notice
-//! <https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/Important-WebSocket-Change-Notice>:
-//! the stream lives under the `/market` path
-//! (`wss://fstream.binance.com/market/ws/!forceOrder@arr`); the legacy `/ws`
-//! path no longer pushes it. Only the latest liquidation per symbol within
-//! 1000 ms is pushed, so this feed undercounts during cascades.
-//!
-//! Payload: `{"e":"forceOrder","E":..,"o":{"s":"BTCUSDT","S":"SELL","q":..,
-//! "p":..,"ap":..,"X":"FILLED","l":..,"z":..,"T":..}}`. `S` is the side of
-//! the liquidation order: SELL closes a long, BUY closes a short. Size is
-//! the filled quantity `z` (falls back to `q`), price the average fill price
-//! `ap` (falls back to `p`). The server pings; tungstenite answers.
+//! <https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams>, <https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/Important-WebSocket-Change-Notice>
 
 use std::{sync::Arc, time::Duration};
 
@@ -58,8 +45,7 @@ struct Combined<'a> {
     data: &'a RawValue,
 }
 
-/// Parse one stream message (an event object, an array of them, or a
-/// combined-stream wrapper). Returns liquidations and skipped records.
+/// Returns liquidations and the number of skipped records.
 pub(crate) fn parse(text: &str, intern: &mut impl FnMut(&str) -> Coin) -> (Vec<Liquidation>, u64) {
     let trimmed = text.trim_start();
     if trimmed.starts_with('[') {
@@ -86,11 +72,9 @@ pub(crate) fn parse(text: &str, intern: &mut impl FnMut(&str) -> Coin) -> (Vec<L
     }
 }
 
-/// A record that should have parsed but did not.
 struct Malformed;
 
-/// `Ok(None)` is a valid record we do not track (another event type, or a
-/// dated or non-USDT/USDC contract such as `BTCUSDT_260327`).
+/// `Ok(None)` is a valid record we do not track (other event type, dated or non-USDT/USDC contract).
 fn one(
     text: &str,
     intern: &mut impl FnMut(&str) -> Coin,
@@ -162,8 +146,7 @@ impl WsHandler for BinanceFeed {
         None
     }
     fn idle_timeout(&self) -> Duration {
-        // Quiet markets can go minutes without a liquidation; server pings
-        // (every few minutes) also count as traffic.
+        // Server pings count as traffic; quiet markets can go minutes without a liquidation.
         Duration::from_secs(15 * 60)
     }
     fn on_text(&mut self, text: &str) -> Handled {
@@ -221,7 +204,6 @@ mod tests {
         assert_eq!(parse(&arr, &mut plain_intern).0.len(), 2);
         let wrapped = format!(r#"{{"stream":"!forceOrder@arr","data":{SAMPLE}}}"#);
         assert_eq!(parse(&wrapped, &mut plain_intern).0.len(), 1);
-        // Dated and non-USDT/USDC contracts are filtered, not malformed.
         let dated = SAMPLE.replace("BTCUSDT", "BTCUSDT_250328");
         assert_eq!(parse(&dated, &mut plain_intern), (Vec::new(), 0));
         let mixed = format!(

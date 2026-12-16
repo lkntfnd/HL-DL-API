@@ -248,7 +248,6 @@ async fn trades_and_whales() {
     let text = String::from_utf8(r.body.to_vec()).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 4);
-    // The two wallets of the 150k trade outrank the two of the 30k trade.
     let top: Vec<String> = [addr(3), addr(4)].iter().map(ToString::to_string).collect();
     assert!(top.contains(&lines[0].to_owned()) && top.contains(&lines[1].to_owned()));
 
@@ -415,7 +414,6 @@ async fn streams_end_on_shutdown() {
 
 #[tokio::test]
 async fn upstream_failure_is_502_without_details() {
-    // test_config() points the upstream at a closed local port.
     let t = app();
     let r = get(&t.router, "/api/orderbook/BTC").await;
     assert_eq!(
@@ -445,20 +443,17 @@ async fn upstream_failures_are_remembered_briefly() {
     let after = get(&t.router, "/api/status.json").await.json()["hl_budget_remaining"]
         .as_u64()
         .unwrap();
-    // One upstream attempt (weight 2), not five.
     assert!(before - after <= 2, "{before} -> {after}");
 }
 
 #[tokio::test]
 async fn per_key_upstream_quota() {
-    // Proxy budget 200/min with whale share 0.5; 1% of it is 2 weight per key.
     let mut cfg = ServerConfig {
         upstream_share_per_key: 0.01,
         ..test_config()
     };
     cfg.sources.whale_poll_share = 0.5;
     let t = app_with(cfg, true);
-    // The first call is admitted (and fails upstream: no server listens).
     assert_eq!(
         get(&t.router, "/api/orderbook/BTC").await.status,
         StatusCode::BAD_GATEWAY
@@ -472,15 +467,12 @@ async fn per_key_upstream_quota() {
     );
     assert_eq!(r.code(), "key_upstream_quota");
     assert!(r.headers.contains_key("retry-after"));
-    // Another key has its own share.
     let r = get_with(&t.router, "/api/orderbook/ETH", KEY2).await;
     assert_eq!(r.status, StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test]
 async fn fills_refused_up_front_when_the_budget_cannot_cover_them() {
-    // 40/min total, half for whale polling, 10 for contexts: proxy 10/min,
-    // bucket 10, largest reservation 20.
     let mut cfg = ServerConfig {
         upstream_share_per_key: 1.0,
         ..test_config()
@@ -488,7 +480,6 @@ async fn fills_refused_up_front_when_the_budget_cannot_cover_them() {
     cfg.sources.hl_weight_per_min = 40;
     cfg.sources.whale_poll_share = 0.5;
     let t = app_with(cfg, true);
-    // Spend 6 of 10 with failing order book calls (weight 2 each).
     for coin in ["BTC", "ETH", "xyz:TSLA"] {
         let r = get(&t.router, &format!("/api/orderbook/{coin}")).await;
         assert_eq!(r.status, StatusCode::BAD_GATEWAY);
@@ -511,7 +502,6 @@ async fn fills_refused_up_front_when_the_budget_cannot_cover_them() {
     assert_eq!(r.code(), "upstream_busy");
     let secs: u64 = r.headers["retry-after"].to_str().unwrap().parse().unwrap();
     assert!(secs >= 1);
-    // Nothing was spent on the refused request.
     let after = remaining(&get_with(&t.router, "/api/status.json", KEY2).await);
     assert!(after >= before, "{before} -> {after}");
 }

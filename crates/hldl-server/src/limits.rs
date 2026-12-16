@@ -96,8 +96,6 @@ impl Limits {
         check(&self.api_ip, &limiter_ip(ip))
     }
 
-    /// Counts a failed authentication against the client's budget and the
-    /// global ceiling. `Err` means the attempt must get 429.
     pub fn record_auth_failure(&self, ip: IpAddr) -> Result<(), Duration> {
         let ip = limiter_ip(ip);
         check(&self.auth_fail, &ip).inspect_err(|_| {
@@ -109,7 +107,6 @@ impl Limits {
             .inspect_err(|_| tracing::warn!("global failed-auth ceiling reached"))
     }
 
-    /// Drops idle limiter state. Call periodically.
     pub fn housekeeping(&self) {
         for l in [&self.public, &self.api_ip, &self.auth_fail] {
             l.retain_recent();
@@ -121,11 +118,6 @@ impl Limits {
     }
 }
 
-/// Per-identity share of the proxy upstream budget, in request weight.
-///
-/// A request may start while the identity's balance covers its first call;
-/// what it actually spent is deducted afterwards, so an identity exceeds its
-/// share by at most one request and then waits until the debt is repaid.
 #[derive(Debug)]
 pub struct UpstreamQuota {
     capacity: f64,
@@ -134,7 +126,6 @@ pub struct UpstreamQuota {
 }
 
 impl UpstreamQuota {
-    /// `per_min` weight per identity per minute; also the burst size.
     #[must_use]
     pub fn new(per_min: f64) -> Self {
         let per_min = if per_min.is_finite() {
@@ -156,8 +147,6 @@ impl UpstreamQuota {
         })
     }
 
-    /// `Err(wait)` if `id` cannot afford `need` weight now. `need` is capped
-    /// at the burst size so a large request is possible with a full balance.
     pub fn check(&self, id: &Identity, need: u32) -> Result<(), Duration> {
         let now = Instant::now();
         let need = f64::from(need).min(self.capacity);
@@ -184,7 +173,6 @@ impl UpstreamQuota {
         balances.insert(*id, (tokens - f64::from(weight), now));
     }
 
-    /// Forgets identities whose balance is full again.
     pub fn housekeeping(&self) {
         let now = Instant::now();
         let mut balances = self.balances.lock();
@@ -246,7 +234,6 @@ pub async fn load_shed(State(state): State<AppState>, req: Request, next: Next) 
     next.run(req).await
 }
 
-/// Counts open SSE streams per identity and globally.
 #[derive(Debug)]
 pub struct StreamSlots {
     per_key_max: usize,
@@ -266,7 +253,6 @@ impl StreamSlots {
         }
     }
 
-    /// Takes a slot, or `None` when either cap is reached.
     #[must_use]
     pub fn acquire(self: &Arc<Self>, id: Identity) -> Option<StreamPermit> {
         let mut per_key = self.per_key.lock();
@@ -291,7 +277,6 @@ impl StreamSlots {
     }
 }
 
-/// Releases its stream slot on drop.
 #[derive(Debug)]
 pub struct StreamPermit {
     slots: Arc<StreamSlots>,
@@ -352,15 +337,14 @@ mod tests {
 
     #[test]
     fn upstream_quota_allows_one_overdraft_then_waits() {
-        let q = UpstreamQuota::new(60.0); // 1 weight per second
+        let q = UpstreamQuota::new(60.0);
         let a = Identity::Key(KeyHash([1; 32]));
         let b = Identity::Key(KeyHash([2; 32]));
         assert!(q.check(&a, 20).is_ok());
-        q.charge(&a, 120); // 60 - 120 = -60
+        q.charge(&a, 120);
         let wait = q.check(&a, 2).unwrap_err();
         assert!((61..=63).contains(&wait.as_secs()), "{wait:?}");
         assert!(q.check(&b, 20).is_ok(), "other identities are unaffected");
-        // Needs above the burst size are capped to it.
         assert!(q.check(&b, 10_000).is_ok());
         q.housekeeping();
         assert_eq!(q.balances.lock().len(), 1);

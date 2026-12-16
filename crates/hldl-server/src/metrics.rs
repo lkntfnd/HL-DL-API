@@ -1,7 +1,4 @@
 //! Prometheus metrics in the text exposition format (`HLDL_METRICS=true`).
-//!
-//! Request series are keyed by route template (never the raw path), so
-//! their number is bounded by the routes the server defines.
 
 use std::{collections::HashMap, fmt::Write as _, time::Instant};
 
@@ -16,18 +13,15 @@ use parking_lot::Mutex;
 
 use crate::{app::AppState, error::ApiResult, routes::blocking};
 
-/// Route label of requests that matched no route.
 pub const UNMATCHED: &str = "<unmatched>";
 
 #[derive(Clone, Copy, Debug, Default)]
 struct RouteStats {
-    /// Responses by status class 1xx..5xx.
     by_class: [u64; 5],
     count: u64,
     sum_secs: f64,
 }
 
-/// Request counters by route template.
 #[derive(Debug, Default)]
 pub struct Metrics {
     routes: Mutex<HashMap<String, RouteStats>>,
@@ -39,7 +33,6 @@ impl Metrics {
         Self::default()
     }
 
-    /// Records one response.
     pub fn record(&self, route: &str, status: u16, secs: f64) {
         let class = usize::from(status / 100).clamp(1, 5) - 1;
         let mut routes = self.routes.lock();
@@ -66,7 +59,6 @@ impl Metrics {
     }
 }
 
-/// Middleware: counts every response by route template and status class.
 pub async fn track(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let route = req.extensions().get::<MatchedPath>().cloned();
     let start = Instant::now();
@@ -79,7 +71,6 @@ pub async fn track(State(s): State<AppState>, req: Request, next: Next) -> Respo
     resp
 }
 
-/// Escapes a label value (`\`, `"` and newlines).
 #[must_use]
 pub fn escape_label(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
@@ -99,7 +90,6 @@ fn header_line(out: &mut String, name: &str, kind: &str, help: &str) {
     let _ = writeln!(out, "# TYPE {name} {kind}");
 }
 
-/// Sizes of the in-memory collections, one lock at a time.
 fn store_sizes(s: &AppState) -> Vec<(&'static str, usize)> {
     let st = &s.store;
     vec![
@@ -119,7 +109,6 @@ fn store_sizes(s: &AppState) -> Vec<(&'static str, usize)> {
     ]
 }
 
-/// The full exposition text.
 #[must_use]
 pub fn render(s: &AppState) -> String {
     let mut out = String::with_capacity(8 * 1024);

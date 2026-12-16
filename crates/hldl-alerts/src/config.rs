@@ -1,8 +1,4 @@
-//! Rules file: parsing, validation and secret resolution.
-//!
-//! The file names environment variables; it never holds a token, a webhook
-//! URL or a signing key. Every error names the file key or the variable,
-//! never a resolved value.
+//! Rules file parsing, validation and secret resolution.
 
 use std::{
     collections::HashSet,
@@ -18,13 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::secret::Secret;
 
-/// Largest accepted rules file.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
-/// Most `[[rule]]` entries in one file.
 pub const MAX_RULES: usize = 200;
-/// Most `[[channel]]` entries in one file.
 pub const MAX_CHANNELS: usize = 20;
-/// Cooldown when a rule sets none.
 pub const DEFAULT_COOLDOWN_SECS: u64 = 300;
 
 const MAX_COOLDOWN_SECS: u64 = 7 * 24 * 3600;
@@ -51,10 +43,8 @@ pub enum ConfigError {
     Parse(String),
     #[error("alerts file: {0}")]
     Invalid(String),
-    /// The variable is unset or blank. Carries the name only.
     #[error("alerts file: environment variable {var} is not set or empty ({context})")]
     MissingEnv { var: String, context: String },
-    /// The variable is set but unusable. Carries the name and a fixed reason only.
     #[error("alerts file: environment variable {var} {reason} ({context})")]
     InvalidEnv {
         var: String,
@@ -63,7 +53,6 @@ pub enum ConfigError {
     },
 }
 
-/// What a rule watches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleKind {
@@ -96,7 +85,6 @@ impl RuleKind {
         }
     }
 
-    /// Evaluated on a 60 s timer from store state rather than from the event stream.
     #[must_use]
     pub const fn is_periodic(self) -> bool {
         matches!(
@@ -105,7 +93,6 @@ impl RuleKind {
         )
     }
 
-    /// Filter keys a rule of this kind may set.
     const fn allowed(self) -> &'static [&'static str] {
         match self {
             Self::Liquidation => &["min_usd", "coins", "exchanges", "side"],
@@ -121,7 +108,6 @@ impl RuleKind {
     }
 }
 
-/// Delivery target type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
@@ -139,7 +125,7 @@ impl ChannelKind {
             Self::Webhook => "webhook",
         }
     }
-    /// Default and maximum messages per minute.
+    /// (default, maximum) messages per minute.
     const fn rate_limits(self) -> (u32, u32) {
         match self {
             Self::Telegram => (20, 20),
@@ -149,7 +135,7 @@ impl ChannelKind {
     }
 }
 
-/// `side` filter: `long`/`short` for liquidations, `buy`/`sell` (aggressor) for trades.
+/// `long`/`short` for liquidations, `buy`/`sell` (aggressor) for trades.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SideFilter {
@@ -159,8 +145,6 @@ pub enum SideFilter {
     Sell,
 }
 
-/// Validated filters of one rule. Unset keys stay `None` here; the engine
-/// applies the documented defaults.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Filters {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -195,14 +179,12 @@ pub struct Filters {
     pub(crate) tag_mask: Option<Tags>,
 }
 
-/// Defaults applied when a filter key is absent.
 pub(crate) mod defaults {
     pub const MAX_DISTANCE_PCT: f64 = 5.0;
     pub const MIN_ABS_Z: f64 = 2.0;
     pub const HOURS: u32 = 24;
 }
 
-/// One validated `[[rule]]`.
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub name: String,
@@ -214,8 +196,7 @@ pub struct Rule {
     pub(crate) channel_idx: Vec<usize>,
 }
 
-/// Resolved delivery target. Every token and URL is a [`Secret`]. `Debug`
-/// shows the kind only: `chat_id` and `api_base` are redacted too.
+/// Every token and URL is a `Secret`; `Debug` shows the kind only.
 #[derive(Clone)]
 pub(crate) enum Target {
     Telegram {
@@ -252,7 +233,6 @@ impl fmt::Debug for Target {
     }
 }
 
-/// One validated `[[channel]]` with its secrets resolved from the environment.
 #[derive(Clone, Debug)]
 pub struct ChannelConfig {
     pub name: String,
@@ -262,7 +242,6 @@ pub struct ChannelConfig {
     pub(crate) target: Target,
 }
 
-/// A validated rules file. `Debug` output carries no secret.
 #[derive(Clone, Debug, Default)]
 pub struct AlertsConfig {
     pub(crate) channels: Vec<ChannelConfig>,
@@ -348,23 +327,12 @@ impl RawRule {
 }
 
 impl AlertsConfig {
-    /// Read and validate a rules file, resolving secrets from the process environment.
-    ///
-    /// The path must name a regular file (a symlink to one is fine) of at most
-    /// [`MAX_FILE_BYTES`].
-    ///
-    /// # Errors
-    /// Any IO, size, TOML, validation or environment problem.
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
         let text = read_bounded(path)?;
         Self::parse_with_env(&text, |k| std::env::var(k).ok())
     }
 
-    /// Parse and validate `text`, resolving secrets through `env` instead of
-    /// the process environment.
-    ///
-    /// # Errors
-    /// Any TOML, validation or environment problem.
+    /// Resolves secrets through `env` instead of the process environment.
     pub fn parse_with_env(
         text: &str,
         env: impl Fn(&str) -> Option<String>,
@@ -419,7 +387,6 @@ impl AlertsConfig {
     }
 }
 
-/// Parse with secrets from the process environment.
 impl FromStr for AlertsConfig {
     type Err = ConfigError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -489,7 +456,7 @@ fn valid_env_name(var: &str) -> bool {
     first_ok && var.len() <= 128 && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Look up `var`; the error carries the variable name, never the value.
+/// The error carries the variable name, never the value.
 fn env_value(
     env: &impl Fn(&str) -> Option<String>,
     var: &str,

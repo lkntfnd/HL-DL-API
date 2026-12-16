@@ -1,22 +1,4 @@
-//! Smart and dumb money from the public Hyperliquid leaderboard.
-//!
-//! The Hyperliquid app reads [`URL`], a static JSON document
-//! `{"leaderboardRows":[{ethAddress, accountValue, displayName, prize,
-//! windowPerformances:[["day",{pnl,roi,vlm}],["week",..],["month",..],
-//! ["allTime",..]]}, ...]}` with numbers as decimal strings (checked live).
-//! It is not part of the info API weight budget.
-//!
-//! Measured live: about 48 000 rows, 39.6 MB, served by S3/CloudFront
-//! without compression even when gzip is requested, with an `ETag` that is
-//! honoured by `If-None-Match` (HTTP 304). The body is therefore decoded as a
-//! stream, one row at a time, capped at [`MAX_BODY`], within a [`TIMEOUT`],
-//! and fetched at most every [`POLL_EVERY`] with `If-None-Match`.
-//!
-//! Cohorts ([`select_cohorts`]): candidates have `accountValue >=`
-//! [`MIN_ACCOUNT_VALUE`] and a 30-day volume above 0. `smart` = the
-//! `top_n` candidates with the highest positive 30-day PnL, `dumb` = the
-//! `top_n` with the most negative 30-day PnL. Ties break by account value
-//! (higher first), then address.
+//! Smart and dumb money cohorts from the public Hyperliquid leaderboard JSON ([`URL`]).
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
@@ -38,22 +20,17 @@ use crate::{
 pub(crate) const FEED: &str = "hyperliquid_leaderboard";
 pub(crate) const URL: &str = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard";
 pub(crate) const POLL_EVERY: Duration = Duration::from_secs(15 * 60);
-/// Whole request including the body.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
-/// Largest accepted body: about 3x the measured 39.6 MB.
+/// About 3x the measured 39.6 MB.
 pub(crate) const MAX_BODY: usize = 128 << 20;
-/// Largest accepted row (live rows are about 600 bytes).
+/// Live rows are about 600 bytes.
 const MAX_ROW: usize = 16 << 10;
-/// Deepest JSON nesting accepted.
 const MAX_DEPTH: u32 = 32;
 pub(crate) const MIN_ACCOUNT_VALUE: f64 = 50_000.0;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_ETAG_LEN: usize = 256;
 
-/// Splits `{"leaderboardRows":[{...},{...}]}` into row objects while the
-/// bytes arrive: every object directly inside an array that is directly
-/// inside the top-level object. Strings (and braces inside them) are skipped
-/// correctly; only one row is buffered at a time.
+/// Splits `{"leaderboardRows":[{...},{...}]}` into row objects as bytes arrive; one row is buffered at a time.
 #[derive(Debug, Default)]
 pub(crate) struct RowSplitter {
     depth: u32,
@@ -65,7 +42,7 @@ pub(crate) struct RowSplitter {
     row: Vec<u8>,
 }
 
-/// One split-out row; `None` when it was larger than the row cap.
+/// `None` when the row was larger than the row cap.
 pub(crate) type RowBytes<'a> = Option<&'a [u8]>;
 
 impl RowSplitter {
@@ -125,7 +102,6 @@ impl RowSplitter {
         }
     }
 
-    /// `true` once a complete, balanced document has been seen.
     pub(crate) fn complete(&self) -> bool {
         !self.malformed && self.depth == 0 && !self.in_str
     }
@@ -152,9 +128,7 @@ struct RawPerf {
     vlm: Option<Num>,
 }
 
-/// One leaderboard row. Requires a valid address, a finite account value
-/// and a `month` window with finite PnL and volume; other numbers default
-/// to 0 when missing or not finite.
+/// Requires a valid address, a finite account value and a `month` window with finite PnL and volume; other numbers default to 0.
 pub(crate) fn parse_row(bytes: &[u8]) -> Option<TraderStats> {
     let r: RawRow = serde_json::from_slice(bytes).ok()?;
     let address = parse_address(&r.eth_address)?;
@@ -191,7 +165,6 @@ pub(crate) fn parse_row(bytes: &[u8]) -> Option<TraderStats> {
     })
 }
 
-/// Account value of at least [`MIN_ACCOUNT_VALUE`] and some 30-day volume.
 pub(crate) fn is_candidate(t: &TraderStats) -> bool {
     t.account_value >= MIN_ACCOUNT_VALUE && t.volume_month > 0.0
 }
@@ -202,8 +175,7 @@ fn tie_break(a: &TraderStats, b: &TraderStats) -> std::cmp::Ordering {
         .then_with(|| a.address.cmp(&b.address))
 }
 
-/// `(smart, dumb)` from candidate rows (see the module docs). Rows that are
-/// not candidates are ignored; a repeated address keeps its first row.
+/// A repeated address keeps its first row; ties break by account value (higher first), then address.
 pub(crate) fn select_cohorts(
     rows: Vec<TraderStats>,
     top_n: usize,
@@ -236,16 +208,13 @@ pub(crate) fn select_cohorts(
     (smart, dumb)
 }
 
-/// Rows of one download.
 #[derive(Debug, Default)]
 pub(crate) struct Parsed {
-    /// Candidate rows only (see [`is_candidate`]).
     pub(crate) candidates: Vec<TraderStats>,
     pub(crate) rows: usize,
     pub(crate) bad: u64,
 }
 
-/// Streaming decoder state: splitter plus the rows kept so far.
 #[derive(Debug, Default)]
 pub(crate) struct Decoder {
     splitter: RowSplitter,
@@ -254,7 +223,6 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
-    /// Feed the next body chunk. `Err` once the body exceeds [`MAX_BODY`].
     pub(crate) fn feed(&mut self, chunk: &[u8]) -> Result<(), SourceError> {
         self.bytes = self.bytes.saturating_add(chunk.len());
         if self.bytes > MAX_BODY {
@@ -274,7 +242,6 @@ impl Decoder {
         Ok(())
     }
 
-    /// The rows, if the document was complete and had at least one valid row.
     pub(crate) fn finish(self) -> Result<Parsed, SourceError> {
         if !self.splitter.complete() || self.parsed.rows == 0 {
             return Err(SourceError::Decode);
@@ -327,7 +294,7 @@ async fn fetch(
     Ok(Fetched::Rows(dec.finish()?, new_etag))
 }
 
-/// Delay after a failed download: 1, 2, 4, 8 then 15 minutes (plus jitter).
+/// 1, 2, 4, 8 then 15 minutes (plus jitter).
 fn failure_delay(backoff: &mut Backoff) -> Duration {
     backoff
         .next_delay(Duration::ZERO)
@@ -335,7 +302,6 @@ fn failure_delay(backoff: &mut Backoff) -> Duration {
         .min(POLL_EVERY)
 }
 
-/// Download the leaderboard every [`POLL_EVERY`] and publish the cohorts.
 pub(crate) async fn run(
     store: Arc<Store>,
     http: reqwest::Client,
@@ -401,8 +367,7 @@ mod tests {
     use super::*;
     use crate::parse::tests::addr;
 
-    // Live rows: a large winner, a loser, a closed account (value 0), an
-    // account without 30-day volume, and a named account (name replaced).
+    // Live rows: a large winner, a loser, a closed account, no 30-day volume, a named account.
     const LIVE: &str = r#"{"leaderboardRows":[
       {"ethAddress":"0x85ecf584f25db6f146718b86d493e33c5af72052","accountValue":"57796862.9763759971","windowPerformances":[["day",{"pnl":"101529.42554","roi":"0.0017281339","vlm":"934519898.6299999952"}],["week",{"pnl":"948456.6585159999","roi":"0.0171529577","vlm":"6123066166.0500001907"}],["month",{"pnl":"6435316.2967299987","roi":"0.0956046993","vlm":"50269085850.1799850464"}],["allTime",{"pnl":"6340343.2424440011","roi":"0.0475867007","vlm":"329312798035.9598999023"}]],"prize":0,"displayName":null},
       {"ethAddress":"0x1f250df59a777d61cb8bd043c12970f3afe4f925","accountValue":"1392734.669578","windowPerformances":[["day",{"pnl":"-959787.1023039999","roi":"-0.4079822383","vlm":"351542278.1600000262"}],["week",{"pnl":"-605282.731","roi":"-0.3029416715","vlm":"1393515821.4300000668"}],["month",{"pnl":"-1965695.3577340001","roi":"-0.3017809297","vlm":"8666591510.3400001526"}],["allTime",{"pnl":"-34883009.8604220003","roi":"-0.8351080575","vlm":"24444685532.6800003052"}]],"prize":0,"displayName":null},
@@ -425,7 +390,6 @@ mod tests {
             let p = decode_in_chunks(LIVE.as_bytes(), size).expect("decode");
             assert_eq!(p.rows, 5, "chunk {size}");
             assert_eq!(p.bad, 0);
-            // The closed account and the one without volume are not candidates.
             assert_eq!(p.candidates.len(), 3);
         }
         let p = decode_in_chunks(LIVE.as_bytes(), 4096).expect("decode");
@@ -484,17 +448,17 @@ mod tests {
     #[test]
     fn cohort_rules_thresholds_signs_top_n_ties() {
         let rows = vec![
-            trader(1, 50_000.0, 10.0, 1.0), // exactly at the threshold: in
-            trader(2, 49_999.99, 1e9, 1.0), // below the threshold: out
-            trader(3, 1e6, 5.0, 0.0),       // no volume: out
-            trader(4, 1e6, 0.0, 1.0),       // zero PnL: neither cohort
-            trader(5, 1e6, 10.0, 1.0),      // ties with 1, higher value first
+            trader(1, 50_000.0, 10.0, 1.0),
+            trader(2, 49_999.99, 1e9, 1.0),
+            trader(3, 1e6, 5.0, 0.0),
+            trader(4, 1e6, 0.0, 1.0),
+            trader(5, 1e6, 10.0, 1.0),
             trader(6, 1e6, 30.0, 1.0),
             trader(7, 1e6, -30.0, 1.0),
             trader(8, 2e6, -5.0, 1.0),
-            trader(9, 2e6, -5.0, 1.0), // ties with 8, same value: address order
-            trader(6, 1e6, -1e9, 1.0), // repeated address: first row wins
-            trader(10, f64::NAN, 50.0, 1.0), // NaN value: out
+            trader(9, 2e6, -5.0, 1.0),
+            trader(6, 1e6, -1e9, 1.0),
+            trader(10, f64::NAN, 50.0, 1.0),
         ];
         let (smart, dumb) = select_cohorts(rows.clone(), 100);
         let ids = |v: &[TraderStats]| v.iter().map(|t| t.address.0[0]).collect::<Vec<u8>>();
@@ -518,7 +482,6 @@ mod tests {
         let p = decode_in_chunks(body, 13).expect("decode");
         assert_eq!((p.rows, p.bad, p.candidates.len()), (1, 3, 1));
         assert_eq!(p.candidates[0].roi_month, 0.0);
-        // Truncated, empty, unbalanced, or rows that are all invalid.
         assert!(decode_in_chunks(&body[..body.len() - 3], 64).is_err());
         assert!(decode_in_chunks(br#"{"leaderboardRows":[]}"#, 64).is_err());
         assert!(decode_in_chunks(b"]]]", 64).is_err());

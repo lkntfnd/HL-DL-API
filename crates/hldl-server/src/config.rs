@@ -1,8 +1,4 @@
 //! Command line and environment configuration.
-//!
-//! Every `serve` setting can come from a flag or an `HLDL_*` environment
-//! variable (a `.env` file is loaded first when present). Values are
-//! validated once at startup by [`ServeArgs::into_config`].
 
 use std::{
     fmt,
@@ -51,22 +47,17 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// The selected command; `serve` when none is given.
     #[must_use]
     pub fn into_command(self) -> Command {
         self.command.unwrap_or(Command::Serve(self.serve))
     }
 }
 
-// Built once per process; boxing the serve arguments buys nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Run the HTTP API (default).
     Serve(ServeArgs),
-    /// Generate a random API key and print it with its SHA-256 hash.
     Keygen,
-    /// Read an API key from stdin and print its SHA-256 hex digest.
     HashKey,
 }
 
@@ -80,71 +71,52 @@ pub enum LogFormat {
 #[derive(Clone, Debug, Args)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct ServeArgs {
-    /// Listen address.
     #[arg(long, env = "HLDL_BIND", default_value = "127.0.0.1:8080")]
     pub bind: SocketAddr,
-    /// Comma-separated SHA-256 hex digests of valid API keys.
     #[arg(long, env = "HLDL_API_KEY_HASHES")]
     pub api_key_hashes: Option<String>,
-    /// File with one SHA-256 hex digest per line (`#` starts a comment).
     #[arg(long, env = "HLDL_API_KEYS_FILE")]
     pub api_keys_file: Option<PathBuf>,
-    /// Allow starting with no API keys: every endpoint becomes public.
     #[arg(long, env = "HLDL_ALLOW_NO_AUTH", default_value = "false", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub allow_no_auth: bool,
-    /// Accept the key in the `api_key` query parameter.
     #[arg(long, env = "HLDL_ALLOW_QUERY_KEY", default_value = "false", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub allow_query_key: bool,
-    /// Requests per minute per API key.
     #[arg(long, env = "HLDL_RATE_PER_MIN", default_value_t = 3600)]
     pub rate_per_min: u32,
-    /// Burst size per API key.
     #[arg(long, env = "HLDL_RATE_BURST", default_value_t = 120)]
     pub rate_burst: u32,
-    /// Requests per minute per client IP on public endpoints.
     #[arg(long, env = "HLDL_PUBLIC_RATE_PER_MIN", default_value_t = 120)]
     pub public_rate_per_min: u32,
-    /// Burst size per client IP on public endpoints.
     #[arg(long, env = "HLDL_PUBLIC_RATE_BURST", default_value_t = 30)]
     pub public_rate_burst: u32,
-    /// Failed authentication attempts per minute per client IP before 429.
     #[arg(long, env = "HLDL_AUTH_FAIL_PER_MIN", default_value_t = 10)]
     pub auth_fail_per_min: u32,
-    /// Failed authentication attempts per minute across all clients before 429.
     #[arg(long, env = "HLDL_AUTH_FAIL_GLOBAL_PER_MIN", default_value_t = 600)]
     pub auth_fail_global_per_min: u32,
-    /// Requests per minute per client IP on authenticated routes (with or without a key).
     #[arg(long, env = "HLDL_API_IP_RATE_PER_MIN", default_value_t = 12_000)]
     pub api_ip_rate_per_min: u32,
-    /// Burst size per client IP on authenticated routes.
     #[arg(long, env = "HLDL_API_IP_RATE_BURST", default_value_t = 1_000)]
     pub api_ip_rate_burst: u32,
-    /// Share of the proxy upstream budget one API key may spend per minute (0 < x <= 1).
     #[arg(long, env = "HLDL_UPSTREAM_SHARE_PER_KEY", default_value_t = 0.5)]
     pub upstream_share_per_key: f64,
-    /// Share of HLDL_HL_WEIGHT_PER_MIN reserved for whale position polling (0..=1).
     #[arg(long, env = "HLDL_WHALE_POLL_SHARE", default_value_t = 0.25)]
     pub whale_poll_share: f64,
     /// Use `X-Forwarded-For` when the TCP peer is in HLDL_TRUSTED_PROXIES.
     #[arg(long, env = "HLDL_TRUST_PROXY", default_value = "false", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub trust_proxy: bool,
-    /// Comma-separated CIDRs of reverse proxies whose `X-Forwarded-For` is believed.
     #[arg(
         long,
         env = "HLDL_TRUSTED_PROXIES",
         default_value = "127.0.0.1/32,::1/128"
     )]
     pub trusted_proxies: String,
-    /// Open TCP connections; further connections are closed at once.
     #[arg(long, env = "HLDL_MAX_CONNECTIONS", default_value_t = 4096)]
     pub max_connections: usize,
-    /// Comma-separated allowed CORS origins, or `*`. Empty: no CORS headers.
     #[arg(long, env = "HLDL_CORS_ORIGINS")]
     pub cors_origins: Option<String>,
-    /// Comma-separated wallet addresses that are always tracked.
     #[arg(long, env = "HLDL_WATCHLIST")]
     pub watchlist: Option<String>,
     /// Trades at or above this USD notional are whale trades.
@@ -168,18 +140,14 @@ pub struct ServeArgs {
     #[arg(long, env = "HLDL_POLYMARKET", default_value = "true", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub polymarket: bool,
-    /// Poll the HLP strategy vaults.
     #[arg(long, env = "HLDL_HLP", default_value = "true", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub hlp: bool,
-    /// Poll the Hyperliquid leaderboard and track smart and dumb money.
     #[arg(long, env = "HLDL_SMART_MONEY", default_value = "true", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub smart_money: bool,
-    /// Wallets per cohort (smart and dumb) taken from the leaderboard (1..=500).
     #[arg(long, env = "HLDL_SMART_TOP_N", default_value_t = 100)]
     pub smart_top_n: usize,
-    /// Poll cross-venue predicted funding.
     #[arg(long, env = "HLDL_FUNDING", default_value = "true", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub funding: bool,
@@ -187,39 +155,31 @@ pub struct ServeArgs {
     #[arg(long, env = "HLDL_HIP3_POSITIONS", default_value = "true", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub hip3_positions: bool,
-    /// File of `0xaddress,label` lines naming wallets; reloaded when it changes.
     #[arg(long, env = "HLDL_LABELS_FILE")]
     pub labels_file: Option<PathBuf>,
-    /// Serve Prometheus metrics on `/metrics` (authenticated).
     #[arg(long, env = "HLDL_METRICS", default_value = "false", action = ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
     pub metrics: bool,
-    /// Directory for state snapshots; history survives restarts. Unset: no persistence.
     #[arg(long, env = "HLDL_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
     /// Seconds between state snapshots (10..=3600).
     #[arg(long, env = "HLDL_SNAPSHOT_SECS", default_value_t = 60)]
     pub snapshot_secs: u64,
-    /// TOML file of alert rules and channels. Unset: no alerts.
     #[arg(long, env = "HLDL_ALERTS_FILE")]
     pub alerts_file: Option<PathBuf>,
     /// Hyperliquid REST weight this server may spend per minute (upstream limit is 1200 per IP).
     #[arg(long, env = "HLDL_HL_WEIGHT_PER_MIN", default_value_t = 800)]
     pub hl_weight_per_min: u32,
-    /// Concurrent SSE streams per API key.
     #[arg(long, env = "HLDL_MAX_STREAMS_PER_KEY", default_value_t = 4)]
     pub max_streams_per_key: usize,
-    /// Concurrent SSE streams in total.
     #[arg(long, env = "HLDL_MAX_STREAMS", default_value_t = 512)]
     pub max_streams: usize,
-    /// Requests processed at once; beyond this the server answers 503.
     #[arg(long, env = "HLDL_MAX_CONCURRENCY", default_value_t = 1024)]
     pub max_concurrency: usize,
     #[arg(long, env = "HLDL_LOG_FORMAT", value_enum, default_value_t = LogFormat::Pretty)]
     pub log_format: LogFormat,
 }
 
-/// Startup configuration error. The message never contains key material.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError(pub String);
 
@@ -249,7 +209,6 @@ pub enum CorsOrigins {
     List(Vec<HeaderValue>),
 }
 
-/// Validated server configuration.
 #[derive(Clone)]
 pub struct ServerConfig {
     pub bind: SocketAddr,
@@ -273,13 +232,9 @@ pub struct ServerConfig {
     pub log_format: LogFormat,
     pub store: StoreConfig,
     pub sources: SourcesConfig,
-    /// Wallet labels loaded at startup, with the file they came from.
     pub labels: Option<LabelsFile>,
-    /// Serve `/metrics`.
     pub metrics: bool,
-    /// State snapshots (`HLDL_DATA_DIR`); `None` keeps history in memory only.
     pub persist: Option<PersistConfig>,
-    /// Validated alert rules (`HLDL_ALERTS_FILE`); `None` disables alerts.
     pub alerts: Option<AlertsConfig>,
 }
 
@@ -318,7 +273,6 @@ const fn nz(v: u32) -> NonZeroU32 {
 }
 
 impl Default for ServerConfig {
-    /// Defaults with no API keys: every authenticated request is refused.
     fn default() -> Self {
         Self {
             bind: SocketAddr::from(([127, 0, 0, 1], 8080)),
@@ -359,7 +313,6 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
-    /// True when the API runs without authentication.
     #[must_use]
     pub fn no_auth(&self) -> bool {
         self.allow_no_auth && self.key_hashes.is_empty()
@@ -388,7 +341,6 @@ fn positive_usd(name: &str, v: f64) -> Result<f64, ConfigError> {
     }
 }
 
-/// Reads key digests from a file: one per line, `#` starts a comment.
 pub fn read_keys_file(path: &Path) -> Result<Vec<[u8; 32]>, ConfigError> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         ConfigError(format!(
@@ -416,13 +368,12 @@ pub fn read_keys_file(path: &Path) -> Result<Vec<[u8; 32]>, ConfigError> {
 }
 
 impl ServeArgs {
-    /// Validates every setting and builds the runtime configuration.
     pub fn into_config(self) -> Result<ServerConfig, ConfigError> {
         let mut hashes = Vec::new();
         for (i, part) in split_list(self.api_key_hashes.as_deref()).enumerate() {
             match parse_hash_hex(part) {
                 Some(h) => hashes.push(h),
-                // The value itself is not echoed: it may be a plaintext key pasted by mistake.
+                // The value is not echoed: it may be a plaintext key pasted by mistake.
                 None => {
                     return err(format!(
                         "HLDL_API_KEY_HASHES entry {} is not a 64-character SHA-256 hex digest \
@@ -538,7 +489,7 @@ impl ServeArgs {
             interval: Duration::from_secs(self.snapshot_secs),
             ..PersistConfig::new(dir)
         });
-        // The error names the file, a line or a variable; never a secret value.
+        // The error names the file, a line or a variable, never a secret value.
         let alerts = match non_empty_path(self.alerts_file) {
             Some(path) => Some(
                 AlertsConfig::from_file(&path)

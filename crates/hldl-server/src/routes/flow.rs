@@ -72,7 +72,6 @@ pub struct CvdQuery {
 struct Cvd {
     coin: Coin,
     window: Window,
-    /// Per minute, oldest first.
     points: Vec<CvdPoint>,
     updated: Millis,
 }

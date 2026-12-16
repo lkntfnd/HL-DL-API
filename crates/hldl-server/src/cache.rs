@@ -1,10 +1,4 @@
-//! Short-lived caches. They protect the shared Hyperliquid request budget
-//! and the in-memory store: concurrent identical requests coalesce into one
-//! computation or upstream call (`try_get_with`), repeated requests inside
-//! the TTL cost nothing, and upstream failures are remembered for 1 s so
-//! retries do not hammer the upstream. Keys are built only from validated
-//! parameters, and never from free-form numbers such as `min_usd` or `limit`
-//! (those are applied after the cache).
+//! Short-lived caches.
 
 use std::{fmt, future::Future, sync::Arc, time::Duration};
 
@@ -92,7 +86,6 @@ fn bytes_cache(ttl_ms: u64, max_bytes: u64) -> Cache<String, Bytes> {
         .build()
 }
 
-/// A cache of lists weighed by an estimated item size in bytes.
 fn list_cache<T: Send + Sync + 'static>(
     max_bytes: u64,
     item_bytes: usize,
@@ -112,9 +105,7 @@ impl Default for Caches {
     }
 }
 
-/// Byte budget of every cache, by estimated weight. The sum is the most
-/// memory the caches may hold at any configuration (moka's own per-entry
-/// bookkeeping comes on top).
+/// Byte budget of every cache, by estimated weight.
 pub mod budget {
     use super::MIB;
 
@@ -150,12 +141,10 @@ pub mod budget {
         + CANDLES
         + NEGATIVE;
 
-    // All caches together stay within 384 MiB (checked at compile time).
     const _: () = assert!(TOTAL <= 384 * MIB);
 }
 
-/// Estimated bytes of one list item: its inline size plus a little for the
-/// share of heap data it owns. Shared `Arc<str>` symbols are not counted.
+/// Estimated bytes of one list item: its inline size plus a little for the share of heap data it owns.
 const fn item_bytes<T>() -> usize {
     std::mem::size_of::<T>() + 8
 }
@@ -169,7 +158,6 @@ impl Caches {
             liquidations: Cache::builder()
                 .time_to_live(Duration::from_secs(1))
                 .max_capacity(b::LIQUIDATIONS)
-                // Each liquidation plus each entry of the label map.
                 .weigher(|k: &String, v: &Arc<LiqSnapshot>| {
                     weigh(
                         k.len()
@@ -193,7 +181,6 @@ impl Caches {
             fills: Cache::builder()
                 .time_to_live(Duration::from_secs(2))
                 .max_capacity(b::FILLS)
-                // A parsed fill with its owned strings (coin, dir, hash).
                 .weigher(|k: &String, v: &Arc<FillSet>| {
                     weigh(k.len() + v.fills.len().saturating_mul(256))
                 })
@@ -208,7 +195,6 @@ impl Caches {
     }
 }
 
-/// Returns the cached value or runs `init` once for all concurrent callers.
 pub async fn get_or_fetch<K, V, F>(cache: &Cache<K, V>, key: K, init: F) -> ApiResult<V>
 where
     K: std::hash::Hash + Eq + Send + Sync + 'static,
@@ -221,13 +207,6 @@ where
         .map_err(|e: Arc<ApiError>| ApiError::clone(&e))
 }
 
-/// An upstream call through `cache`.
-///
-/// Order: cached value, then a remembered failure (1 s), then the caller's
-/// upstream quota (`need` is the weight of its first upstream call), then
-/// one coalesced fetch. `fetch` returns its result and the weight it spent,
-/// which is charged to the identity whose fetch ran. Keys must carry a
-/// kind prefix because the failure cache is shared.
 pub async fn proxied<V, F, Fut>(
     caches: &Caches,
     quota: &UpstreamQuota,
@@ -277,9 +256,6 @@ mod tests {
 
     #[test]
     fn largest_entries_fit_their_caches() {
-        // The largest single entries must fit their cache, or they would be
-        // recomputed on every request: a full near-liquidation ring (300 000
-        // snapshots) and a full liquidation ring (1 000 000).
         let cfg = hldl_core::StoreConfig::default();
         let snaps = cfg.near_liq_max * item_bytes::<Labeled<NearLiqSnapshot>>();
         assert!((snaps as u64) < budget::SNAPSHOTS);
@@ -351,7 +327,6 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1, "failure remembered");
 
-        // `a` spent 20 of 30; a call needing 20 must wait, `b` is unaffected.
         let ok = || async { (Ok(Bytes::from_static(b"{}")), 20) };
         let r = proxied(
             &caches,
@@ -377,7 +352,6 @@ mod tests {
         )
         .await;
         assert!(r.is_ok());
-        // Cached now: `a` gets it without spending quota.
         let r = proxied(
             &caches,
             &quota,

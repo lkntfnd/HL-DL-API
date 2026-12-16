@@ -72,8 +72,7 @@ fn serve_config(args: &[&str]) -> Result<hldl_server::ServerConfig, String> {
     }
 }
 
-// These tests parse CLI flags; they assume no HLDL_* variables are set in
-// the test environment (the subprocess tests above clear them explicitly).
+// These tests assume no HLDL_* variables are set in the test environment.
 #[test]
 fn config_requires_keys_unless_no_auth_is_allowed() {
     let e = serve_config(&[]).unwrap_err();

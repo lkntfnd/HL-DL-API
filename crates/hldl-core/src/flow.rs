@@ -1,6 +1,4 @@
 //! Order flow: per-coin, per-minute buy/sell buckets.
-//!
-//! Memory is O(coins x minutes in retention), independent of trade rate.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -10,7 +8,7 @@ use crate::{Coin, Millis, Trade, TradeSide, Window};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Bucket {
-    /// Start of the minute, epoch ms (multiple of 60_000).
+    /// Epoch ms, multiple of 60_000.
     minute: Millis,
     buy_usd: f64,
     sell_usd: f64,
@@ -28,7 +26,7 @@ pub struct CoinFlow {
     pub sell_count: u64,
     /// `buy_usd - sell_usd`.
     pub net_usd: f64,
-    /// `net_usd / (buy_usd + sell_usd)`, in `[-1, 1]`; `0` when no volume.
+    /// In `[-1, 1]`; `0` when no volume.
     pub imbalance: f64,
 }
 
@@ -36,11 +34,10 @@ pub struct CoinFlow {
 pub struct FlowSummary {
     pub window: Window,
     pub total: CoinFlow,
-    /// Sorted by `buy_usd + sell_usd` descending.
+    /// Sorted by total volume, descending.
     pub coins: Vec<CoinFlow>,
 }
 
-/// One point of a cumulative volume delta series (per minute).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CvdPoint {
     pub time: Millis,
@@ -62,7 +59,6 @@ impl FlowBuckets {
             by_coin: HashMap::new(),
         }
     }
-    /// Add a trade to its minute bucket (out-of-order trades go to the right bucket).
     pub fn record(&mut self, t: &Trade) {
         if !t.notional.is_finite() || t.notional <= 0.0 {
             return;
@@ -83,7 +79,6 @@ impl FlowBuckets {
             }
         }
     }
-    /// Drop buckets older than retention; drop coins left empty.
     pub fn prune(&mut self, now: Millis) {
         let cutoff = now.saturating_sub(self.retention_ms);
         self.by_coin.retain(|_, buckets| {
@@ -129,7 +124,7 @@ impl FlowBuckets {
             coins: rows,
         }
     }
-    /// Per-minute CVD for one coin over the window, oldest first. Empty if unknown coin.
+    /// Oldest first; empty for an unknown coin.
     #[must_use]
     pub fn cvd(&self, coin: &str, window: Window, now: Millis) -> Vec<CvdPoint> {
         let Some(buckets) = self.by_coin.get(coin) else {
@@ -152,7 +147,6 @@ impl FlowBuckets {
     }
 }
 
-/// One per-minute flow bucket in persisted form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FlowBucketRecord {
     pub minute: Millis,
@@ -162,7 +156,6 @@ pub struct FlowBucketRecord {
     pub sell_count: u32,
 }
 
-/// All flow buckets of one coin, oldest first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CoinFlowBuckets {
     pub coin: Coin,
@@ -170,7 +163,7 @@ pub struct CoinFlowBuckets {
 }
 
 impl FlowBuckets {
-    /// Every bucket, by coin (sorted) and minute (oldest first).
+    /// Sorted by coin, then minute.
     #[must_use]
     pub fn export(&self) -> Vec<CoinFlowBuckets> {
         let mut out: Vec<CoinFlowBuckets> = self
@@ -194,10 +187,7 @@ impl FlowBuckets {
         out.sort_by(|a, b| a.coin.cmp(&b.coin));
         out
     }
-    /// Merge persisted buckets: a minute already present is summed with the
-    /// record. Records outside retention at `now`, stamped after `max_time`,
-    /// not aligned to a minute or with negative or non-finite sums are skipped.
-    /// Returns `(imported, skipped)`.
+    /// Sums into existing minutes; skips records outside retention, after `max_time`, unaligned, or with negative or non-finite sums; returns `(imported, skipped)`.
     pub fn import(
         &mut self,
         coins: Vec<CoinFlowBuckets>,
@@ -242,13 +232,11 @@ impl FlowBuckets {
 
 const MINUTE_MS: Millis = 60_000;
 
-/// Index of the first bucket whose minute overlaps `[start, ..)`.
 fn first_overlapping(buckets: &VecDeque<Bucket>, start: Millis) -> usize {
     let min_minute = start.saturating_sub(MINUTE_MS - 1);
     buckets.partition_point(|b| b.minute < min_minute)
 }
 
-/// The bucket for `minute`, inserted in order if absent.
 fn bucket_mut(buckets: &mut VecDeque<Bucket>, minute: Millis) -> Option<&mut Bucket> {
     let idx = buckets.partition_point(|b| b.minute < minute);
     if buckets.get(idx).is_none_or(|b| b.minute != minute) {
@@ -385,7 +373,6 @@ mod tests {
         f.record(&trade("BTC", TradeSide::Buy, 1.0, 4 * M));
         f.record(&trade("BTC", TradeSide::Buy, 2.0, 4 * M + 59_999));
         assert!(approx(f.summary(Window::M5, now, None).total.buy_usd, 0.0));
-        // A window starting at 5m - 1 ms overlaps the minute that began at 4m.
         let s = f.summary(Window::M5, now - 1, None);
         assert!(approx(s.total.buy_usd, 3.0));
         f.record(&trade("BTC", TradeSide::Buy, 4.0, 5 * M));
@@ -466,7 +453,6 @@ mod tests {
         let mut g = FlowBuckets::new(60 * M);
         assert_eq!(g.import(exported.clone(), 101 * M, 101 * M), (3, 0));
         assert_eq!(g.export(), exported);
-        // Same minute again: summed.
         g.import(exported, 101 * M, 101 * M);
         assert!(approx(
             g.summary(Window::H1, 101 * M, Some(&["BTC"])).total.buy_usd,
@@ -476,12 +462,12 @@ mod tests {
             coin: Coin::from("SOL"),
             buckets: vec![
                 FlowBucketRecord {
-                    minute: 10 * M, // expired
+                    minute: 10 * M,
                     buy_usd: 1.0,
                     ..FlowBucketRecord::default()
                 },
                 FlowBucketRecord {
-                    minute: 100 * M + 1, // not aligned
+                    minute: 100 * M + 1,
                     ..FlowBucketRecord::default()
                 },
                 FlowBucketRecord {
@@ -490,7 +476,7 @@ mod tests {
                     ..FlowBucketRecord::default()
                 },
                 FlowBucketRecord {
-                    minute: 200 * M, // future
+                    minute: 200 * M,
                     ..FlowBucketRecord::default()
                 },
             ],

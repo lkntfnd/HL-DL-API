@@ -17,14 +17,9 @@ use crate::{
 };
 
 const HOUR: Millis = 3_600_000;
-/// Hours per year, to annualise hourly funding.
 const HOURS_PER_YEAR: f64 = 24.0 * 365.0;
 
-// ---------------------------------------------------------------- open interest
-
-/// Longest `hours` on `/api/open_interest/{coin}` (the retention).
 pub const MAX_OI_HOURS: u32 = 48;
-/// Largest `limit` on `/api/open_interest/changes.json`.
 pub const MAX_OI_CHANGES: usize = 1_000;
 
 #[derive(Debug, Deserialize)]
@@ -37,7 +32,6 @@ struct OiSeries {
     coin: Coin,
     hours: u32,
     count: usize,
-    /// At most one point per minute, oldest first.
     points: Vec<OiPoint>,
     updated: Millis,
 }
@@ -78,7 +72,6 @@ pub struct WindowLimitQuery {
 struct OiChanges<'a> {
     window: Window,
     count: usize,
-    /// Largest `|change_usd|` first.
     data: &'a [serde_json::Value],
     updated: Millis,
 }
@@ -111,21 +104,15 @@ pub async fn oi_changes(
     })?))
 }
 
-// ---------------------------------------------------------------- funding
-
-/// Funding of one coin.
 #[derive(Clone, Debug, Serialize)]
 pub struct FundingRow {
     pub coin: Coin,
     pub dex: Option<Arc<str>>,
     /// Current Hyperliquid hourly funding rate (fraction), from the market context.
     pub funding_hourly: Option<f64>,
-    /// `funding_hourly` x 8760 x 100.
     pub funding_annualized_pct: Option<f64>,
-    /// Predicted funding per venue, normalised to an hourly rate.
     pub predicted: Vec<FundingVenue>,
     pub predicted_updated: Option<Millis>,
-    /// Time of the market context.
     pub updated: Option<Millis>,
 }
 
@@ -144,7 +131,6 @@ fn funding_row(store: &Store, coin: &Coin) -> FundingRow {
     }
 }
 
-/// Every coin with a market context, with its predicted funding.
 #[must_use]
 pub fn funding_rows(store: &Store) -> Vec<FundingRow> {
     let ctxs: Vec<(Coin, Arc<str>, f64, Millis)> = store
@@ -206,7 +192,6 @@ struct FundingList {
     updated: Millis,
 }
 
-/// `GET /api/funding.json?sort=rate|abs`.
 pub async fn funding(
     State(s): State<AppState>,
     ApiQuery(q): ApiQuery<FundingQuery>,
@@ -258,9 +243,7 @@ pub struct RangeQuery {
     end_time: Option<i64>,
 }
 
-/// `GET /api/funding/history/{coin}?start_time=&end_time=`: upstream
-/// `fundingHistory`, returned unchanged. Default the last 7 days, at most
-/// 30 days; cached 60 s on the hour-rounded range.
+/// `GET /api/funding/history/{coin}?start_time=&end_time=`: upstream `fundingHistory`, returned unchanged.
 pub async fn funding_history(
     State(s): State<AppState>,
     Extension(id): Extension<Identity>,
@@ -293,8 +276,6 @@ pub async fn funding_history(
     Ok(json_response(body))
 }
 
-// ---------------------------------------------------------------- movers
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoverBy {
     Change,
@@ -322,18 +303,15 @@ impl MoverBy {
     }
 }
 
-/// Largest `limit` on `/api/movers.json` (per side).
 pub const MAX_MOVERS: usize = 100;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct MoverRow {
     pub coin: Coin,
-    /// The ranked quantity (see `by`).
     pub value: f64,
     pub mark: Option<f64>,
 }
 
-/// Rows for `by` over `window`, highest value first.
 #[must_use]
 pub fn mover_rows(store: &Store, by: MoverBy, window: Window, now: Millis) -> Vec<MoverRow> {
     let marks: HashMap<Coin, f64> = {
@@ -419,9 +397,7 @@ pub struct MoversQuery {
 struct Movers<'a> {
     by: &'static str,
     window: Window,
-    /// Highest values first.
     gainers: Vec<&'a serde_json::Value>,
-    /// Lowest values first.
     losers: Vec<&'a serde_json::Value>,
     updated: Millis,
 }
@@ -443,7 +419,6 @@ pub async fn movers(
     let store = Arc::clone(&s.store);
     let key = format!("movers|{}|{}", by.label(), window.label());
     let rows = cached_rows(&s, key, move || mover_rows(&store, by, window, now_ms())).await?;
-    // Volume is never negative: its losers are the lowest volumes.
     let signed = by != MoverBy::Volume;
     let gainers: Vec<&serde_json::Value> = rows
         .iter()
@@ -465,8 +440,6 @@ pub async fn movers(
     })?))
 }
 
-// ---------------------------------------------------------------- liquidation map
-
 #[derive(Debug, Deserialize)]
 pub struct LevelsQuery {
     band_pct: Option<f64>,
@@ -482,13 +455,10 @@ struct Levels {
     total_long_usd: f64,
     total_short_usd: f64,
     positions: u64,
-    /// Price ascending; empty bands are left out.
     levels: Vec<LiqLevel>,
     updated: Millis,
 }
 
-/// `GET /api/liquidation_levels/{coin}?band_pct=0.5&range_pct=20`: tracked
-/// liquidation prices grouped into price bands around the mark.
 pub async fn liquidation_levels(
     State(s): State<AppState>,
     ApiPath(coin): ApiPath<String>,
@@ -497,7 +467,6 @@ pub async fn liquidation_levels(
     let coin = validate::coin(&s.store, &coin)?;
     let band = validate::float_in("band_pct", q.band_pct, 0.5, 0.05, 5.0)?;
     let range = validate::float_in("range_pct", q.range_pct, 20.0, 1.0, 50.0)?;
-    // Normalised for the cache key: band to 0.05 steps, range to whole percent.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let band_steps = (band / 0.05).round().clamp(1.0, 100.0) as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

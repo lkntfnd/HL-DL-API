@@ -25,7 +25,6 @@ pub struct Bar {
 
 const MINUTE_MS: Millis = 60_000;
 
-/// Start of the minute containing `t`.
 fn minute_of(t: Millis) -> Millis {
     t - t.rem_euclid(MINUTE_MS)
 }
@@ -38,7 +37,6 @@ struct Slot {
     last_t: Millis,
 }
 
-/// Per-coin 1-minute bars built from the public trade tape.
 #[derive(Debug)]
 pub struct BarStore {
     retention_ms: Millis,
@@ -53,8 +51,7 @@ impl BarStore {
             by_coin: HashMap::new(),
         }
     }
-    /// Fold a trade into its minute bar (late trades update the right bar; open
-    /// and close follow trade time within the minute).
+    /// Late trades update the right bar; open and close follow trade time.
     pub fn record(&mut self, t: &Trade) {
         let valid = |x: f64| x.is_finite() && x > 0.0;
         if !valid(t.px) || !valid(t.sz) {
@@ -100,7 +97,6 @@ impl BarStore {
             );
         }
     }
-    /// Drop bars older than the retention window.
     pub fn prune(&mut self, now: Millis) {
         let cutoff = now.saturating_sub(self.retention_ms);
         self.by_coin.retain(|_, slots| {
@@ -109,9 +105,7 @@ impl BarStore {
             !slots.is_empty()
         });
     }
-    /// Bars of `interval_min` minutes (1, 5, 15, 60, 240, 1440) aggregated from
-    /// 1-minute bars with `start <= time <= end`, oldest first, at most `limit`
-    /// (the newest `limit` when capped). Unknown coin or interval 0 → empty.
+    /// Aggregates 1-minute bars into `interval_min` buckets within `[start, end]`, oldest first, the newest `limit` when capped; empty for an unknown coin or interval 0.
     #[must_use]
     pub fn bars(
         &self,
@@ -143,7 +137,6 @@ impl BarStore {
             return Vec::new();
         }
         let mut out: Vec<Bar> = Vec::new();
-        // Walk newest to oldest so a small `limit` touches few bars.
         for slot in slots.range(from..to).rev() {
             let b = &slot.bar;
             let bucket = bucket_of(b.time);
@@ -167,7 +160,6 @@ impl BarStore {
         out.reverse();
         out
     }
-    /// Coins with at least one bar, sorted.
     #[must_use]
     pub fn coins(&self) -> Vec<Coin> {
         let mut coins: Vec<Coin> = self.by_coin.keys().cloned().collect();
@@ -176,8 +168,7 @@ impl BarStore {
     }
 }
 
-/// One 1-minute bar in persisted form, with the trade times that decided its
-/// open (`first_t`) and close (`last_t`).
+/// `first_t` and `last_t` are the trade times that decided open and close.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BarRecord {
     pub time: Millis,
@@ -207,7 +198,6 @@ impl BarRecord {
     }
 }
 
-/// All 1-minute bars of one coin, oldest first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CoinBars {
     pub coin: Coin,
@@ -215,7 +205,7 @@ pub struct CoinBars {
 }
 
 impl BarStore {
-    /// Every 1-minute bar, by coin (sorted) and time (oldest first).
+    /// Sorted by coin, then time.
     #[must_use]
     pub fn export(&self) -> Vec<CoinBars> {
         let mut out: Vec<CoinBars> = self
@@ -244,10 +234,7 @@ impl BarStore {
         out.sort_by(|a, b| a.coin.cmp(&b.coin));
         out
     }
-    /// Merge persisted bars. A minute already present is combined as if the
-    /// record's trades had been recorded into it. Bars outside retention at
-    /// `now`, stamped after `max_time` or inconsistent are skipped.
-    /// Returns `(imported, skipped)`.
+    /// A present minute is combined as if the trades were recorded into it; skips bars outside retention, after `max_time` or inconsistent; returns `(imported, skipped)`.
     pub fn import(
         &mut self,
         coins: Vec<CoinBars>,
@@ -320,7 +307,6 @@ pub struct OiPoint {
     pub mark_px: f64,
 }
 
-/// Change of open interest over a window.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OiChange {
     pub coin: Coin,
@@ -346,10 +332,7 @@ impl OiHistory {
             by_coin: HashMap::new(),
         }
     }
-    /// Append a point for `ctx.coin` if the last point is in an earlier minute
-    /// (otherwise overwrite the last point of the same minute). The point is
-    /// stamped with the minute of `ctx.updated`; contexts older than the last
-    /// point and contexts with non-finite values are ignored.
+    /// Overwrites the last point of the same minute; ignores contexts older than the last point or with non-finite values.
     pub fn record(&mut self, ctx: &AssetCtx) {
         let finite = [
             ctx.open_interest,
@@ -376,7 +359,6 @@ impl OiHistory {
             _ => points.push_back(point),
         }
     }
-    /// Drop points older than the retention window.
     pub fn prune(&mut self, now: Millis) {
         let cutoff = now.saturating_sub(self.retention_ms);
         self.by_coin.retain(|_, points| {
@@ -398,9 +380,7 @@ impl OiHistory {
         }
         points.range(from..to).copied().collect()
     }
-    /// For every coin with a point at or before `now - window` and a latest
-    /// point: the change between the newest point at or before the window start
-    /// and the latest point. Sorted by `|change_usd|` descending.
+    /// Change between the newest point at or before `now - window` and the latest point, by `|change_usd|` descending.
     #[must_use]
     pub fn changes(&self, window: Window, now: Millis) -> Vec<OiChange> {
         let target = now.saturating_sub(window.as_ms());
@@ -439,7 +419,6 @@ impl OiHistory {
     }
 }
 
-/// Open-interest history of one coin, oldest first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CoinOiHistory {
     pub coin: Coin,
@@ -447,7 +426,7 @@ pub struct CoinOiHistory {
 }
 
 impl OiHistory {
-    /// Every point, by coin (sorted) and time (oldest first).
+    /// Sorted by coin, then time.
     #[must_use]
     pub fn export(&self) -> Vec<CoinOiHistory> {
         let mut out: Vec<CoinOiHistory> = self
@@ -461,10 +440,7 @@ impl OiHistory {
         out.sort_by(|a, b| a.coin.cmp(&b.coin));
         out
     }
-    /// Merge persisted points. A minute already present keeps its current
-    /// point. Points outside retention at `now`, stamped after `max_time`,
-    /// not aligned to a minute or non-finite are skipped.
-    /// Returns `(imported, skipped)`.
+    /// Keeps the current point on a minute collision; skips points outside retention, after `max_time`, unaligned or non-finite; returns `(imported, skipped)`.
     pub fn import(
         &mut self,
         coins: Vec<CoinOiHistory>,
@@ -506,10 +482,8 @@ fn oi_point_valid(p: &OiPoint) -> bool {
             .all(|x| x.is_finite())
 }
 
-/// Funding of one coin on one venue, normalised to an hourly rate.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FundingVenue {
-    /// e.g. "hyperliquid", "binance", "bybit".
     pub venue: Arc<str>,
     pub rate_hourly: f64,
     /// Upstream rate as published for its own interval.
@@ -519,7 +493,6 @@ pub struct FundingVenue {
     pub next_funding_time: Option<Millis>,
 }
 
-/// Predicted funding across venues for one coin.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PredictedFunding {
     pub coin: Coin,
@@ -562,8 +535,8 @@ mod tests {
     fn open_close_follow_trade_time_and_ties_keep_later_arrival() {
         let mut s = BarStore::new(100 * M);
         s.record(&trade("BTC", 105.0, 2.0, M + 30_000));
-        s.record(&trade("BTC", 100.0, 1.0, M + 10_000)); // earlier: becomes open
-        s.record(&trade("BTC", 120.0, 1.0, M + 50_000)); // later: becomes close
+        s.record(&trade("BTC", 100.0, 1.0, M + 10_000));
+        s.record(&trade("BTC", 120.0, 1.0, M + 50_000));
         s.record(&trade("BTC", 90.0, 1.0, M + 50_000)); // tie on close time: later arrival wins
         s.record(&trade("BTC", 111.0, 1.0, M + 10_000)); // tie on open time: first arrival stays
         let bars = s.bars("BTC", 1, 0, 10 * M, 10);
@@ -596,8 +569,8 @@ mod tests {
     #[test]
     fn late_trades_update_older_bar_or_insert_in_order() {
         let mut s = store_with(&[(0, 10.0), (2 * M, 30.0)]);
-        s.record(&trade("BTC", 20.0, 1.0, M + 30_000)); // missing middle minute
-        s.record(&trade("BTC", 15.0, 1.0, M + 10_000)); // earlier than its open
+        s.record(&trade("BTC", 20.0, 1.0, M + 30_000));
+        s.record(&trade("BTC", 15.0, 1.0, M + 10_000));
         s.record(&trade("BTC", 5.0, 1.0, 1_000)); // after minute 0's only trade, behind the head
         let bars = s.bars("BTC", 1, 0, 5 * M, 10);
         let times: Vec<Millis> = bars.iter().map(|b| b.time).collect();
@@ -616,7 +589,6 @@ mod tests {
 
     #[test]
     fn aggregates_across_intervals() {
-        // Minutes 0..=9, price = minute index + 1; two trades in minute 7.
         let mut s = BarStore::new(1_000 * M);
         for i in 0..10_i64 {
             #[allow(clippy::cast_precision_loss)]
@@ -653,7 +625,6 @@ mod tests {
         let got = s.bars("BTC", 5, 0, 6 * M, 10);
         assert_eq!(got.len(), 2);
         assert_eq!(got[1].trades, 5);
-        // 1-minute bars: exact bounds.
         assert_eq!(s.bars("BTC", 1, 2 * M, 4 * M, 10).len(), 3);
         assert!(s.bars("BTC", 1, 4 * M, 2 * M, 10).is_empty());
         assert!(s.bars("BTC", 1, 100 * M, 200 * M, 10).is_empty());
@@ -708,21 +679,18 @@ mod tests {
         s.record(&trade("OLD", 5.0, 2.0, 0));
         let exported = s.export();
         let mut r = BarStore::new(100 * M);
-        // `OLD` is outside retention at 120m.
         assert_eq!(r.import(exported.clone(), 120 * M, 120 * M), (2, 1));
         assert_eq!(r.coins().len(), 2);
         assert_eq!(
             r.bars("BTC", 1, 0, 200 * M, 10),
             s.bars("BTC", 1, 0, 200 * M, 10)
         );
-        // A live bar in the same minute merges with the persisted one.
         let mut live = BarStore::new(100 * M);
         live.record(&trade("BTC", 90.0, 1.0, 50 * M + 30_000));
         live.import(exported, 60 * M, 60 * M);
         let b = live.bars("BTC", 1, 0, 200 * M, 10)[0];
         assert_eq!((b.open, b.close, b.high, b.low), (100.0, 90.0, 110.0, 90.0));
         assert_eq!(b.trades, 3);
-        // Inconsistent records are skipped.
         let mut bad = s.export();
         bad[0].bars[0].first_t += 2 * M;
         bad[0].bars[0].high = f64::NAN;
@@ -748,7 +716,6 @@ mod tests {
         let mut fresh = OiHistory::new(100 * M);
         fresh.import(h.export(), 60 * M, 60 * M);
         assert_eq!(fresh.export(), h.export());
-        // A future point is skipped.
         let mut future = OiHistory::new(100 * M);
         assert_eq!(future.import(h.export(), 60 * M, 52 * M), (3, 2));
     }
@@ -776,7 +743,7 @@ mod tests {
         h.record(&ctx("BTC", M + 1, 100.0, 10.0));
         h.record(&ctx("BTC", M + 59_999, 120.0, 11.0));
         h.record(&ctx("BTC", 2 * M, 130.0, 12.0));
-        h.record(&ctx("BTC", M, 999.0, 1.0)); // older than last point: ignored
+        h.record(&ctx("BTC", M, 999.0, 1.0));
         let pts = h.series("BTC", 0, 10 * M);
         assert_eq!(pts.len(), 2);
         assert_eq!(pts[0].time, M);
@@ -818,12 +785,10 @@ mod tests {
         h.record(&ctx("BTC", 0, 100.0, 10.0));
         h.record(&ctx("BTC", 3 * M, 150.0, 11.0));
         h.record(&ctx("BTC", 5 * M, 300.0, 12.0));
-        // ETH: shrinks, bigger absolute move than SOL.
         h.record(&ctx("ETH", 0, 1_000.0, 2.0));
         h.record(&ctx("ETH", 5 * M, 400.0, 1.0));
         // SOL: from zero, only exists after the window start -> excluded.
         h.record(&ctx("SOL", 4 * M, 50.0, 1.0));
-        // XRP: zero base.
         let mut zero = ctx("XRP", 0, 0.0, 1.0);
         zero.mark_px = 0.0;
         h.record(&zero);
@@ -842,7 +807,6 @@ mod tests {
         assert!((btc.price_change_pct - 20.0).abs() < 1e-9);
         let xrp = &got[2];
         assert_eq!((xrp.change_pct, xrp.price_change_pct), (0.0, 0.0));
-        // Window start at minute 3 picks the point at 3m as the base.
         let btc3 = h
             .changes(Window::M5, 8 * M)
             .into_iter()

@@ -1,5 +1,4 @@
-//! Smart and dumb money: leaderboard rankings and the aggregated positioning
-//! of the ranked wallets over time.
+//! Smart and dumb money: leaderboard rankings and cohort positioning over time.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -7,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Address, Coin, Millis, PositionBook, Side, Window};
 
-/// Leaderboard statistics of one wallet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraderStats {
     pub address: Address,
@@ -33,7 +31,6 @@ pub struct SmartRankings {
     pub updated: Millis,
 }
 
-/// Net positioning of one cohort in one coin at one minute.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CohortNet {
     pub long_usd: f64,
@@ -42,7 +39,6 @@ pub struct CohortNet {
     pub short_wallets: u32,
 }
 
-/// Change of smart-money positioning in one coin over a window.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SmartSignal {
     pub coin: Coin,
@@ -52,12 +48,10 @@ pub struct SmartSignal {
     pub dumb_net_change_usd: f64,
     pub smart_long_wallets: u32,
     pub smart_short_wallets: u32,
-    /// "accumulating" when smart net change > 0 and dumb net change <= 0,
-    /// "distributing" when the reverse, else "mixed".
+    /// "accumulating" (smart net change > 0, dumb <= 0), "distributing" (the reverse), else "mixed".
     pub signal: &'static str,
 }
 
-/// One per-minute cohort positioning sample in persisted form.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SmartSampleRecord {
     pub time: Millis,
@@ -72,7 +66,6 @@ struct Sample {
     dumb: HashMap<Coin, CohortNet>,
 }
 
-/// Rankings plus per-minute cohort positioning history.
 #[derive(Debug)]
 pub struct SmartMoney {
     retention_ms: Millis,
@@ -96,12 +89,7 @@ impl SmartMoney {
     pub fn rankings(&self) -> &SmartRankings {
         &self.rankings
     }
-    /// Aggregate the current positions of ranked wallets found in `book` into
-    /// one sample for the minute of `now` (at most one per minute; prune).
-    ///
-    /// A wallet listed twice in one cohort counts once; a wallet ranked in both
-    /// cohorts is counted in each. A call for an earlier minute than the newest
-    /// sample is ignored.
+    /// One sample per minute from ranked wallets in `book`; a wallet listed twice in a cohort counts once, earlier minutes are ignored.
     pub fn sample(&mut self, now: Millis, book: &PositionBook) {
         let minute = now - now.rem_euclid(60_000);
         if self.history.back().is_some_and(|s| s.time > minute) {
@@ -151,13 +139,8 @@ impl SmartMoney {
         }
         nets
     }
-    /// Per coin: current cohort nets (latest sample) and their change since the
-    /// newest sample at or before `now - window`. Sorted by
-    /// `|smart_net_change_usd|` descending. Empty with fewer than 2 samples.
+    /// Per coin, cohort nets and change since the newest sample at or before `now - window`, by `|smart_net_change_usd|` descending; empty without that baseline.
     #[must_use]
-    ///
-    /// Also empty when no sample is old enough (nothing at or before the window
-    /// start) or when the newest sample itself is at or before the window start.
     pub fn signals(&self, window: Window, now: Millis) -> Vec<SmartSignal> {
         let Some(latest) = self.history.back() else {
             return Vec::new();
@@ -232,9 +215,7 @@ impl SmartMoney {
             })
             .collect()
     }
-    /// Merge persisted samples. A minute already present keeps its current
-    /// sample. Samples outside retention at `now`, stamped after `max_time` or
-    /// not aligned to a minute are skipped. Returns `(imported, skipped)`.
+    /// Keeps the current sample on a minute collision; skips samples outside retention, after `max_time` or unaligned; returns `(imported, skipped)`.
     pub fn import_history(
         &mut self,
         mut samples: Vec<SmartSampleRecord>,
@@ -395,7 +376,7 @@ mod tests {
         );
         put(&mut book, 2, vec![pos(2, "BTC", Side::Long, 50.0)]);
         put(&mut book, 3, vec![pos(3, "BTC", Side::Short, 70.0)]);
-        put(&mut book, 4, vec![pos(4, "BTC", Side::Long, 999.0)]); // not ranked
+        put(&mut book, 4, vec![pos(4, "BTC", Side::Long, 999.0)]);
         let mut s = SmartMoney::new(100 * M);
         // 9 is ranked but has no account; 1 is listed twice; 3 is ranked as dumb only.
         s.set_rankings(rankings(&[1, 2, 9, 1], &[3, 1]));

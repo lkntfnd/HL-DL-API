@@ -1,8 +1,4 @@
 //! Live events until Ctrl-C, reconnecting when the connection drops.
-//!
-//! ```sh
-//! HLDL_URL=http://127.0.0.1:8080 HLDL_KEY=... cargo run -p hldl-client --example watch_stream
-//! ```
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use hldl_client::Client;
@@ -27,7 +23,6 @@ async fn main() -> Result<(), hldl_client::Error> {
             _ = tokio::signal::ctrl_c() => break,
             item = events.next() => match item {
                 None => break,
-                // A failed attempt: the stream retries by itself unless the error is fatal.
                 Some(Err(e)) => eprintln!("stream problem: {e}"),
                 Some(Ok(Event::Liquidation(l))) => {
                     println!("liquidation {:?} {} {:?} ${:.0}", l.exchange, l.coin, l.side, l.notional);

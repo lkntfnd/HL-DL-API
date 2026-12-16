@@ -1,8 +1,4 @@
 //! HLP vault net delta as a contrarian read on retail positioning.
-//!
-//! ```sh
-//! HLDL_URL=http://127.0.0.1:8080 HLDL_KEY=... cargo run -p hldl-client --example hlp_sentiment
-//! ```
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use hldl_client::Client;

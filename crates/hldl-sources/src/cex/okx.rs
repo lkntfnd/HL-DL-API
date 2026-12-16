@@ -1,20 +1,5 @@
 //! OKX v5 public `liquidation-orders` channel for `instType: SWAP`.
-//!
-//! The official page (<https://www.okx.com/docs-v5/en/#public-data-websocket-liquidation-orders-channel>)
-//! could not be fetched from this environment; the payload shape below is
-//! the documented example as reproduced in the ccxt OKX client
-//! (`handleLiquidation`), and the URL is OKX's public endpoint
-//! `wss://ws.okx.com:8443/ws/v5/public`:
-//! `{"arg":{"channel":"liquidation-orders","instType":"SWAP"},"data":[{"instId":"BTC-USDT-SWAP",
-//! "instFamily":"BTC-USDT","details":[{"side":"buy","posSide":"short","sz":"13","bkPx":"..","bkLoss":"0","ts":".."}]}]}`.
-//!
-//! - `sz` is in contracts; coin size = `sz * ctVal` and notional =
-//!   `sz * ctVal * bkPx` (bankruptcy price). `ctVal` comes from the public
-//!   `GET /api/v5/public/instruments?instType=SWAP` (`ctType: linear`,
-//!   `ctValCcy` = base coin for USDT/USDC swaps). Inverse swaps are skipped.
-//! - Liquidated side = `posSide` (`long`/`short`); for one-way (`net`)
-//!   positions it is the opposite of the order `side` (a `sell` closes a long).
-//! - Keep-alive: send the text `ping` when idle (< 30 s); the reply is `pong`.
+//! <https://www.okx.com/docs-v5/en/#public-data-websocket-liquidation-orders-channel>
 
 use std::{
     collections::HashMap,
@@ -42,7 +27,6 @@ const REFRESH_EVERY: Duration = Duration::from_secs(3600);
 const SUBSCRIBE: &str =
     r#"{"op":"subscribe","args":[{"channel":"liquidation-orders","instType":"SWAP"}]}"#;
 
-/// Contract facts for one swap.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Contract {
     pub(crate) base: String,
@@ -69,7 +53,6 @@ struct Instrument {
     settle_ccy: String,
 }
 
-/// `instId -> Contract` for linear USDT/USDC swaps.
 pub(crate) fn parse_instruments(body: &[u8]) -> Option<HashMap<String, Contract>> {
     let r: InstrumentsResp<'_> = serde_json::from_slice(body).ok()?;
     if r.code != "0" {
@@ -134,8 +117,7 @@ struct Detail {
     ts: Int,
 }
 
-/// Parse one text message. Liquidations of unknown instruments are counted
-/// in `unknown` (the caller refreshes the contract list).
+/// Liquidations of unknown instruments are counted in `unknown`.
 pub(crate) fn parse(
     text: &str,
     contracts: &HashMap<String, Contract>,
@@ -177,7 +159,6 @@ pub(crate) fn parse(
             continue;
         };
         let Some(contract) = contracts.get(&item.inst_id) else {
-            // Inverse swaps are expected here; only count USDT/USDC ones.
             if base_from_okx_inst(&item.inst_id).is_some() {
                 unknown += 1;
             }
@@ -282,7 +263,6 @@ impl WsHandler for OkxFeed {
     }
     async fn on_tick(&mut self) -> Vec<String> {
         let stale = self.refreshed.is_none_or(|t| t.elapsed() >= REFRESH_EVERY);
-        // New listings show up as unknown instruments; refresh at most every 5 min for them.
         let early = self.unknown_seen
             && self
                 .refreshed

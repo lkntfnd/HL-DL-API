@@ -1,6 +1,5 @@
-//! Live smoke test against the real upstreams. Run with
-//! `cargo test -p hldl-sources --test live_smoke -- --ignored --nocapture`.
-//! Optional `SMOKE_SECS` (default 30) sets how long the feeds run.
+//! Live smoke test against the real upstreams.
+//! Run: `cargo test -p hldl-sources --test live_smoke -- --ignored --nocapture` (optional `SMOKE_SECS`, default 30).
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -16,7 +15,6 @@ async fn live_feeds_produce_data() {
         .unwrap_or(30);
     let store = Arc::new(Store::new(StoreConfig::default()));
     let cfg = SourcesConfig {
-        // An HLP strategy vault: a wallet that normally has positions.
         watchlist: vec![
             "0x010461c14e146ac35fe42271bdc1134ee31c703a"
                 .parse()

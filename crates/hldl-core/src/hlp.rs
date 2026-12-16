@@ -1,7 +1,4 @@
-//! Hyperliquidity Provider (HLP) vault positioning.
-//!
-//! HLP trades through several child strategy vaults. Their combined net
-//! delta is a contrarian read on retail positioning: HLP is the counterparty.
+//! Hyperliquidity Provider (HLP) vault positioning; its net delta is a contrarian read on retail.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -9,11 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Address, Coin, Millis, Position, Side};
 
-/// One HLP strategy vault.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpStrategy {
     pub address: Address,
-    /// Upstream vault name when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub account_value: f64,
@@ -21,7 +16,6 @@ pub struct HlpStrategy {
     pub updated: Millis,
 }
 
-/// Net HLP exposure in one coin across all strategies (positive = net long).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpNet {
     pub coin: Coin,
@@ -35,13 +29,12 @@ pub struct HlpSummary {
     pub account_value: f64,
     pub strategies: u32,
     pub positions: u32,
-    /// Sum of signed notionals (positive = net long).
+    /// Signed: positive is net long.
     pub net_delta_usd: f64,
     pub gross_usd: f64,
     pub updated: Millis,
 }
 
-/// Per-minute sample of HLP net delta.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpDeltaPoint {
     pub time: Millis,
@@ -50,7 +43,6 @@ pub struct HlpDeltaPoint {
     pub coins: Vec<(Coin, f64)>,
 }
 
-/// Net delta crossed zero between two samples.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HlpFlip {
     pub time: Millis,
@@ -62,7 +54,6 @@ pub struct HlpFlip {
     pub eth_px: Option<f64>,
 }
 
-/// Current net delta against its own recent history.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct HlpSentiment {
     pub net_delta_usd: f64,
@@ -74,8 +65,7 @@ pub struct HlpSentiment {
     pub percentile: f64,
     pub samples: u32,
     pub window_hours: u32,
-    /// "retail_heavily_short" (z >= 2), "retail_short" (z >= 1), "neutral",
-    /// "retail_long" (z <= -1), "retail_heavily_long" (z <= -2).
+    /// "retail_heavily_short" (z >= 2), "retail_short" (z >= 1), "neutral", "retail_long" (z <= -1), "retail_heavily_long" (z <= -2).
     pub signal: &'static str,
 }
 
@@ -91,7 +81,6 @@ const MINUTE_MS: Millis = 60_000;
 const HOUR_MS: Millis = 3_600_000;
 const MAX_FLIPS: usize = 1_000;
 const TOP_COINS: usize = 20;
-/// Fewest samples for which a z-score is reported.
 const MIN_Z_SAMPLES: usize = 30;
 
 fn sorted_by_time<T>(mut items: Vec<T>, time: impl Fn(&T) -> Millis) -> Vec<T> {
@@ -105,7 +94,6 @@ fn finite_or_zero(x: f64) -> f64 {
     if x.is_finite() { x } else { 0.0 }
 }
 
-/// Signed (long positive) size and notional of a position.
 fn signed(p: &Position) -> (f64, f64) {
     let sign = match p.side {
         Side::Long => 1.0,
@@ -130,18 +118,16 @@ impl HlpState {
     pub fn upsert_strategy(&mut self, s: HlpStrategy) {
         self.strategies.insert(s.address, s);
     }
-    /// Drop strategies that are no longer HLP children.
     pub fn retain_strategies(&mut self, current: &[Address]) {
         self.strategies.retain(|a, _| current.contains(a));
     }
-    /// All known strategies, sorted by address.
     #[must_use]
     pub fn strategies(&self) -> Vec<HlpStrategy> {
         let mut all: Vec<HlpStrategy> = self.strategies.values().cloned().collect();
         all.sort_by_key(|a| a.address);
         all
     }
-    /// Net exposure per coin, sorted by `|notional_usd|` descending.
+    /// Sorted by `|notional_usd|` descending.
     #[must_use]
     pub fn combined(&self) -> Vec<HlpNet> {
         let mut by_coin: HashMap<&Coin, (f64, f64, u32)> = HashMap::new();
@@ -199,12 +185,7 @@ impl HlpState {
         }
         Some(sum)
     }
-    /// Append one sample for the minute of `now` (at most one per minute),
-    /// record a flip when the sign of the net delta changes (zero is not a
-    /// sign), and prune history older than retention. Returns the flip, if any.
-    ///
-    /// A second call within the same minute replaces that minute's sample (and
-    /// its flip). A call for an earlier minute than the newest sample is ignored.
+    /// One sample per minute, replacing a repeat in the same minute; returns a flip when the net delta changes sign (zero is not a sign); earlier minutes are ignored.
     pub fn sample(
         &mut self,
         now: Millis,
@@ -267,7 +248,7 @@ impl HlpState {
     pub fn flips(&self, n: usize) -> Vec<HlpFlip> {
         self.flips.iter().rev().take(n).cloned().collect()
     }
-    /// Delta history and flips, oldest first (strategies are re-polled, not exported).
+    /// Delta history and flips, oldest first; strategies are not exported.
     #[must_use]
     pub fn export(&self) -> (Vec<HlpDeltaPoint>, Vec<HlpFlip>) {
         let finite = |x: &f64| x.is_finite();
@@ -285,10 +266,7 @@ impl HlpState {
             .collect();
         (history, flips)
     }
-    /// Merge persisted samples and flips. A minute already present keeps its
-    /// current sample or flip. Samples outside retention at `now`, samples and
-    /// flips stamped after `max_time` or not aligned to a minute are skipped;
-    /// flips keep the newest 1,000. Returns `(samples, flips, skipped)`.
+    /// Keeps current entries on a minute collision; skips samples outside retention and entries after `max_time` or unaligned; flips keep the newest 1,000; returns `(samples, flips, skipped)`.
     pub fn import(
         &mut self,
         history: Vec<HlpDeltaPoint>,
@@ -333,9 +311,7 @@ impl HlpState {
         }
         (samples, kept_flips, skipped)
     }
-    /// Sentiment over the last `window_hours` of samples; `None` without a summary.
-    ///
-    /// With no samples in the window, mean, std and percentile are 0.
+    /// Sentiment over the last `window_hours`; mean, std and percentile are 0 with no samples; `None` without a summary.
     #[must_use]
     pub fn sentiment(&self, now: Millis, window_hours: u32) -> Option<HlpSentiment> {
         let net = self.summary()?.net_delta_usd;
@@ -451,7 +427,6 @@ mod tests {
         );
         assert_eq!(r.export(), (history.clone(), flips.clone()));
         assert!(r.summary().is_none(), "strategies are not persisted");
-        // Re-import is idempotent; retention and future bounds skip samples.
         assert_eq!(
             r.import(history.clone(), flips.clone(), 20 * M, 20 * M),
             (0, 0, 7)
@@ -459,7 +434,6 @@ mod tests {
         let mut short = HlpState::new(2 * M);
         let (n, _, skipped) = short.import(history, Vec::new(), 13 * M, 12 * M);
         assert_eq!((n, skipped), (2, 2), "10m expired, 13m in the future");
-        // Flips keep the newest MAX_FLIPS.
         let many: Vec<HlpFlip> = (0..(MAX_FLIPS as Millis + 5))
             .map(|i| HlpFlip {
                 time: i * M,

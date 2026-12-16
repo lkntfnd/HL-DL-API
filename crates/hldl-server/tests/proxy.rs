@@ -1,7 +1,4 @@
 //! Cached proxy path against a mock Hyperliquid info server on 127.0.0.1.
-//!
-//! Ignored by default: it binds a local TCP port, which some sandboxes
-//! forbid. Run with `cargo test -p hldl-server --test proxy -- --ignored`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;

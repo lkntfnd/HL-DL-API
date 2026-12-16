@@ -31,7 +31,6 @@ pub struct WhalesQuery {
 struct Whales<'a> {
     min_usd: f64,
     count: usize,
-    /// Newest first.
     data: Vec<&'a PolyTrade>,
     updated: Millis,
 }
@@ -44,7 +43,6 @@ pub async fn whales(
     let min_usd = validate::usd("min_usd", q.min_usd, 1_000.0)?;
     let limit = validate::limit(q.limit, 200, 1_000);
     let store = Arc::clone(&s.store);
-    // One cached copy; `min_usd` and `limit` are applied after the cache.
     let all = get_or_fetch(&s.caches.poly, "poly".to_owned(), async move {
         blocking(move || {
             let ring = store.poly_trades.read();

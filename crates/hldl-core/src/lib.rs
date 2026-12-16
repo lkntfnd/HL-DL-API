@@ -1,7 +1,4 @@
-//! Core domain model for HL-DL-API.
-//!
-//! Pure data structures with no network IO. Feeds write through [`Store`];
-//! the HTTP layer reads from it. Every collection is bounded by time and count.
+//! Core domain model for HL-DL-API: bounded in-memory state, no network IO.
 
 pub mod flow;
 pub mod hlp;
@@ -34,7 +31,6 @@ pub use types::*;
 /// Milliseconds since the Unix epoch.
 pub type Millis = i64;
 
-/// Current wall-clock time in epoch milliseconds.
 #[must_use]
 pub fn now_ms() -> Millis {
     std::time::SystemTime::now()

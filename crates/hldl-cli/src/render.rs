@@ -1,5 +1,4 @@
-//! Human output: every function turns a typed response into text. Nothing
-//! here does I/O, so each one is tested on fixed data.
+//! Human output: every function turns a typed response into text.
 
 use hldl_client::{
     Event, Exchange, Side,
@@ -1044,7 +1043,7 @@ fn side_word(side: Side) -> &'static str {
     }
 }
 
-/// One line for a live event. Times are the event's own, in UTC.
+/// One line for a live event.
 pub fn event_line(e: &Event, style: Style) -> String {
     let tag = |name: &str, tone: Tone| style.tone(tone, &format!("{name:<6}"));
     match e {
@@ -1137,7 +1136,6 @@ pub fn event_line(e: &Event, style: Style) -> String {
         }
         Event::Lagged { skipped } => format!("{} {skipped} events skipped", tag("LAG", Tone::Bad)),
         Event::Unknown { name, .. } => format!("{} {}", tag("?", Tone::Dim), fmt::clip(name, 40)),
-        // `Event` is non-exhaustive: show new kinds by name.
         other => format!("{} {}", tag("?", Tone::Dim), other.name()),
     }
 }

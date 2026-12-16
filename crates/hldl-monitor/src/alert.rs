@@ -21,7 +21,7 @@ pub enum Alert {
     Recovered(CheckResult),
 }
 
-/// Pure transition: previous state (None on the first pass) plus results gives new state and alerts.
+/// `prev` is `None` on the first pass.
 pub fn transition(prev: Option<&State>, results: &[CheckResult]) -> (State, Vec<Alert>) {
     let state: State = results.iter().map(|r| (r.path.clone(), r.ok)).collect();
     let alerts = match prev {
@@ -293,7 +293,6 @@ mod tests {
         .html("http://127.0.0.1:8080");
         assert!(html.chars().count() <= MAX_MESSAGE_CHARS);
         assert!(html.contains("more"));
-        // Every opened tag is closed: no line was cut in the middle.
         assert_eq!(
             html.matches("<code>").count(),
             html.matches("</code>").count()

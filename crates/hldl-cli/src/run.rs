@@ -48,7 +48,6 @@ impl Ctx {
     }
 }
 
-/// `show!(ctx, &value, |style| text)`: `--json` prints `value`, else `text`.
 macro_rules! show {
     ($ctx:expr, $value:expr, $human:expr) => {
         $ctx.show_with(|| serde_json::to_string_pretty($value), $human)
@@ -424,7 +423,7 @@ async fn watch(ctx: &Ctx, topics: &[hldl_client::Topic]) -> Result<()> {
     }
 }
 
-/// The text printed to stderr for a failed run. API errors carry their code.
+/// The text printed to stderr for a failed run.
 pub fn describe(e: &anyhow::Error) -> String {
     let client_error = e.downcast_ref::<Error>();
     if let Some(Error::Api {
@@ -444,7 +443,6 @@ pub fn describe(e: &anyhow::Error) -> String {
         return s;
     }
     match client_error {
-        // The client's messages leave out the transport cause; append it.
         Some(Error::Http(inner)) => {
             let mut s = format!("error: {e}");
             let mut cause = std::error::Error::source(inner);

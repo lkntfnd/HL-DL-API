@@ -1,13 +1,4 @@
-//! Durable state: what survives a restart, and how it goes in and out of a
-//! [`Store`].
-//!
-//! Persisted: liquidations, whale and large trades, flow buckets, 1-minute
-//! bars, open-interest history, the whale registry, position changes,
-//! near-liquidation snapshots, HLP delta history and flips, smart-money
-//! rankings and history, Polymarket trades and leaders, and the newest
-//! Hyperliquid liquidation. Not persisted (re-polled or rebuilt within
-//! minutes): raw recent trades, mids, asset contexts, positions, HLP
-//! strategies, predicted funding, wallet labels and feed health.
+//! Persisted state and its import into and export from a [`Store`]; live feed data is re-polled.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,17 +11,14 @@ use crate::{
     smart::SmartSampleRecord,
 };
 
-/// Items stamped further than this after the import time are dropped: a
-/// clock that went backwards must not leave samples that block new ones.
+/// Items stamped further than this after the import time are dropped (guards against a backwards clock).
 pub const MAX_FUTURE_MS: Millis = 5 * 60_000;
-/// Most smart and most dumb ranked wallets imported (each); the server ranks
-/// at most this many.
+/// Most smart and most dumb ranked wallets imported, each.
 pub const MAX_IMPORT_RANKED: usize = 1_000;
-/// Most Polymarket leaders imported; the feed polls 100.
+/// Most Polymarket leaders imported.
 pub const MAX_IMPORT_POLY_LEADERS: usize = 1_000;
 
-/// Version 1 of the persisted state. Every field defaults, so a file missing
-/// a section still loads; unknown fields are ignored.
+/// Every field defaults and unknown fields are ignored, so older files load.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StateV1 {
@@ -53,7 +41,7 @@ pub struct StateV1 {
 }
 
 impl StateV1 {
-    /// Number of records (a flow bucket, a bar, a sample, a trade ... each count one).
+    /// Each flow bucket, bar, sample or trade counts one.
     #[must_use]
     pub fn item_count(&self) -> usize {
         self.liquidations.len()
@@ -78,7 +66,6 @@ impl StateV1 {
     }
 }
 
-/// What [`Store::import_state`] took from a [`StateV1`], per store.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ImportReport {
     pub liquidations: usize,
@@ -93,17 +80,16 @@ pub struct ImportReport {
     pub near_liq: usize,
     pub hlp_history: usize,
     pub hlp_flips: usize,
-    /// Ranked wallets (smart plus dumb) when the rankings were applied.
+    /// Smart plus dumb.
     pub smart_rankings: usize,
     pub smart_history: usize,
     pub poly_trades: usize,
     pub poly_leaders: usize,
-    /// Records skipped: expired, in the future, invalid, already present or over a cap.
+    /// Expired, in the future, invalid, already present or over a cap.
     pub skipped: usize,
 }
 
 impl ImportReport {
-    /// Records imported across all stores.
     #[must_use]
     pub fn total(&self) -> usize {
         self.liquidations
@@ -125,9 +111,7 @@ impl ImportReport {
     }
 }
 
-/// Records whose `f64` fields are all finite. JSON writes non-finite numbers
-/// as `null`, which would make the whole file unreadable, so such records are
-/// left out of an export.
+/// Records whose `f64` fields are all finite; JSON writes non-finite numbers as `null`, which would make the file unreadable.
 trait Finite {
     fn finite(&self) -> bool;
 }
@@ -205,15 +189,12 @@ fn finite_vec<T: Finite>(mut v: Vec<T>) -> Vec<T> {
     v
 }
 
-/// Ring contents under one short read lock, then filtered without it.
 fn ring_vec<T: Timestamped + Clone + Finite>(ring: &parking_lot::RwLock<RingWindow<T>>) -> Vec<T> {
     let items = ring.read().to_vec();
     finite_vec(items)
 }
 
-/// Push `items` into `ring` after dropping those outside `[cutoff, max_time]`
-/// and all but the newest `max_len`. `prep` (coin interning) runs only on
-/// the items kept. Returns `(imported, skipped)`.
+/// Keeps items in `[cutoff, max_time]`, newest `max_len` only; `prep` (interning) runs on kept items; returns `(imported, skipped)`.
 fn import_ring<T: Timestamped>(
     ring: &parking_lot::RwLock<RingWindow<T>>,
     mut items: Vec<T>,
@@ -239,9 +220,7 @@ fn import_ring<T: Timestamped>(
     (kept, offered - kept)
 }
 
-/// Drop records outside `[now - retention - 1 min, max_time]` and coins left
-/// empty, before their symbols are interned. The store's own import then
-/// applies the exact window and validity. Returns the records dropped.
+/// Drops records outside `[now - retention - 1 min, max_time]` and emptied coins before interning; the store's import applies the exact window; returns the count dropped.
 fn drop_expired<C, R>(
     coins: &mut Vec<C>,
     retention_ms: Millis,
@@ -263,8 +242,7 @@ fn drop_expired<C, R>(
 }
 
 impl Store {
-    /// A copy of the durable state. Takes each lock once, only for the time
-    /// of a clone, and never two at a time.
+    /// Takes each lock once, only for a clone, never two at a time.
     #[must_use]
     pub fn export_state(&self) -> StateV1 {
         let liquidations = ring_vec(&self.liquidations);
@@ -317,21 +295,7 @@ impl Store {
         }
     }
 
-    /// Merge a persisted state into the store through the normal bounded
-    /// structures: retention (at `now`) and caps apply, items stamped more
-    /// than [`MAX_FUTURE_MS`] after `now` are dropped, coin symbols are
-    /// interned. Publishes no stream events. Meant for startup before the
-    /// feeds run, and safe later: keyed stores keep live entries on conflict
-    /// (flow buckets and bars add up), rings merge in time order. Importing
-    /// the same state twice duplicates ring items and doubles flow sums.
-    ///
-    /// Rankings replace the current ones only when newer (or none are set),
-    /// keep at most [`MAX_IMPORT_RANKED`] smart and dumb wallets each, and
-    /// then retag the registry like [`Store::set_smart_rankings`]. Poly
-    /// leaders (at most [`MAX_IMPORT_POLY_LEADERS`]) are set only when none
-    /// are known. Wallets beyond the registry cap are not imported, pinned
-    /// ones included. Coin symbols are interned only for records kept.
-    /// Takes one lock at a time.
+    /// Merges through the bounded structures (retention at `now`, caps, items after `now + MAX_FUTURE_MS` dropped); no stream events; keyed stores keep live entries, rings merge in time order, so importing twice duplicates ring items and doubles flow sums.
     pub fn import_state(&self, state: StateV1, now: Millis) -> ImportReport {
         let max_time = now.saturating_add(MAX_FUTURE_MS);
         let mut report = ImportReport::default();
@@ -354,8 +318,7 @@ impl Store {
             mut poly_leaders,
         } = state;
         let intern = |c: &mut Coin| *c = self.intern(c);
-        // Expired, future and over-cap records are dropped before their coin
-        // symbols are interned, so they leave nothing behind.
+        // Dropped before interning so they leave nothing behind.
 
         let (n, s) = import_ring(&self.liquidations, liquidations, now, max_time, |l| {
             intern(&mut l.coin);
@@ -541,7 +504,6 @@ mod tests {
 
     const M: Millis = 60_000;
     const H: Millis = 60 * M;
-    /// A minute-aligned "now".
     const T: Millis = 1_700_000_040_000;
 
     fn addr(n: u8) -> Address {
@@ -747,7 +709,6 @@ mod tests {
         assert_eq!(report.skipped, 0);
         assert_eq!(report.liquidations, 10);
         assert!(report.last_hl_liquidation);
-        // Restored data answers queries like the original.
         assert_eq!(
             dst.flow.read().summary(crate::Window::H1, T, None),
             src.flow.read().summary(crate::Window::H1, T, None)
@@ -758,7 +719,6 @@ mod tests {
         );
         assert_eq!(dst.hlp.read().flips(10), src.hlp.read().flips(10));
         assert!(dst.whales.read().tags_of(&addr(1)).contains(Tags::SMART));
-        // Coins are interned on import.
         let liqs = dst.liquidations.read();
         let first = liqs.items().next().unwrap();
         assert!(std::sync::Arc::ptr_eq(&first.coin, &dst.intern("ETH")));
@@ -769,8 +729,7 @@ mod tests {
         let st = filled(cfg()).export_state();
         let n_liq = st.liquidations.len();
         let dst = Store::new(cfg());
-        // Three days later: 7-day liquidations, Polymarket and HLP history stay;
-        // 24-hour and 48-hour stores are empty.
+        // Three days later: 7-day stores stay, 24h and 48h stores are empty.
         let report = dst.import_state(st, T + 72 * H);
         assert_eq!(report.liquidations, n_liq);
         assert_eq!(dst.liquidations.read().len(), n_liq);
@@ -793,7 +752,6 @@ mod tests {
         assert!(dst.whale_trades.read().is_empty());
         assert!(dst.bars.read().coins().is_empty());
         assert!(report.skipped > 0);
-        // Eight days later the liquidations are gone too, including the newest HL one.
         let st = filled(cfg()).export_state();
         let late = Store::new(cfg());
         let report = late.import_state(st, T + 8 * 24 * H);
@@ -820,11 +778,9 @@ mod tests {
         assert_eq!(small.poly_trades.read().len(), 1);
         assert_eq!(small.near_liq.read().len(), 1);
         assert_eq!(small.position_changes.read().len(), 1);
-        // The newest items survive the cap.
         let newest = small.liquidations.read().items().last().unwrap().time;
         assert_eq!(newest, T - 50 * M + 4 * M + 3);
-        // The registry import keeps the cap; the imported rankings then tag
-        // their SMART and DUMB wallets, as a live ranking update would.
+        // The registry import keeps the cap; imported rankings then tag their wallets.
         let whales = small.whales.read();
         assert!(whales.tags_of(&addr(1)).contains(Tags::SMART));
         assert!(whales.tags_of(&addr(4)).contains(Tags::DUMB));
@@ -834,7 +790,6 @@ mod tests {
 
     #[test]
     fn oversized_or_expired_sections_are_capped_before_interning() {
-        // Expired and future records under coin names never seen live.
         let mut liquidations: Vec<Liquidation> = (0..50)
             .map(|i| {
                 let mut l = liquidation(Exchange::Binance, T - 30 * 24 * H);
@@ -865,7 +820,6 @@ mod tests {
                     }],
                 })
                 .collect(),
-            // Rankings and leaders far past any cap.
             smart_rankings: Some(SmartRankings {
                 smart: (0..3_000u32).map(stats_n).collect(),
                 dumb: (0..1_500u32).map(|i| stats_n(10_000 + i)).collect(),
@@ -916,7 +870,6 @@ mod tests {
         );
         assert!(early.liquidations.read().is_empty());
 
-        // Live data already present: rings merge in order, newer live rankings win.
         let live = Store::new(cfg());
         live.ingest_liquidation(liquidation(Exchange::Hyperliquid, T - M));
         live.set_smart_rankings(SmartRankings {

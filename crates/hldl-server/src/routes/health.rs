@@ -24,12 +24,9 @@ pub const OPENAPI_JSON: &str = include_str!("../../../../docs/openapi.json");
 /// `Cache-Control` of `/api/openapi.json`: it changes only with the binary.
 pub const OPENAPI_CACHE_CONTROL: &str = "public, max-age=3600";
 
-/// The document gzipped once, and the strong ETags of both encodings.
 struct OpenApi {
     gzip: Bytes,
-    /// `"<sha256 of the JSON, 32 hex>"`.
     etag: HeaderValue,
-    /// `"<same>-gzip"`: a different encoding is a different representation.
     etag_gzip: HeaderValue,
 }
 
@@ -39,7 +36,6 @@ fn openapi_doc() -> &'static OpenApi {
         let hash = Sha256::digest(OPENAPI_JSON.as_bytes());
         let hex = hex::encode(&hash[..16]);
         let mut gz = GzEncoder::new(Vec::new(), Compression::best());
-        // Writing to a Vec cannot fail.
         let gzip = gz
             .write_all(OPENAPI_JSON.as_bytes())
             .and_then(|()| gz.finish())
@@ -89,10 +85,7 @@ fn not_modified(headers: &HeaderMap, etag: &HeaderValue) -> bool {
         .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t).as_bytes() == want)
 }
 
-/// `GET /api/openapi.json` (public): the OpenAPI description. Gzipped once
-/// and served as is to clients that accept gzip; strong `ETag`, `304` on a
-/// matching `If-None-Match`, cacheable for an hour. The global compression
-/// layer leaves it alone ([`SkipCompression`]).
+/// `GET /api/openapi.json` (public): the OpenAPI description.
 pub async fn openapi(headers: HeaderMap) -> Response {
     let doc = openapi_doc();
     let gzip = accepts_gzip(&headers) && !doc.gzip.is_empty();
@@ -128,9 +121,7 @@ pub async fn openapi(headers: HeaderMap) -> Response {
 /// Default silence limit for feeds not listed in [`silent_after_ms`].
 pub const SILENT_AFTER_MS: Millis = 60_000;
 
-/// How long a feed may go without a message before it counts as silent,
-/// sized to its cadence. `None`: silence is normal (liquidation streams in a
-/// quiet market), so only the connection state counts.
+/// How long a feed may go without a message before it counts as silent, sized to its cadence.
 #[must_use]
 pub fn silent_after_ms(feed: &str) -> Option<Millis> {
     const MIN: Millis = 60_000;
@@ -146,8 +137,7 @@ pub fn silent_after_ms(feed: &str) -> Option<Millis> {
     }
 }
 
-/// Feed health without `last_error`: this endpoint is public and upstream
-/// error text stays in the server logs.
+/// Feed health without `last_error`: this endpoint is public and upstream error text stays in the server logs.
 #[derive(Clone, Debug, Serialize)]
 pub struct PublicFeed {
     pub name: &'static str,
@@ -171,8 +161,6 @@ impl From<FeedHealth> for PublicFeed {
     }
 }
 
-/// Connected and heard from within the feed's silence limit. A feed that has
-/// never delivered a message gets that limit as grace after startup.
 #[must_use]
 pub fn feed_is_healthy(f: &PublicFeed, now: Millis, started: Millis) -> bool {
     let last = f.last_message.unwrap_or(started);
@@ -212,11 +200,8 @@ pub async fn health(State(s): State<AppState>) -> Response {
     .into_response()
 }
 
-/// State snapshot counters on `/api/status.json`.
 #[derive(Debug, Serialize)]
 pub struct Persistence {
-    /// True when `HLDL_DATA_DIR` is set and snapshots run (false when the
-    /// state file could not be read at startup; `last_error` says so).
     pub enabled: bool,
     #[serde(flatten)]
     pub report: PersistReport,
@@ -245,7 +230,6 @@ struct Status {
     status: &'static str,
     version: &'static str,
     uptime_secs: i64,
-    /// Includes the sanitized `last_error` of each feed.
     feeds: Vec<FeedHealth>,
     hl_budget_remaining: u32,
     hl_budget_per_min: u32,

@@ -6,14 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AccountSnapshot, Address, Coin, Millis, Position, Side};
 
-/// Why a wallet is tracked. Serializes as a list of names.
+/// Why a wallet is tracked; serializes as a list of names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Tags(u8);
 
 impl Tags {
-    /// Discovered from whale-sized trades.
     pub const WHALE: Self = Self(1);
-    /// Configured watchlist.
     pub const WATCHLIST: Self = Self(1 << 1);
     /// Top of the leaderboard by 30-day PnL.
     pub const SMART: Self = Self(1 << 2);
@@ -44,7 +42,6 @@ impl Tags {
     pub const fn without(self, other: Self) -> Self {
         Self(self.0 & !other.0)
     }
-    /// Names in a fixed order: whale, watchlist, smart, dumb, hlp, liquidator.
     #[must_use]
     pub fn names(self) -> Vec<&'static str> {
         const NAMED: [(Tags, &str); 6] = [
@@ -87,13 +84,12 @@ impl<'de> Deserialize<'de> for Tags {
     }
 }
 
-/// What we know about a discovered whale wallet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WhaleInfo {
     pub address: Address,
     pub first_seen: Millis,
     pub last_seen: Millis,
-    /// Sum of notional of whale-sized trades observed for this wallet.
+    /// USD sum over observed whale-sized trades.
     pub volume_usd: f64,
     pub trades: u64,
     /// True when `tags` intersects [`Tags::PINNING`]; pinned wallets are never evicted.
@@ -102,8 +98,7 @@ pub struct WhaleInfo {
     pub last_polled: Option<Millis>,
 }
 
-/// Bounded set of whale wallets. When full, inserting evicts the unpinned
-/// wallet with the lowest `volume_usd` (ties: oldest `last_seen`).
+/// When full, inserting evicts the unpinned wallet with the lowest `volume_usd` (ties: oldest `last_seen`).
 #[derive(Debug)]
 pub struct WhaleRegistry {
     max: usize,
@@ -118,7 +113,6 @@ impl WhaleRegistry {
             wallets: HashMap::new(),
         }
     }
-    /// Record a whale-sized trade by `addr`.
     pub fn observe(&mut self, addr: Address, notional: f64, time: Millis) {
         let notional = if notional.is_finite() { notional } else { 0.0 };
         if let Some(w) = self.wallets.get_mut(&addr) {
@@ -148,15 +142,10 @@ impl WhaleRegistry {
             },
         );
     }
-    /// Add a pinned watchlist wallet (same as `tag(addr, Tags::WATCHLIST, now)`).
     pub fn pin(&mut self, addr: Address, now: Millis) {
         self.tag(addr, Tags::WATCHLIST, now);
     }
-    /// Add `tags` to a wallet, inserting it if absent; keeps `pinned` in step
-    /// with [`Tags::PINNING`]. Pinned inserts may exceed `max`.
-    ///
-    /// An unpinned insert into a full registry evicts like [`Self::observe`]
-    /// and is dropped when nothing can be evicted.
+    /// Pinned inserts may exceed `max`; an unpinned insert into a full registry evicts like [`Self::observe`] or is dropped.
     pub fn tag(&mut self, addr: Address, tags: Tags, now: Millis) {
         if let Some(w) = self.wallets.get_mut(&addr) {
             w.tags = w.tags.union(tags);
@@ -184,9 +173,7 @@ impl WhaleRegistry {
             },
         );
     }
-    /// Make `tag` (one flag) apply to exactly `addrs`: add it to each of them
-    /// and remove it from every other wallet. A wallet left with no tags at all
-    /// and no observed trades is removed.
+    /// Makes `tag` apply to exactly `addrs`; wallets left with no tags and no trades are removed.
     pub fn retag(&mut self, tag: Tags, addrs: &[Address], now: Millis) {
         for addr in addrs {
             self.tag(*addr, tag, now);
@@ -218,9 +205,7 @@ impl WhaleRegistry {
             })
             .map(|w| w.address)
     }
-    /// Up to `n` wallets due for a position refresh: never polled first, then
-    /// those whose `last_polled <= now - min_interval_ms`, ordered by
-    /// pinned first, then `volume_usd` descending.
+    /// Never-polled first, then `last_polled <= now - min_interval_ms`; pinned first, then `volume_usd` descending; at most `n`.
     #[must_use]
     pub fn due_for_poll(&self, n: usize, now: Millis, min_interval_ms: Millis) -> Vec<Address> {
         let cutoff = now.saturating_sub(min_interval_ms);
@@ -244,7 +229,7 @@ impl WhaleRegistry {
             w.last_polled = Some(now);
         }
     }
-    /// All wallets sorted by `volume_usd` descending.
+    /// Sorted by `volume_usd` descending.
     #[must_use]
     pub fn list(&self) -> Vec<WhaleInfo> {
         let mut all: Vec<WhaleInfo> = self.wallets.values().cloned().collect();
@@ -255,16 +240,7 @@ impl WhaleRegistry {
         });
         all
     }
-    /// Merge persisted wallets. Pinned wallets go first, then the rest by
-    /// `volume_usd` descending. New wallets respect `max`: a pinned one evicts
-    /// the current eviction victim (an unpinned wallet) and is skipped when
-    /// there is none; an unpinned one evicts it only when it has more volume.
-    /// The live registry may still exceed `max` through configured watchlist
-    /// pins and new rankings, never through an import. `WATCHLIST` is
-    /// dropped from persisted tags (the configured watchlist is the source) and
-    /// `pinned` is recomputed from the tags. A wallet already present is merged:
-    /// volumes and trade counts add up, seen times widen, tags unite. Wallets
-    /// left with no tags and no trades are skipped. Returns `(imported, skipped)`.
+    /// Pinned first, then by volume; at `max` a pinned wallet evicts an unpinned one, an unpinned one only with more volume; `WATCHLIST` is dropped and `pinned` recomputed; present wallets merge; tagless, tradeless wallets are skipped; returns `(imported, skipped)`.
     pub fn import(&mut self, wallets: Vec<WhaleInfo>) -> (usize, usize) {
         let mut wallets: Vec<WhaleInfo> = wallets
             .into_iter()
@@ -285,8 +261,7 @@ impl WhaleRegistry {
                 .then_with(|| a.address.cmp(&b.address))
         });
         let (mut imported, mut skipped) = (0, 0);
-        // Set once an eviction finds no victim: later wallets of the same kind
-        // (sorted after it) cannot find one either, so the O(n) search is skipped.
+        // Once an eviction finds no victim, later wallets of the same kind cannot find one either.
         let (mut no_room_pinned, mut no_room_unpinned) = (false, false);
         for w in wallets {
             if w.tags == Tags::empty() && w.trades == 0 {
@@ -344,13 +319,11 @@ impl WhaleRegistry {
     }
 }
 
-/// Latest account snapshot per tracked wallet.
 #[derive(Debug, Default)]
 pub struct PositionBook {
     accounts: HashMap<Address, AccountSnapshot>,
 }
 
-/// Kind of change between two snapshots of one wallet's position in one coin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
@@ -358,25 +331,22 @@ pub enum ChangeKind {
     Increased,
     Reduced,
     Closed,
-    /// Long to short or short to long between snapshots.
     Flipped,
 }
 
-/// A tracked wallet changed a position between two polls.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PositionChange {
     pub address: Address,
     pub coin: Coin,
     pub kind: ChangeKind,
-    /// Signed size before (positive long, negative short; 0 when opened).
+    /// Signed: positive long, negative short; `0` when opened.
     pub size_before: f64,
-    /// Signed size after (0 when closed).
+    /// Signed; `0` when closed.
     pub size_after: f64,
     /// USD value of `|size_after - size_before|` at `px`.
     pub delta_usd: f64,
     /// Mark (or entry, if no mark) price of the newer snapshot, or of the older one when closed.
     pub px: f64,
-    /// Liquidation price after the change, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liquidation_px: Option<f64>,
     pub time: Millis,
@@ -388,7 +358,6 @@ impl crate::Timestamped for PositionChange {
     }
 }
 
-/// One-minute snapshot of a position close to liquidation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NearLiqSnapshot {
     pub time: Millis,
@@ -409,14 +378,13 @@ impl crate::Timestamped for NearLiqSnapshot {
     }
 }
 
-/// Tracked liquidation prices of one coin grouped into a price band.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiqLevel {
     pub price_low: f64,
     pub price_high: f64,
-    /// Notional of long positions liquidated inside this band (below the mark).
+    /// USD, long positions.
     pub long_usd: f64,
-    /// Notional of short positions liquidated inside this band (above the mark).
+    /// USD, short positions.
     pub short_usd: f64,
     pub positions: u32,
 }
@@ -446,7 +414,6 @@ fn position_px(p: &Position) -> f64 {
         .unwrap_or(p.entry_px)
 }
 
-/// Per-coin changes from `old` to `new`, ordered by coin.
 fn diff_positions(old: &AccountSnapshot, new: &AccountSnapshot) -> Vec<PositionChange> {
     let before = signed_by_coin(old);
     let after = signed_by_coin(new);
@@ -494,10 +461,7 @@ impl PositionBook {
     pub fn new() -> Self {
         Self::default()
     }
-    /// Replace the wallet's snapshot and return what changed per coin compared
-    /// with the previous snapshot (none for a wallet seen for the first time).
-    /// Size changes below 0.1 % of the larger size are ignored. A snapshot with
-    /// no positions removes the wallet (its positions are reported closed).
+    /// Per-coin changes against the previous snapshot (none on first sight); changes below 0.1 % of the larger size are ignored; a snapshot with no positions removes the wallet.
     pub fn upsert(&mut self, snapshot: AccountSnapshot) -> Vec<PositionChange> {
         let addr = snapshot.address;
         let changes = match self.accounts.get(&addr) {
@@ -511,15 +475,8 @@ impl PositionBook {
         }
         changes
     }
-    /// Price bands of `band_pct` percent of `mark_px` (e.g. 0.5) covering
-    /// `mark_px * (1 ± range_pct / 100)`, ordered by price ascending, with the
-    /// notional of tracked positions whose liquidation price falls in each band.
-    /// Empty bands are omitted. Invalid inputs → empty.
+    /// Bands of `band_pct` percent of `mark_px` across `mark_px * (1 ± range_pct / 100)`, price ascending, empty bands omitted; longs add to `long_usd`, shorts to `short_usd`; empty for invalid inputs or more than 2,000 bands.
     #[must_use]
-    ///
-    /// Longs add to `long_usd` and shorts to `short_usd` whatever side of the
-    /// mark their liquidation price sits on. Needs finite positive inputs,
-    /// `band_pct <= range_pct` and at most 2,000 bands.
     pub fn liquidation_levels(
         &self,
         coin: &str,
@@ -569,12 +526,8 @@ impl PositionBook {
         }
         acc.into_values().collect()
     }
-    /// Positions with `distance_to_liq_pct() <= max_pct` and notional >= `min_notional`,
-    /// as snapshots stamped `now`.
+    /// Positions with `distance_to_liq_pct() <= max_pct` and notional >= `min_notional`, stamped `now`, sorted by address then coin; skips those without mark or liquidation price.
     #[must_use]
-    ///
-    /// Positions without a mark or liquidation price are skipped. Sorted by
-    /// address, then coin.
     pub fn near_liq_snapshots(
         &self,
         now: Millis,
@@ -609,8 +562,7 @@ impl PositionBook {
     pub fn account(&self, addr: &Address) -> Option<&AccountSnapshot> {
         self.accounts.get(addr)
     }
-    /// Largest `n` positions by notional for `side`, optionally one coin
-    /// (case-sensitive exact match).
+    /// Largest `n` for `side` by notional, optionally one coin (case-sensitive).
     #[must_use]
     pub fn top(&self, coin: Option<&str>, side: Side, n: usize) -> Vec<Position> {
         let mut found: Vec<&Position> = self
@@ -640,7 +592,7 @@ impl PositionBook {
         });
         found.into_iter().take(n).map(|(_, p)| p.clone()).collect()
     }
-    /// Distinct coins with at least one tracked position, sorted.
+    /// Distinct coins, sorted.
     #[must_use]
     pub fn coins(&self) -> Vec<crate::Coin> {
         let mut coins: Vec<crate::Coin> = self.all_positions().map(|p| p.coin.clone()).collect();
@@ -722,8 +674,7 @@ mod tests {
         src.mark_polled(addr(1), 42);
         let exported = src.list();
 
-        // Max 2: the SMART wallet stays pinned; WATCHLIST is dropped (config re-pins it), so
-        // addr(6) has no tags left. One slot remains for the largest unpinned wallet.
+        // Max 2: SMART stays pinned, WATCHLIST is dropped, leaving one slot for the largest unpinned wallet.
         let mut dst = WhaleRegistry::new(2);
         let (imported, skipped) = dst.import(exported.clone());
         assert!(dst.contains(&addr(5)), "pinned wallet kept");
@@ -744,7 +695,6 @@ mod tests {
             Some(42)
         );
 
-        // Large enough: everything but the watchlist-only wallet round-trips.
         let mut all = WhaleRegistry::new(10);
         all.import(exported.clone());
         let mut expected: Vec<WhaleInfo> = exported
@@ -778,7 +728,6 @@ mod tests {
         );
         assert_eq!(live.len(), 2);
 
-        // A registry already full of pinned wallets takes no more pinned ones.
         let mut full = WhaleRegistry::new(1);
         full.pin(addr(20), 1);
         let many: Vec<WhaleInfo> = (30..130u8)
@@ -1099,7 +1048,6 @@ mod tests {
                 .unwrap()
                 .pinned
         );
-        // Move the tag: wallet 1 loses it and unpins; wallet 3 (no trades) disappears.
         r.retag(Tags::SMART, &[addr(2)], 60);
         let w1 = r.list().into_iter().find(|w| w.address == addr(1)).unwrap();
         assert!(!w1.pinned && w1.tags == Tags::WHALE);
@@ -1120,7 +1068,6 @@ mod tests {
         assert!(w1.pinned, "watchlist still pins");
         assert!(!r.contains(&addr(2)), "no tags and no trades: removed");
         assert!(r.contains(&addr(4)));
-        // A wallet with trades but no tags is kept.
         let mut r = WhaleRegistry::new(10);
         r.observe(addr(5), 1.0, 0);
         r.tag(addr(5), Tags::SMART, 0);
@@ -1129,8 +1076,6 @@ mod tests {
         assert!(r.contains(&addr(5)), "trades > 0 keeps it");
         assert_eq!(r.tags_of(&addr(5)), Tags::empty());
     }
-
-    // ---- upsert change detection ----
 
     fn sized(owner: u8, coin: &str, side: Side, size: f64, mark: Option<f64>) -> Position {
         let mut p = pos(owner, coin, side, size * 10.0, 10.0, 5.0);
@@ -1175,7 +1120,6 @@ mod tests {
             1,
             vec![sized(1, "ETH", Side::Long, 1.0, Some(10.0))],
         ));
-        // BTC opens (ETH unchanged).
         let ch = b.upsert(snap(
             1,
             2,
@@ -1195,7 +1139,6 @@ mod tests {
         );
         assert_eq!(&*c.coin, "BTC");
 
-        // ETH increased, BTC reduced in one snapshot: ordered by coin.
         let ch = b.upsert(snap(
             1,
             3,
@@ -1211,7 +1154,6 @@ mod tests {
         assert_eq!((&*ch[1].coin, ch[1].kind), ("ETH", ChangeKind::Increased));
         assert!((ch[1].delta_usd - 2.0 * 12.0).abs() < 1e-9);
 
-        // BTC flips short -> long, ETH closes.
         let ch = b.upsert(snap(
             1,
             4,
@@ -1260,7 +1202,6 @@ mod tests {
         assert_eq!(up(1_002.0).unwrap().kind, ChangeKind::Increased);
         assert!(up(999.5).is_none());
         assert_eq!(up(990.0).unwrap().kind, ChangeKind::Reduced);
-        // Tiny flips are still flips.
         let c = one_change(
             sized(1, "BTC", Side::Long, 0.0005, Some(1.0)),
             sized(1, "BTC", Side::Short, 0.0005, Some(1.0)),
@@ -1291,16 +1232,14 @@ mod tests {
         assert!(b.upsert(snap(77, 600, vec![])).is_empty(), "never seen");
     }
 
-    // ---- liquidation levels ----
-
     fn liq_book() -> PositionBook {
         let mut b = PositionBook::new();
-        let mut a = pos(1, "BTC", Side::Long, 1_000.0, 100.0, 95.2); // band [95, 95.5)
+        let mut a = pos(1, "BTC", Side::Long, 1_000.0, 100.0, 95.2);
         a.size = 10.0;
         let c = pos(2, "BTC", Side::Long, 500.0, 100.0, 95.4);
         let d = pos(3, "BTC", Side::Short, 300.0, 100.0, 104.9);
         let e = pos(4, "BTC", Side::Short, 200.0, 100.0, 90.0); // short liq below mark still counts
-        let out = pos(5, "BTC", Side::Long, 9_000.0, 100.0, 50.0); // outside the range
+        let out = pos(5, "BTC", Side::Long, 9_000.0, 100.0, 50.0);
         let other = pos(6, "ETH", Side::Long, 9_000.0, 100.0, 95.2);
         let mut none = pos(7, "BTC", Side::Long, 9_000.0, 100.0, 95.2);
         none.liquidation_px = None;
@@ -1326,7 +1265,6 @@ mod tests {
         let b = liq_book();
         let levels = b.liquidation_levels("BTC", 100.0, 0.5, 10.0);
         assert_eq!(levels.len(), 3);
-        // Prices ascending; empty bands omitted.
         assert!(levels.windows(2).all(|w| w[0].price_low < w[1].price_low));
         let l0 = &levels[0];
         assert!((l0.price_low - 90.0).abs() < 1e-9 && (l0.price_high - 90.5).abs() < 1e-9);
@@ -1394,8 +1332,6 @@ mod tests {
         assert!(!b.liquidation_levels("BTC", 100.0, 10.0, 150.0).is_empty());
     }
 
-    // ---- near-liq snapshots ----
-
     #[test]
     fn near_liq_snapshots_filter_and_stamp() {
         let mut b = PositionBook::new();
@@ -1407,22 +1343,22 @@ mod tests {
             2,
             0,
             vec![
-                pos(2, "ETH", Side::Short, 5_000.0, 100.0, 104.0), // 4 %
-                pos(2, "BTC", Side::Long, 50.0, 100.0, 99.0),      // too small
+                pos(2, "ETH", Side::Short, 5_000.0, 100.0, 104.0),
+                pos(2, "BTC", Side::Long, 50.0, 100.0, 99.0),
             ],
         ));
         b.upsert(snap(
             1,
             0,
             vec![pos(1, "BTC", Side::Long, 5_000.0, 100.0, 98.0)],
-        )); // 2 %
+        ));
         b.upsert(snap(3, 0, vec![no_mark]));
         b.upsert(snap(4, 0, vec![no_liq]));
         b.upsert(snap(
             5,
             0,
             vec![pos(5, "BTC", Side::Long, 5_000.0, 100.0, 80.0)],
-        )); // 20 %
+        ));
         let got = b.near_liq_snapshots(1_234, 5.0, 1_000.0);
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].address, &*got[0].coin), (addr(1), "BTC"));
@@ -1433,7 +1369,6 @@ mod tests {
         assert!((got[0].liquidation_px - 98.0).abs() < 1e-9);
         assert_eq!(got[1].side, Side::Short);
         assert!((got[1].notional - 5_000.0).abs() < 1e-9);
-        // Inclusive thresholds.
         assert_eq!(b.near_liq_snapshots(0, 2.0, 5_000.0).len(), 1);
         assert_eq!(b.near_liq_snapshots(0, 20.0, 0.0).len(), 4);
         assert!(b.near_liq_snapshots(0, f64::NAN, 0.0).is_empty());

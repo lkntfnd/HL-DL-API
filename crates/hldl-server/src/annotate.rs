@@ -1,26 +1,18 @@
 //! Operator labels and registry tags attached to wallet addresses.
-//!
-//! Views look up every address they list once, while the view is built
-//! (and cached), never per request afterwards. Lookups take one store lock
-//! at a time.
 
 use std::{collections::HashMap, sync::Arc};
 
 use hldl_core::{Address, Liquidation, Store, Tags, Trade};
 use serde::Serialize;
 
-/// Label and tags of one wallet.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct WalletMeta {
-    /// Operator label from `HLDL_LABELS_FILE`, `null` when none.
     pub label: Option<Arc<str>>,
-    /// Why the wallet is tracked (`whale`, `watchlist`, `smart`, ...); empty when untracked.
     pub tags: Tags,
 }
 
 pub type MetaMap = HashMap<Address, WalletMeta>;
 
-/// Labels and tags of `addrs`.
 pub fn wallet_meta<I: IntoIterator<Item = Address>>(store: &Store, addrs: I) -> MetaMap {
     let mut out: MetaMap = addrs
         .into_iter()
@@ -46,7 +38,6 @@ pub fn wallet_meta<I: IntoIterator<Item = Address>>(store: &Store, addrs: I) -> 
     out
 }
 
-/// An item with the label and tags of its wallet.
 #[derive(Clone, Debug, Serialize)]
 pub struct Labeled<T> {
     #[serde(flatten)]
@@ -67,7 +58,6 @@ impl<T> Labeled<T> {
     }
 }
 
-/// Attaches label and tags to every item, keeping order.
 pub fn label_all<T>(store: &Store, items: Vec<T>, addr: impl Fn(&T) -> Address) -> Vec<Labeled<T>> {
     let meta = wallet_meta(store, items.iter().map(&addr));
     items
@@ -79,8 +69,6 @@ pub fn label_all<T>(store: &Store, items: Vec<T>, addr: impl Fn(&T) -> Address) 
         .collect()
 }
 
-/// A trade with the label and tags of each known counterparty. The extra
-/// fields are present only when the counterparty address is.
 #[derive(Clone, Debug, Serialize)]
 pub struct TradeOut {
     #[serde(flatten)]
@@ -95,7 +83,6 @@ pub struct TradeOut {
     pub seller_tags: Option<Tags>,
 }
 
-/// Annotates trades with the label and tags of buyer and seller.
 #[must_use]
 pub fn label_trades(store: &Store, trades: Vec<Trade>) -> Vec<TradeOut> {
     let meta = wallet_meta(
@@ -121,8 +108,6 @@ pub fn label_trades(store: &Store, trades: Vec<Trade>) -> Vec<TradeOut> {
         .collect()
 }
 
-/// Liquidations of one scope, window and coin, newest first, with the
-/// label and tags of every liquidated wallet that is known.
 #[derive(Debug, Default)]
 pub struct LiqSnapshot {
     pub items: Vec<Liquidation>,
@@ -136,7 +121,6 @@ impl LiqSnapshot {
         Self { items, meta }
     }
 
-    /// The serializable form of one liquidation of this snapshot.
     #[must_use]
     pub fn out<'a>(&'a self, l: &'a Liquidation) -> LiqOut<'a> {
         LiqOut {
@@ -151,7 +135,6 @@ static NO_META: WalletMeta = WalletMeta {
     tags: Tags::empty(),
 };
 
-/// A liquidation; `label` and `tags` are present when `user` is.
 #[derive(Debug, Serialize)]
 pub struct LiqOut<'a> {
     #[serde(flatten)]

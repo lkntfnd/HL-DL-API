@@ -20,16 +20,13 @@ use crate::{
     validate::{self, ApiPath, ApiQuery},
 };
 
-/// Market data for one coin.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PriceRow {
     pub dex: Option<Arc<str>>,
     pub mid: Option<f64>,
     pub mark: Option<f64>,
     pub oracle: Option<f64>,
-    /// Hourly funding rate as a fraction.
     pub funding: Option<f64>,
-    /// In coin units.
     pub open_interest: Option<f64>,
     pub open_interest_usd: Option<f64>,
     pub volume_24h_usd: Option<f64>,
@@ -54,7 +51,6 @@ impl PriceRow {
     }
 }
 
-/// Every coin known to the store (mids and contexts), sorted.
 fn price_table(store: &Store, filter: impl Fn(&str) -> bool) -> BTreeMap<Coin, PriceRow> {
     let mut rows: BTreeMap<Coin, PriceRow> = BTreeMap::new();
     {
@@ -97,7 +93,6 @@ async fn price_view(state: &AppState, key: &'static str, hip3_only: bool) -> Api
     Ok(json_response(body))
 }
 
-/// `GET /api/prices`.
 pub async fn prices(State(s): State<AppState>) -> ApiResult<Response> {
     price_view(&s, "prices", false).await
 }
@@ -115,7 +110,6 @@ struct OnePrice {
     updated_at: Millis,
 }
 
-/// `GET /api/price/{coin}`.
 pub async fn price(
     State(s): State<AppState>,
     ApiPath(coin): ApiPath<String>,
@@ -141,7 +135,6 @@ struct Hip3Meta {
     total_symbols: usize,
     dexes: Vec<Arc<str>>,
     dex_summary: Ordered<Arc<str>, usize>,
-    /// Sorted by coin.
     symbols: Vec<AssetCtx>,
     updated: Millis,
 }
@@ -208,8 +201,7 @@ pub struct CandleQuery {
     end_time: Option<i64>,
 }
 
-/// `GET /api/candles/{coin}?interval=1h&start_time=&end_time=`: upstream
-/// `candleSnapshot`, cached 10 s. Defaults to the last 24 h; at most 5000 candles.
+/// `GET /api/candles/{coin}?interval=1h&start_time=&end_time=`: upstream `candleSnapshot`, cached 10 s.
 pub async fn candles(
     State(s): State<AppState>,
     Extension(id): Extension<Identity>,
@@ -244,7 +236,6 @@ pub async fn candles(
     Ok(json_response(body))
 }
 
-/// Cache key of a candle request; `start`/`end` are already interval-aligned.
 #[must_use]
 pub fn candle_key(coin: &str, interval: &str, start: Millis, end: Millis) -> String {
     format!("candles|{coin}|{interval}|{start}|{end}")

@@ -1,18 +1,10 @@
 //! Centralised-exchange liquidation streams.
-//!
-//! Coin rule for every venue: only linear contracts quoted and settled in
-//! USDT or USDC are kept, and the coin is the base asset as the venue names
-//! it (`BTCUSDT` -> `BTC`, `BTC-USDT-SWAP` -> `BTC`, `1000PEPEUSDT` ->
-//! `1000PEPE`). Inverse (coin-margined) and dated contracts are skipped.
-//! `side` is the side of the liquidated position; notional is in USD
-//! (USDT/USDC counted at par).
 
 pub(crate) mod binance;
 pub(crate) mod bybit;
 pub(crate) mod okx;
 
-/// Base asset of a USDT/USDC-quoted perpetual symbol without separators,
-/// e.g. `BTCUSDT`. Dated contracts (`BTCUSDT_250328`) are rejected.
+/// Dated contracts (`BTCUSDT_250328`) are rejected.
 pub(crate) fn base_from_concat_symbol(symbol: &str) -> Option<&str> {
     if symbol.contains('_') || symbol.contains('-') {
         return None;
@@ -23,7 +15,6 @@ pub(crate) fn base_from_concat_symbol(symbol: &str) -> Option<&str> {
     (!base.is_empty() && base.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(base)
 }
 
-/// Base asset of an OKX USDT/USDC swap id, e.g. `BTC-USDT-SWAP`.
 pub(crate) fn base_from_okx_inst(inst_id: &str) -> Option<&str> {
     let mut parts = inst_id.split('-');
     let (base, quote, kind) = (parts.next()?, parts.next()?, parts.next()?);

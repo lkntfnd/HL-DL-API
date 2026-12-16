@@ -11,7 +11,6 @@ use std::process::ExitCode;
 use clap::Parser as _;
 
 fn main() -> ExitCode {
-    // A `.env` file next to the working directory fills HLDL_URL and HLDL_KEY.
     let _ = dotenvy::dotenv();
     let cli = cli::Cli::parse();
     let runtime = match tokio::runtime::Builder::new_multi_thread()

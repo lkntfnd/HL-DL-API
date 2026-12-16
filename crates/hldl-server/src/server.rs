@@ -1,18 +1,4 @@
 //! TCP accept loop with connection limits and timeouts.
-//!
-//! `axum::serve` has no timer, so a client could hold a connection open
-//! forever by sending headers slowly or by idling. This loop serves each
-//! connection with hyper-util and enforces:
-//!
-//! - HTTP/1 header read timeout of 10 s. hyper restarts it whenever the
-//!   connection waits for the next request, so it is also the keep-alive
-//!   idle limit.
-//! - HTTP/2 keep-alive pings every 20 s; a peer that does not answer within
-//!   10 s is dropped.
-//! - At most `max_connections` open connections; further ones are closed
-//!   as soon as they are accepted.
-//! - Graceful shutdown: stop accepting, let in-flight requests finish for up
-//!   to [`DRAIN_TIMEOUT`], then close what is left.
 
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 
@@ -45,8 +31,6 @@ fn builder() -> auto::Builder<TokioExecutor> {
     b
 }
 
-/// Serves `app` on `listener` until `shutdown` resolves, then drains.
-/// Each request carries `ConnectInfo<SocketAddr>` with the TCP peer.
 pub async fn serve(
     listener: TcpListener,
     app: Router,
@@ -64,7 +48,6 @@ pub async fn serve(
             accepted = listener.accept() => match accepted {
                 Ok(conn) => conn,
                 Err(e) => {
-                    // Usually out of file descriptors; back off briefly.
                     tracing::warn!(error = %e, "accept failed");
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;

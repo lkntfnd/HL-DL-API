@@ -1,16 +1,5 @@
 //! Cross-venue predicted funding from Hyperliquid `predictedFundings`.
-//!
-//! Shape per <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals>
-//! ("Retrieve predicted funding rates for different venues", main dex only),
-//! checked live: a list of `[coin, [[venue, {fundingRate, nextFundingTime,
-//! fundingIntervalHours?}] | [venue, null], ...]]`. Live venues are
-//! `HlPerp` (interval 1 h), `BinPerp` and `BybitPerp` (1, 4 or 8 h). A venue
-//! entry is `null` when the coin is not listed there, and
-//! `fundingIntervalHours` is sometimes absent (live: `BinPerp` rows with rate
-//! 0); then the venue's standard interval is assumed (Hyperliquid 1 h,
-//! Binance and Bybit 8 h) and unknown venues are skipped.
-//!
-//! Polled every [`POLL_EVERY`] (weight 20) from the `market_ctx` budget.
+//! <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals>
 
 use std::{sync::Arc, time::Duration, time::Instant};
 
@@ -31,9 +20,7 @@ use crate::{
 pub(crate) const FEED: &str = "hyperliquid_funding";
 pub(crate) const POLL_EVERY: Duration = Duration::from_secs(60);
 const BUDGET_RETRY: Duration = Duration::from_secs(2);
-/// Most coins accepted from one response (235 live).
 const MAX_COINS: usize = 2_000;
-/// Most venues accepted per coin (3 live).
 const MAX_VENUES: usize = 16;
 const MAX_VENUE_LEN: usize = 32;
 const MAX_COIN_LEN: usize = 64;
@@ -48,9 +35,7 @@ struct RawVenue {
     funding_interval_hours: Option<Num>,
 }
 
-/// Our venue name for an upstream one: `HlPerp` -> `hyperliquid`,
-/// `BinPerp` -> `binance`, `BybitPerp` -> `bybit`, anything else lowercased
-/// (only ASCII letters, digits, `_` and `-`; otherwise `None`).
+/// `HlPerp`, `BinPerp`, `BybitPerp` become `hyperliquid`, `binance`, `bybit`; other names are lowercased (ASCII letters, digits, `_`, `-` only).
 pub(crate) fn venue_name(upstream: &str) -> Option<String> {
     let known = match upstream {
         "HlPerp" => Some("hyperliquid"),
@@ -69,7 +54,6 @@ pub(crate) fn venue_name(upstream: &str) -> Option<String> {
     ok.then(|| upstream.to_ascii_lowercase())
 }
 
-/// Standard funding interval of a venue when upstream omits it.
 fn default_interval_hours(venue: &str) -> Option<f64> {
     match venue {
         "hyperliquid" => Some(1.0),
@@ -104,10 +88,7 @@ fn venue(
     })
 }
 
-/// Parse `predictedFundings`. Returns one entry per coin with at least one
-/// usable venue, and the number of malformed records skipped (coins or
-/// venues; `null` venues mean "not listed there" and are not counted).
-/// `None` if the body is not a JSON array.
+/// Returns the entries and the count of malformed records; `null` venues mean not listed and are not counted.
 pub(crate) fn parse_predicted_fundings(
     body: &[u8],
     now: Millis,
@@ -128,7 +109,6 @@ pub(crate) fn parse_predicted_fundings(
         let mut vs: Vec<FundingVenue> = Vec::new();
         for v in venues.into_iter().take(MAX_VENUES) {
             let parsed = match serde_json::from_str::<(String, &RawValue)>(v.get()) {
-                // Not listed on that venue: normal, not malformed.
                 Ok((_, data)) if data.get() == "null" => continue,
                 Ok((name, data)) => venue(&name, data, intern),
                 Err(_) => None,
@@ -151,7 +131,6 @@ pub(crate) fn parse_predicted_fundings(
     Some((out, bad))
 }
 
-/// Poll predicted funding until shutdown.
 pub(crate) async fn run(
     store: Arc<Store>,
     info: Arc<InfoClient>,
@@ -205,9 +184,7 @@ mod tests {
     use super::*;
     use crate::parse::tests::plain_intern;
 
-    // Live sample, trimmed to four coins; "AI" has a null Bybit entry and a
-    // Binance entry without fundingIntervalHours. "BAD" and the junk venues
-    // are added.
+    // Live sample trimmed to four coins; coin "BAD" and junk venues are added.
     const LIVE: &str = r#"[
       ["0G",[["BinPerp",{"fundingRate":"0.00005","nextFundingTime":1797422400000,"fundingIntervalHours":4}],["HlPerp",{"fundingRate":"0.0000125","nextFundingTime":1797418800000,"fundingIntervalHours":1}],["BybitPerp",{"fundingRate":"0.00005","nextFundingTime":1797422400000,"fundingIntervalHours":4}]]],
       ["AAVE",[["BinPerp",{"fundingRate":"0.0000884","nextFundingTime":1797436800000,"fundingIntervalHours":8}],["HlPerp",{"fundingRate":"0.0000064423","nextFundingTime":1797418800000,"fundingIntervalHours":1}],["BybitPerp",{"fundingRate":"0.00002984","nextFundingTime":1797436800000,"fundingIntervalHours":8}]]],
@@ -237,17 +214,13 @@ mod tests {
         assert!((aave_bin.rate_hourly - 0.000_088_4 / 8.0).abs() < 1e-15);
         let hl = &items[1].venues[1];
         assert!((hl.rate_hourly - hl.rate).abs() < 1e-18);
-        // Missing interval: Binance standard 8 h; null Bybit entry skipped.
         let ai = &items[2];
         assert_eq!(ai.venues.len(), 2);
         assert!((ai.venues[0].interval_hours - 8.0).abs() < 1e-12);
-        // Unknown venue kept lowercased once; junk skipped.
         let new = &items[3];
         let names: Vec<&str> = new.venues.iter().map(|v| &*v.venue).collect();
         assert_eq!(names, ["okxperp"]);
         assert!((new.venues[0].rate_hourly - 0.000_012_5).abs() < 1e-15);
-        // NEW: Weird Venue, MysteryPerp (no interval), bad rate, zero
-        // interval; the object; the empty coin. Null venues are not counted.
         assert_eq!(bad, 6);
     }
 

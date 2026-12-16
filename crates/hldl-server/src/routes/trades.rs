@@ -24,13 +24,11 @@ use crate::{
     validate::{self, ApiQuery},
 };
 
-/// Size of `/api/trades.json`.
 pub const RECENT_TRADES: usize = 500;
 
 #[derive(Debug, Serialize)]
 struct TradeList<'a> {
     count: usize,
-    /// Newest first.
     data: &'a [TradeOut],
     updated: Millis,
 }
@@ -54,7 +52,6 @@ fn newest(ring: &RwLock<RingWindow<Trade>>, coin: Option<&str>, limit: usize) ->
     }
 }
 
-/// Largest `limit` on trade lists.
 pub const MAX_LIMIT: usize = 5_000;
 
 async fn trade_view(
@@ -66,7 +63,6 @@ async fn trade_view(
 ) -> ApiResult<Response> {
     let coin = validate::coin_opt(&state.store, q.coin.as_deref())?;
     let limit = validate::limit(q.limit, default_limit, MAX_LIMIT);
-    // One entry per ring and coin; `limit` is applied after the cache.
     let key = format!("{name}|{}", coin.as_deref().unwrap_or(""));
     let store = Arc::clone(&state.store);
     let all = get_or_fetch(&state.caches.trades, key, async move {
@@ -145,7 +141,6 @@ struct WalletOut {
 #[derive(Debug, Serialize)]
 struct WalletList {
     count: usize,
-    /// By `volume_usd`, descending.
     data: Vec<WalletOut>,
     updated: Millis,
 }
@@ -179,11 +174,8 @@ pub async fn whale_wallets(State(s): State<AppState>) -> ApiResult<Response> {
 
 /// Most buy-side trades `/api/buyers.json` considers (newest first).
 pub const MAX_BUYER_TRADES: usize = 50_000;
-/// Buyers listed in `by_buyer`.
 pub const TOP_BUYERS: usize = 50;
 
-/// Buy-side (taker buy) trades of the whale and large-trade stores, newest
-/// first, without duplicates, at most [`MAX_BUYER_TRADES`].
 #[must_use]
 pub fn buy_trades(store: &hldl_core::Store) -> Vec<Trade> {
     let mut out: Vec<Trade> = Vec::new();
@@ -225,19 +217,14 @@ struct Buyer {
 struct Buyers<'a> {
     min_usd: f64,
     coins: Option<Vec<Coin>>,
-    /// Matching trades (before `limit`).
     count: usize,
     total_usd: f64,
     truncated: bool,
-    /// By `buy_usd` descending, at most 50.
     by_buyer: Vec<Buyer>,
-    /// Newest first.
     data: Vec<&'a TradeOut>,
     updated: Millis,
 }
 
-/// `GET /api/buyers.json?min_usd=5000&coins=BTC,ETH&limit=200`: taker buys
-/// from the whale and large-trade stores, with the largest buyers.
 pub async fn buyers(
     State(s): State<AppState>,
     ApiQuery(q): ApiQuery<BuyersQuery>,
@@ -246,7 +233,6 @@ pub async fn buyers(
     let coins = validate::coin_list(&s.store, q.coins.as_deref(), validate::MAX_SYMBOLS)?;
     let limit = validate::limit(q.limit, 200, MAX_LIMIT);
     let store = Arc::clone(&s.store);
-    // One cached list; every parameter is applied after the cache.
     let all = get_or_fetch(&s.caches.trades, "buyers".to_owned(), async move {
         blocking(move || Arc::new(label_trades(&store, buy_trades(&store)))).await
     })

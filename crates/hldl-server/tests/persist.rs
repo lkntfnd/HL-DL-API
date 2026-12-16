@@ -1,4 +1,4 @@
-//! State snapshots: atomic write, restore, rejection of bad files, shutdown.
+//! State snapshots on disk, restored at startup and written periodically and at shutdown.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{
@@ -30,7 +30,6 @@ fn cfg(dir: &Path) -> PersistConfig {
     PersistConfig::new(dir)
 }
 
-/// A store with liquidations, trades, flow, bars, OI, whales and position changes from the last minutes.
 fn filled_store(tag: f64) -> Store {
     let s = Store::new(StoreConfig {
         whale_trade_usd: 1_000.0,
@@ -185,7 +184,6 @@ fn second_write_keeps_the_previous_file_as_prev() {
     ));
     assert_eq!(current.export_state(), second.export_state());
 
-    // Crash between the two renames: only `.prev` is left, and it is restored.
     fs::remove_file(cfg.state_path()).unwrap();
     let previous = fresh_store();
     match persist::restore(&previous, &cfg) {
@@ -204,7 +202,6 @@ fn bad_state_file_falls_back_to_prev() {
     persist::snapshot(&first, &cfg, &mut g).unwrap();
     persist::snapshot(&filled_store(2.0), &cfg, &mut g).unwrap();
 
-    // Corrupt main file: moved aside, `.prev` restored and reported.
     fs::write(cfg.state_path(), b"not gzip").unwrap();
     let s = fresh_store();
     match persist::restore(&s, &cfg) {
@@ -224,7 +221,6 @@ fn bad_state_file_falls_back_to_prev() {
     assert!(!cfg.state_path().exists());
     assert_eq!(s.export_state(), first.export_state());
 
-    // Rejected main file (newer version) also falls back.
     let dir = tempfile::tempdir().unwrap();
     let cfg2 = PersistConfig::new(dir.path());
     persist::snapshot(&first, &cfg2, &mut g).unwrap();
@@ -244,7 +240,6 @@ fn bad_state_file_falls_back_to_prev() {
     }
     assert_eq!(s.export_state(), first.export_state());
 
-    // Both bad: the main file's outcome, both moved aside, store empty.
     let dir = tempfile::tempdir().unwrap();
     let cfg3 = PersistConfig::new(dir.path());
     fs::write(cfg3.state_path(), b"junk").unwrap();
@@ -258,7 +253,6 @@ fn bad_state_file_falls_back_to_prev() {
     assert!(!cfg3.state_path().exists() && !cfg3.prev_path().exists());
     assert_empty(&s);
 
-    // A good main file never touches `.prev`.
     let dir = tempfile::tempdir().unwrap();
     let cfg4 = PersistConfig::new(dir.path());
     persist::snapshot(&first, &cfg4, &mut g).unwrap();
@@ -355,7 +349,6 @@ fn unknown_format_or_newer_version_is_rejected() {
         r#"{"format":"hldl-state","version":0,"state":{}}"#,
         r#"{"state":{},"format":"hldl-state","version":1}"#,
         r#"{"created":1}"#,
-        // A newer version whose state no longer parses as v1 is still "rejected", not "corrupt".
         r#"{"format":"hldl-state","version":7,"state":{"liquidations":{"columns":[]}}}"#,
     ];
     for json in cases {
@@ -366,7 +359,6 @@ fn unknown_format_or_newer_version_is_rejected() {
         expect_moved(&outcome, dir.path(), "rejected");
         assert_empty(&s);
     }
-    // Unknown fields are ignored and missing sections default.
     let dir = tempfile::tempdir().unwrap();
     let json =
         br#"{"format":"hldl-state","version":1,"created":5,"extra":[1],"state":{"future":true}}"#;
@@ -399,7 +391,6 @@ fn oversize_files_are_rejected() {
     expect_moved(&outcome, dir.path(), "rejected");
     assert_empty(&s);
 
-    // Exactly at the compressed limit is fine; the decompressed limit still applies.
     persist::snapshot(&filled_store(0.0), &base, &mut g).unwrap();
     let small_json = PersistConfig {
         max_compressed_bytes: size + 16,
@@ -417,7 +408,6 @@ fn oversize_files_are_rejected() {
     expect_moved(&outcome, dir.path(), "rejected");
     assert_empty(&s);
 
-    // A gzip bomb: a small file that inflates past the limit.
     let bomb = gzip(&vec![b' '; 4 << 20]);
     assert!(bomb.len() < 64 << 10);
     fs::write(base.state_path(), bomb).unwrap();
@@ -469,7 +459,6 @@ fn files_are_private_and_symlinked_directories_work() {
         persist::restore(&fresh_store(), &via_link),
         RestoreOutcome::Restored { .. }
     ));
-    // A symlink planted at the temporary path is not followed.
     let target = dir.path().join("elsewhere");
     fs::write(&target, b"keep").unwrap();
     std::os::unix::fs::symlink(&target, nested.join(format!("{STATE_FILE}.tmp"))).unwrap();
@@ -553,7 +542,6 @@ async fn periodic_snapshots_run_and_failures_are_counted() {
     handle.task.await.unwrap();
     assert_eq!(handle.status.failures(), 0);
 
-    // A directory that cannot be used: every attempt fails and is counted, the task still ends.
     let blocked = dir.path().join("blocked");
     fs::write(&blocked, b"x").unwrap();
     let (tx, rx) = watch::channel(false);
@@ -587,7 +575,6 @@ fn writer_replaces_only_a_state_file_it_read_or_wrote() {
     persist::snapshot(&filled_store(1.0), &cfg, &mut first).unwrap();
     let written = fs::read(cfg.state_path()).unwrap();
 
-    // A writer that expects an empty directory leaves the file alone.
     let err = persist::snapshot(&filled_store(2.0), &cfg, &mut WriteGuard::empty_dir())
         .expect_err("unknown state file is not rotated");
     assert!(!err.to_string().contains(&*dir.path().to_string_lossy()));
@@ -595,13 +582,11 @@ fn writer_replaces_only_a_state_file_it_read_or_wrote() {
     assert!(!cfg.prev_path().exists());
     assert!(!dir.path().join(format!("{STATE_FILE}.tmp")).exists());
 
-    // The same goes for a file replaced behind the writer's back.
     fs::write(cfg.state_path(), b"someone else's file").unwrap();
     assert!(persist::snapshot(&filled_store(3.0), &cfg, &mut first).is_err());
     assert_eq!(fs::read(cfg.state_path()).unwrap(), b"someone else's file");
     assert!(!cfg.prev_path().exists());
 
-    // A file read by restore may be rotated.
     let dir = tempfile::tempdir().unwrap();
     let cfg = PersistConfig::new(dir.path());
     persist::snapshot(&filled_store(1.0), &cfg, &mut WriteGuard::empty_dir()).unwrap();
@@ -625,7 +610,6 @@ async fn unreadable_state_file_is_never_replaced() {
     let original = fs::read(cfg.state_path()).unwrap();
     fs::set_permissions(cfg.state_path(), fs::Permissions::from_mode(0o000)).unwrap();
     if fs::File::open(cfg.state_path()).is_ok() {
-        // Running as root: mode 000 does not stop reads.
         fs::set_permissions(cfg.state_path(), fs::Permissions::from_mode(0o600)).unwrap();
         eprintln!("skipped: mode 000 file is readable (root)");
         return;
@@ -645,9 +629,7 @@ async fn unreadable_state_file_is_never_replaced() {
     let report = handle.status.report();
     assert!(!handle.status.is_enabled());
     assert_eq!(report.last_error.as_deref(), Some(persist::DISABLED_REASON));
-    // Several intervals and a shutdown pass without any write.
     tokio::time::sleep(Duration::from_millis(400)).await;
-    // The disabled persister holds no receiver, so the send may fail.
     let _ = tx.send(true);
     handle.task.await.unwrap();
     assert_eq!(handle.status.report().snapshots, 0);
@@ -669,7 +651,6 @@ async fn restore_that_did_not_complete_means_no_snapshots() {
     persist::snapshot(&filled_store(1.0), &cfg, &mut WriteGuard::empty_dir()).unwrap();
     let original = fs::read(cfg.state_path()).unwrap();
 
-    // The restore task panics, as main.rs would see it.
     let restored = tokio::task::spawn_blocking(|| -> RestoreOutcome {
         panic!("simulated restore failure");
     })
@@ -684,7 +665,6 @@ async fn restore_that_did_not_complete_means_no_snapshots() {
     );
     assert!(!handle.status.is_enabled());
     tokio::time::sleep(Duration::from_millis(400)).await;
-    // The disabled persister holds no receiver, so the send may fail.
     let _ = tx.send(true);
     handle.task.await.unwrap();
     assert_eq!(handle.status.report().snapshots, 0);
@@ -754,11 +734,6 @@ fn default_decompressed_limit_is_one_gib() {
     assert_eq!(c.max_decompressed_bytes, 1 << 30);
     assert_eq!(c.max_decompressed_bytes, persist::DEFAULT_MAX_DECOMPRESSED);
 }
-
-// ---------------------------------------------------------------------------
-// Full-caps measurement. Run in release mode:
-// cargo test --release -p hldl-server --test persist -- --ignored --nocapture
-// ---------------------------------------------------------------------------
 
 const COINS: usize = 230;
 
@@ -1025,7 +1000,6 @@ fn full_caps_state(cfg: &StoreConfig, now: Millis) -> StateV1 {
     }
 }
 
-/// Counts bytes written.
 struct Counter(u64);
 impl Write for Counter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {

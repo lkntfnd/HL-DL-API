@@ -1,6 +1,4 @@
-//! Upstream data sources. Every task reconnects with capped exponential
-//! backoff plus jitter, reports health to `Store::feeds`, and exits when
-//! the shutdown signal flips to `true`.
+//! Upstream data sources: each task reconnects with backoff, reports health to `Store::feeds` and exits on shutdown.
 
 mod backoff;
 mod budget;
@@ -30,7 +28,6 @@ pub use config::{
 };
 pub use info::{InfoClient, UserFill};
 
-/// Stable feed names reported to `Store::feeds`.
 pub const FEED_NAMES: [&str; 11] = [
     hl_ws::FEED_TRADES,
     hl_ws::FEED_MIDS,
@@ -47,7 +44,6 @@ pub const FEED_NAMES: [&str; 11] = [
 
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
-    /// Our own Hyperliquid request-weight budget is spent; fail fast.
     #[error("upstream request budget exhausted")]
     BudgetExhausted,
     #[error("upstream returned HTTP {0}")]
@@ -60,37 +56,24 @@ pub enum SourceError {
     Transport,
 }
 
-/// Settings for all sources. Built by the server from env/CLI.
 #[derive(Clone, Debug)]
 pub struct SourcesConfig {
-    /// Default `https://api.hyperliquid.xyz/info`.
     pub hl_info_url: String,
-    /// Default `wss://api.hyperliquid.xyz/ws`.
     pub hl_ws_url: String,
-    /// Hyperliquid REST weight we allow ourselves per minute (HL limit is 1200/IP).
-    /// Default 800; the rest is headroom for other clients on the same IP.
+    /// HL's limit is 1200 per IP; the rest is headroom for other clients on the same IP.
     pub hl_weight_per_min: u32,
-    /// Share of `hl_weight_per_min` reserved for whale position polling. Default 0.5.
     pub whale_poll_share: f64,
-    /// Minimum interval between refreshes of one wallet. Default 30_000 ms.
     pub whale_poll_min_interval_ms: i64,
-    /// Pinned wallets that are always tracked.
     pub watchlist: Vec<Address>,
     pub binance: bool,
     pub bybit: bool,
     pub okx: bool,
     pub polymarket: bool,
-    /// Polymarket whale fill threshold in USD. Default 1_000.
     pub poly_min_usd: f64,
-    /// Poll HLP strategy vaults. Default true.
     pub hlp: bool,
-    /// Poll the Hyperliquid leaderboard and track ranked wallets. Default true.
     pub smart_money: bool,
-    /// Wallets per cohort (smart and dumb) taken from the leaderboard. Default 100.
     pub smart_top_n: usize,
-    /// Poll cross-venue predicted funding. Default true.
     pub funding: bool,
-    /// Also poll HIP-3 dex positions of tracked wallets seen trading HIP-3 coins. Default true.
     pub hip3_positions: bool,
 }
 
@@ -117,12 +100,7 @@ impl Default for SourcesConfig {
     }
 }
 
-/// Start every enabled source. Returns their handles; each ends after
-/// `shutdown` becomes `true` (or its sender is dropped).
-///
-/// Background Hyperliquid polling uses its own budgets (see [`BudgetSplit`]),
-/// sharing `info`'s connection pool; `info`'s own budget is left to the
-/// server's proxy calls. An invalid configuration starts nothing.
+/// An invalid configuration starts nothing.
 pub fn spawn_all(
     store: Arc<Store>,
     info: Arc<InfoClient>,
@@ -140,7 +118,6 @@ pub fn spawn_all(
         proxy = split.proxy,
         "hyperliquid weight budget per minute"
     );
-    // Market contexts, HLP strategies and predicted funding share one budget.
     let ctx_client = Arc::new(info.sibling(split.market_ctx));
     let whale_client = Arc::new(info.sibling(split.whale_poll));
     let http = info.http().clone();
@@ -249,7 +226,6 @@ mod tests {
         }
     }
 
-    /// Steady-state weight per minute paid from the `market_ctx` budget.
     fn market_ctx_load(active_hip3: u32, idle_hip3: u32, hlp_children: u32) -> f64 {
         use std::time::Duration;
         let per_min = |every: Duration| 60.0 / every.as_secs_f64();
@@ -272,10 +248,8 @@ mod tests {
         let load = market_ctx_load(4, 6, 7);
         assert!((load - 182.666).abs() < 0.01, "{load}");
         assert!(load <= budget);
-        // Plus one child name lookup per NAME_EVERY right after startup.
         let names = 60.0 / hlp::NAME_EVERY.as_secs_f64() * f64::from(info::W_STANDARD);
         assert!(load + names <= budget, "{}", load + names);
-        // Burst: one HLP round must fit the bucket at once.
         assert!(7.0 * f64::from(info::W_LIGHT) <= budget / 2.0);
     }
 }

@@ -1,5 +1,4 @@
-//! Live server-sent events from `Store::subscribe`, plus batches of changed
-//! mids computed once per second by one shared ticker.
+//! Server-sent events from `Store::subscribe` plus shared per-second mids batches.
 
 use std::{
     collections::HashMap,
@@ -33,7 +32,6 @@ use crate::{
 };
 
 pub const KEEP_ALIVE: Duration = Duration::from_secs(15);
-/// Interval of `mids` events.
 pub const MIDS_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,8 +48,6 @@ pub struct Topics {
 
 const TOPIC_NAMES: &str = "liquidations, whales, poly, large_trades, positions, hlp, mids";
 
-/// Parses `topics=liquidations,whales,...`. Empty or absent: the original
-/// three topics (`liquidations`, `whales`, `poly`); the others are opt-in.
 pub fn parse_topics(raw: Option<&str>) -> ApiResult<Topics> {
     let raw = raw.map(str::trim).unwrap_or("");
     if raw.is_empty() {
@@ -113,17 +109,12 @@ fn to_event(e: &StreamEvent, t: Topics) -> Option<Event> {
     }
 }
 
-/// Body of one `mids` event.
 #[derive(Debug, Serialize)]
 pub struct MidsBatch {
     pub time: Millis,
-    /// Coins whose mid changed since the previous `mids` event, sorted.
     pub mids: Ordered<Coin, f64>,
 }
 
-/// Mids that differ from `last` (all of them on the first call), and
-/// records them in `last`. Coins failing the coin syntax check (spot `@N`
-/// keys) are skipped. `None` when nothing changed.
 pub fn changed_mids(
     store: &Store,
     last: &mut HashMap<Coin, f64>,
@@ -151,16 +142,10 @@ pub fn changed_mids(
 
 type EventStream = Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>>;
 
-/// Serialized `mids` event data shared by every stream.
 pub type MidsData = Arc<str>;
 
-/// Buffered `mids` batches per subscriber before it counts as lagging.
 const MIDS_BUFFER: usize = 16;
 
-/// One ticker per server: every second it diffs the mids against the
-/// previous tick once and broadcasts the serialized batch to every stream.
-/// Started by the first `mids` subscriber; ticks without subscribers skip
-/// the diff.
 #[derive(Debug, Default)]
 pub struct MidsHub {
     tx: OnceLock<broadcast::Sender<MidsData>>,
@@ -172,20 +157,15 @@ impl MidsHub {
         Self::default()
     }
 
-    /// True once the shared ticker runs.
     #[must_use]
     pub fn started(&self) -> bool {
         self.tx.get().is_some()
     }
 
-    /// Subscribes to the shared batches, starting the ticker on first use.
-    /// Must be called inside the Tokio runtime.
     pub fn subscribe(&self, state: &AppState) -> broadcast::Receiver<MidsData> {
         self.tx
             .get_or_init(|| {
                 let (tx, _) = broadcast::channel(MIDS_BUFFER);
-                // Primed now, before the caller's snapshot: every later
-                // change reaches the broadcast.
                 let mut last = HashMap::new();
                 let _ = changed_mids(&state.store, &mut last, now_ms());
                 tokio::spawn(run_mids_ticker(state.clone(), tx.clone(), last));
@@ -220,8 +200,6 @@ async fn run_mids_ticker(
             () = &mut shutdown => return,
         }
         if tx.receiver_count() == 0 {
-            // New subscribers start from a full snapshot, so a stale `last`
-            // only makes the next batch larger, never wrong.
             continue;
         }
         if let Some(data) = changed_mids(&state.store, &mut last, now_ms())
@@ -239,7 +217,6 @@ fn mids_event(data: &str) -> Event {
 
 /// A full snapshot first, then the shared per-second batches.
 fn mids_events(state: &AppState) -> EventStream {
-    // Subscribe before the snapshot so no change falls in between.
     let rx = state.mids.subscribe(state);
     let first = changed_mids(&state.store, &mut HashMap::new(), now_ms())
         .as_ref()
@@ -277,7 +254,6 @@ pub async fn stream(
     })?;
     let rx = s.store.subscribe();
     let events = tokio_stream::StreamExt::filter_map(BroadcastStream::new(rx), move |item| {
-        // The permit lives as long as the stream and frees its slot on drop.
         let _slot = &permit;
         let ev = match item {
             Ok(e) => to_event(&e, topics)?,

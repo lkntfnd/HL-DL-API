@@ -1,5 +1,4 @@
-//! Shared in-memory state. Feeds call `ingest_*`/`set_*`; HTTP handlers read
-//! the public fields under short read locks (never hold a lock across `.await`).
+//! Shared in-memory state; handlers take short read locks and never hold one across `.await`.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -21,14 +20,13 @@ const MIN: Millis = 60_000;
 const HOUR: Millis = 60 * MIN;
 const DAY: Millis = 24 * HOUR;
 
-/// Retention and threshold settings. All bounds are hard caps on memory.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoreConfig {
-    /// Trades at or above this notional are whale trades. Default 25_000.
+    /// USD.
     pub whale_trade_usd: f64,
-    /// Trades at or above this notional are large trades. Default 100_000.
+    /// USD.
     pub large_trade_usd: f64,
-    pub liquidation_retention_ms: Millis,     // 7d
+    pub liquidation_retention_ms: Millis,
     pub liquidation_max: usize,               // 1_000_000
     pub trade_retention_ms: Millis,           // 15m
     pub trade_max: usize,                     // 200_000
@@ -50,9 +48,9 @@ pub struct StoreConfig {
     pub position_change_max: usize,           // 100_000
     pub near_liq_retention_ms: Millis,        // 24h
     pub near_liq_max: usize,                  // 300_000
-    /// Snapshot positions within this distance to liquidation. Default 15.
+    /// Percent.
     pub near_liq_max_pct: f64,
-    /// ... with at least this notional. Default 10_000.
+    /// USD.
     pub near_liq_min_usd: f64,
 }
 
@@ -89,7 +87,6 @@ impl Default for StoreConfig {
     }
 }
 
-/// Event pushed to live subscribers (server-sent events).
 /// Serializes as `{"type":"liquidation","data":{...}}`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -99,12 +96,10 @@ pub enum StreamEvent {
     /// Trade at or above `large_trade_usd` (also published as `WhaleTrade` when whale-sized).
     LargeTrade(Trade),
     PolyWhale(PolyTrade),
-    /// A tracked wallet opened, changed or closed a position.
     PositionChange(PositionChange),
     HlpFlip(HlpFlip),
 }
 
-/// Health of one upstream feed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct FeedHealth {
     pub name: &'static str,
@@ -113,7 +108,7 @@ pub struct FeedHealth {
     pub messages: u64,
     pub reconnects: u64,
     pub errors: u64,
-    /// Short, sanitized error text (never contains secrets or URLs with keys).
+    /// Sanitized: never contains secrets or URLs with keys.
     pub last_error: Option<String>,
 }
 
@@ -134,7 +129,6 @@ impl FeedStatusBoard {
     pub fn connected(&self, name: &'static str) {
         self.update(name, |h| h.connected = true);
     }
-    /// Sets `connected = false` and increments `reconnects`.
     pub fn disconnected(&self, name: &'static str) {
         self.update(name, |h| {
             h.connected = false;
@@ -155,7 +149,6 @@ impl FeedStatusBoard {
             h.last_error = Some(text);
         });
     }
-    /// All feeds sorted by name.
     #[must_use]
     pub fn snapshot(&self) -> Vec<FeedHealth> {
         let mut all: Vec<FeedHealth> = self.feeds.read().values().cloned().collect();
@@ -169,12 +162,11 @@ pub struct Store {
     pub cfg: StoreConfig,
     pub started: Millis,
     pub liquidations: RwLock<RingWindow<Liquidation>>,
-    /// Recent raw HL trades (short retention).
     pub trades: RwLock<RingWindow<Trade>>,
     pub whale_trades: RwLock<RingWindow<Trade>>,
     pub large_trades: RwLock<RingWindow<Trade>>,
     pub flow: RwLock<FlowBuckets>,
-    /// Latest mid price per coin (all dexes; HIP-3 coins are `dex:TICKER`).
+    /// All dexes; HIP-3 coins are `dex:TICKER`.
     pub mids: RwLock<HashMap<Coin, f64>>,
     pub asset_ctxs: RwLock<HashMap<Coin, AssetCtx>>,
     pub positions: RwLock<PositionBook>,
@@ -188,11 +180,9 @@ pub struct Store {
     pub smart: RwLock<SmartMoney>,
     pub position_changes: RwLock<RingWindow<PositionChange>>,
     pub near_liq: RwLock<RingWindow<NearLiqSnapshot>>,
-    /// Operator-provided wallet names.
     pub labels: RwLock<HashMap<Address, Arc<str>>>,
     pub feeds: FeedStatusBoard,
-    /// Newest Hyperliquid liquidation ingested (by `time`), kept apart from
-    /// the ring so finding it never scans other venues' liquidations.
+    /// Newest Hyperliquid liquidation by `time`, kept apart so finding it never scans other venues.
     pub last_hl_liquidation: RwLock<Option<Liquidation>>,
     last_minute: RwLock<Millis>,
     events: broadcast::Sender<StreamEvent>,
@@ -245,7 +235,6 @@ impl Store {
             cfg,
         }
     }
-    /// Return the shared `Arc<str>` for `s`, inserting it once.
     pub fn intern(&self, s: &str) -> Coin {
         if let Some(c) = self.symbols.read().get(s) {
             return Arc::clone(c);
@@ -258,8 +247,7 @@ impl Store {
         symbols.insert(Arc::clone(&coin));
         coin
     }
-    /// Route a trade: recent trades, flow buckets, large trades, and if whale-sized:
-    /// whale trades, whale registry (buyer and seller) and a `WhaleTrade` event.
+    /// Routes to recent trades, flow, large trades and, if whale-sized, whale trades, registry and a `WhaleTrade` event.
     pub fn ingest_trade(&self, t: Trade) {
         let is_large = t.notional >= self.cfg.large_trade_usd;
         let is_whale = t.notional >= self.cfg.whale_trade_usd;
@@ -288,7 +276,6 @@ impl Store {
     fn publish(&self, event: StreamEvent) {
         let _ = self.events.send(event);
     }
-    /// Store a liquidation and publish a `Liquidation` event.
     pub fn ingest_liquidation(&self, l: Liquidation) {
         if l.exchange == Exchange::Hyperliquid {
             let mut last = self.last_hl_liquidation.write();
@@ -299,17 +286,15 @@ impl Store {
         self.liquidations.write().push(l.clone());
         self.publish(StreamEvent::Liquidation(l));
     }
-    /// Store a Polymarket whale fill and publish a `PolyWhale` event.
     /// The caller deduplicates.
     pub fn ingest_poly_trade(&self, p: PolyTrade) {
         self.poly_trades.write().push(p.clone());
         self.publish(StreamEvent::PolyWhale(p));
     }
-    /// Merge mids into the map (does not remove absent coins).
+    /// Does not remove absent coins.
     pub fn set_mids<I: IntoIterator<Item = (Coin, f64)>>(&self, mids: I) {
         self.mids.write().extend(mids);
     }
-    /// Upsert contexts by coin.
     pub fn set_asset_ctxs<I: IntoIterator<Item = AssetCtx>>(&self, ctxs: I) {
         let ctxs: Vec<AssetCtx> = ctxs.into_iter().collect();
         {
@@ -322,13 +307,12 @@ impl Store {
             .write()
             .extend(ctxs.into_iter().map(|c| (c.coin.clone(), c)));
     }
-    /// Replace predicted funding for the given coins.
     pub fn set_predicted_funding<I: IntoIterator<Item = PredictedFunding>>(&self, items: I) {
         self.funding
             .write()
             .extend(items.into_iter().map(|f| (f.coin.clone(), f)));
     }
-    /// Store an HLP strategy snapshot (fills `mark_px` from mids when absent).
+    /// Fills `mark_px` from mids when absent.
     pub fn upsert_hlp_strategy(&self, mut s: HlpStrategy) {
         {
             let mids = self.mids.read();
@@ -338,12 +322,10 @@ impl Store {
         }
         self.hlp.write().upsert_strategy(s);
     }
-    /// Keep only the given HLP strategy vaults (after a child-list refresh).
     pub fn retain_hlp_strategies(&self, current: &[Address]) {
         self.hlp.write().retain_strategies(current);
     }
-    /// Replace leaderboard rankings and retag the ranked wallets in the
-    /// registry (`SMART` / `DUMB`) so their positions are polled.
+    /// Retags ranked wallets `SMART` / `DUMB` so their positions are polled.
     pub fn set_smart_rankings(&self, r: SmartRankings) {
         let now = now_ms();
         let smart: Vec<Address> = r.smart.iter().map(|t| t.address).collect();
@@ -355,7 +337,6 @@ impl Store {
         }
         self.smart.write().set_rankings(r);
     }
-    /// Replace operator wallet labels.
     pub fn set_labels(&self, labels: HashMap<Address, Arc<str>>) {
         *self.labels.write() = labels;
     }
@@ -363,9 +344,7 @@ impl Store {
     pub fn label(&self, addr: &Address) -> Option<Arc<str>> {
         self.labels.read().get(addr).cloned()
     }
-    /// Once per wall-clock minute (no-op otherwise): HLP delta sample (publishes
-    /// `HlpFlip`), smart-money positioning sample, near-liquidation snapshots.
-    /// Call about once per second.
+    /// No-op except once per wall-clock minute: HLP sample (publishes `HlpFlip`), smart-money sample, near-liquidation snapshots; call about once per second.
     pub fn minute_tick(&self, now: Millis) {
         let minute = now - now.rem_euclid(MIN);
         {
@@ -396,7 +375,7 @@ impl Store {
     pub fn set_poly_leaders(&self, leaders: Vec<PolyTrader>) {
         *self.poly_leaders.write() = leaders;
     }
-    /// Store a polled wallet snapshot (fills `mark_px` from mids when absent).
+    /// Fills `mark_px` from mids when absent.
     pub fn upsert_account(&self, mut snapshot: AccountSnapshot) {
         {
             let mids = self.mids.read();

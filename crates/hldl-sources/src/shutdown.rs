@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-/// Resolves once shutdown is `true` or the sender is gone.
 pub(crate) async fn shutdown_signal(rx: &mut watch::Receiver<bool>) {
     loop {
         if *rx.borrow_and_update() {
@@ -16,7 +15,6 @@ pub(crate) async fn shutdown_signal(rx: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Sleep for `d`; returns `true` if shutdown came first.
 pub(crate) async fn sleep_or_shutdown(d: Duration, rx: &mut watch::Receiver<bool>) -> bool {
     tokio::select! {
         () = tokio::time::sleep(d) => *rx.borrow(),

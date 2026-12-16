@@ -1,6 +1,4 @@
-//! Typed request parameters. Each struct has a `Default` that sends nothing
-//! (the server's defaults apply), builder-style setters, and a validation
-//! that mirrors the server's rules so a bad value fails before any request.
+//! Typed request parameters.
 
 use std::{fmt, str::FromStr};
 
@@ -28,8 +26,7 @@ fn push<T: fmt::Display>(q: &mut Query, key: &'static str, v: Option<T>) {
     }
 }
 
-/// True for `BTC`, `kPEPE` and HIP-3 `xyz:TSLA`: 1-20 letters or digits,
-/// optionally `:` and another 1-20.
+/// True for `BTC`, `kPEPE` and HIP-3 `xyz:TSLA`: 1-20 letters or digits, optionally `:` and another 1-20.
 #[must_use]
 pub fn is_valid_coin(s: &str) -> bool {
     fn part(p: &str) -> bool {
@@ -152,10 +149,8 @@ macro_rules! name_enum {
         pub enum $name { $($(#[$vm])* $var),+ }
 
         impl $name {
-            /// Every value.
             pub const ALL: &'static [$name] = &[$($name::$var),+];
 
-            /// The name used on the wire.
             #[must_use]
             pub const fn as_str(self) -> &'static str {
                 match self { $($name::$var => $text),+ }
@@ -188,47 +183,32 @@ macro_rules! name_enum {
 }
 
 name_enum! {
-    /// Which coins an endpoint covers.
     Market {
-        /// Every coin.
         All => "all",
-        /// Main-dex coins.
         Crypto => "crypto",
-        /// HIP-3 coins (`dex:TICKER`).
         Hip3 => "hip3",
     }
 }
 
 name_enum! {
-    /// Why a wallet is tracked.
     Tag {
-        /// Seen in whale-sized trades.
         Whale => "whale",
-        /// On the operator's watchlist.
         Watchlist => "watchlist",
-        /// Top of the leaderboard.
         Smart => "smart",
-        /// Bottom of the leaderboard.
         Dumb => "dumb",
-        /// HLP vault.
         Hlp => "hlp",
-        /// Known liquidator.
         Liquidator => "liquidator",
     }
 }
 
 name_enum! {
-    /// Order of `/api/funding.json`.
     FundingSort {
-        /// Highest rate first.
         Rate => "rate",
-        /// Largest absolute rate first.
         Abs => "abs",
     }
 }
 
 name_enum! {
-    /// The quantity `/api/movers.json` ranks by.
     MoverBy {
         /// Price change in percent.
         Change => "change",
@@ -236,39 +216,26 @@ name_enum! {
         Volume => "volume",
         /// Open-interest change in percent.
         OiChange => "oi_change",
-        /// Current hourly funding rate.
         Funding => "funding",
     }
 }
 
 name_enum! {
-    /// Windows of the smart-money signal endpoints.
     SignalWindow {
-        /// Ten minutes.
         M10 => "10m",
-        /// One hour.
         H1 => "1h",
-        /// One day.
         H24 => "24h",
     }
 }
 
 name_enum! {
-    /// Topics of the live stream.
     Topic {
-        /// Liquidations on every venue (`liquidation`).
         Liquidations => "liquidations",
-        /// Whale trades (`whale_trade`).
         Whales => "whales",
-        /// Polymarket whale fills (`poly_whale`).
         Poly => "poly",
-        /// Large trades (`large_trade`).
         LargeTrades => "large_trades",
-        /// Position changes of tracked wallets (`position_change`).
         Positions => "positions",
-        /// HLP net-delta flips (`hlp_flip`).
         Hlp => "hlp",
-        /// Mid prices (`mids`).
         Mids => "mids",
     }
 }
@@ -308,11 +275,8 @@ pub const fn kind_name(k: ChangeKind) -> &'static str {
 /// Which liquidations a list covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LiquidationScope {
-    /// Hyperliquid only (`/api/liquidations`).
     Hyperliquid,
-    /// Every venue (`/api/all_liquidations`).
     All,
-    /// One other venue.
     Exchange(Exchange),
 }
 
@@ -342,16 +306,13 @@ macro_rules! setter {
 /// Query of the liquidation lists.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiquidationQuery {
-    /// Only this coin.
     pub coin: Option<String>,
     /// Smallest event in USD.
     pub min_usd: Option<f64>,
-    /// Most events in `data` (server maximum 5000).
     pub limit: Option<u32>,
 }
 
 impl LiquidationQuery {
-    /// Only this coin.
     #[must_use]
     pub fn coin(mut self, coin: impl Into<String>) -> Self {
         self.coin = Some(coin.into());
@@ -362,11 +323,7 @@ impl LiquidationQuery {
         min_usd,
         f64
     );
-    setter!(
-        /// Most events in `data`.
-        limit,
-        u32
-    );
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -387,24 +344,17 @@ impl LiquidationQuery {
 /// Query of the trade lists.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TradeQuery {
-    /// Only this coin.
     pub coin: Option<String>,
-    /// Most trades (server maximum 5000).
     pub limit: Option<u32>,
 }
 
 impl TradeQuery {
-    /// Only this coin.
     #[must_use]
     pub fn coin(mut self, coin: impl Into<String>) -> Self {
         self.coin = Some(coin.into());
         self
     }
-    setter!(
-        /// Most trades.
-        limit,
-        u32
-    );
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -422,9 +372,7 @@ impl TradeQuery {
 pub struct BuyersQuery {
     /// Smallest trade in USD (server default 5000).
     pub min_usd: Option<f64>,
-    /// Up to 20 coins.
     pub coins: Vec<String>,
-    /// Most trades in `data` (server maximum 5000).
     pub limit: Option<u32>,
 }
 
@@ -434,12 +382,7 @@ impl BuyersQuery {
         min_usd,
         f64
     );
-    setter!(
-        /// Most trades in `data`.
-        limit,
-        u32
-    );
-    /// Adds a coin.
+    setter!(limit, u32);
     #[must_use]
     pub fn coin(mut self, coin: impl Into<String>) -> Self {
         self.coins.push(coin.into());
@@ -476,31 +419,19 @@ pub(crate) fn coin_list(coins: &[String]) -> Result<String> {
 /// Query of `/api/positions.json`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PositionsQuery {
-    /// Only this coin.
     pub coin: Option<String>,
-    /// Positions per side (server maximum 500).
     pub limit: Option<u32>,
-    /// Main-dex or HIP-3 coins only.
     pub market: Option<Market>,
 }
 
 impl PositionsQuery {
-    /// Only this coin.
     #[must_use]
     pub fn coin(mut self, coin: impl Into<String>) -> Self {
         self.coin = Some(coin.into());
         self
     }
-    setter!(
-        /// Positions per side.
-        limit,
-        u32
-    );
-    setter!(
-        /// Main-dex or HIP-3 coins only.
-        market,
-        Market
-    );
+    setter!(limit, u32);
+    setter!(market, Market);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -519,7 +450,6 @@ impl PositionsQuery {
 pub struct NearLiquidationQuery {
     /// Largest distance to liquidation in percent, 0..=100 (server default 5).
     pub max_distance_pct: Option<f64>,
-    /// Most positions (server maximum 1000).
     pub limit: Option<u32>,
 }
 
@@ -529,11 +459,7 @@ impl NearLiquidationQuery {
         max_distance_pct,
         f64
     );
-    setter!(
-        /// Most positions.
-        limit,
-        u32
-    );
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -552,52 +478,30 @@ impl NearLiquidationQuery {
 /// Query of `/api/positions/changes.json`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChangesQuery {
-    /// Only this coin.
     pub coin: Option<String>,
-    /// Only this kind of change.
     pub kind: Option<ChangeKind>,
-    /// Only wallets carrying this tag.
     pub tag: Option<Tag>,
     /// Smallest `delta_usd`.
     pub min_usd: Option<f64>,
-    /// Look-back, 1..=24 (server default 24).
     pub hours: Option<u32>,
-    /// Most changes (server maximum 5000).
     pub limit: Option<u32>,
 }
 
 impl ChangesQuery {
-    /// Only this coin.
     #[must_use]
     pub fn coin(mut self, coin: impl Into<String>) -> Self {
         self.coin = Some(coin.into());
         self
     }
-    setter!(
-        /// Only this kind of change.
-        kind,
-        ChangeKind
-    );
-    setter!(
-        /// Only wallets carrying this tag.
-        tag,
-        Tag
-    );
+    setter!(kind, ChangeKind);
+    setter!(tag, Tag);
     setter!(
         /// Smallest `delta_usd`.
         min_usd,
         f64
     );
-    setter!(
-        /// Look-back in hours, 1..=24.
-        hours,
-        u32
-    );
-    setter!(
-        /// Most changes.
-        limit,
-        u32
-    );
+    setter!(hours, u32);
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -625,37 +529,24 @@ impl ChangesQuery {
 /// Query of `/api/position_snapshots`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SnapshotsQuery {
-    /// Only this coin.
     pub symbol: Option<String>,
-    /// Look-back, 1..=24 (server default 24).
     pub hours: Option<u32>,
-    /// Only this side.
     pub side: Option<Side>,
     /// Smallest distance to liquidation in percent.
     pub min_distance_pct: Option<f64>,
     /// Largest distance to liquidation in percent.
     pub max_distance_pct: Option<f64>,
-    /// Most snapshots (server maximum 5000).
     pub limit: Option<u32>,
 }
 
 impl SnapshotsQuery {
-    /// Only this coin.
     #[must_use]
     pub fn symbol(mut self, coin: impl Into<String>) -> Self {
         self.symbol = Some(coin.into());
         self
     }
-    setter!(
-        /// Look-back in hours, 1..=24.
-        hours,
-        u32
-    );
-    setter!(
-        /// Only this side.
-        side,
-        Side
-    );
+    setter!(hours, u32);
+    setter!(side, Side);
     setter!(
         /// Smallest distance to liquidation in percent.
         min_distance_pct,
@@ -666,11 +557,7 @@ impl SnapshotsQuery {
         max_distance_pct,
         f64
     );
-    setter!(
-        /// Most snapshots.
-        limit,
-        u32
-    );
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -750,7 +637,6 @@ impl LevelsQuery {
 /// Query of `/api/candles/{coin}`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CandleQuery {
-    /// One of [`CANDLE_INTERVALS`] (server default `1h`).
     pub interval: Option<String>,
     /// Start in epoch milliseconds (server default: 24 hours before the end).
     pub start_time: Option<i64>,
@@ -759,7 +645,6 @@ pub struct CandleQuery {
 }
 
 impl CandleQuery {
-    /// Candle interval.
     #[must_use]
     pub fn interval(mut self, v: impl Into<String>) -> Self {
         self.interval = Some(v.into());
@@ -792,18 +677,15 @@ impl CandleQuery {
 /// Query of `/api/bars` and `/api/bars/{coin}`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BarQuery {
-    /// One of [`BAR_INTERVALS`] (server default `1m`).
     pub interval: Option<String>,
     /// Start in epoch milliseconds.
     pub start_time: Option<i64>,
     /// End in epoch milliseconds.
     pub end_time: Option<i64>,
-    /// Most bars per symbol, newest kept (server maximum 2880).
     pub limit: Option<u32>,
 }
 
 impl BarQuery {
-    /// Bar interval.
     #[must_use]
     pub fn interval(mut self, v: impl Into<String>) -> Self {
         self.interval = Some(v.into());
@@ -819,11 +701,7 @@ impl BarQuery {
         end_time,
         i64
     );
-    setter!(
-        /// Most bars per symbol.
-        limit,
-        u32
-    );
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -842,23 +720,13 @@ impl BarQuery {
 /// Query of `/api/open_interest/changes.json`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OiChangesQuery {
-    /// Imbalance-set window (server default `1h`).
     pub window: Option<Window>,
-    /// Most rows (server maximum 1000).
     pub limit: Option<u32>,
 }
 
 impl OiChangesQuery {
-    setter!(
-        /// Window: `5m 15m 1h 4h 24h`.
-        window,
-        Window
-    );
-    setter!(
-        /// Most rows.
-        limit,
-        u32
-    );
+    setter!(window, Window);
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -909,30 +777,15 @@ impl FundingHistoryQuery {
 /// Query of `/api/movers.json`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MoversQuery {
-    /// Ranked quantity (server default `change`).
     pub by: Option<MoverBy>,
-    /// Imbalance-set window (server default `1h`).
     pub window: Option<Window>,
-    /// Rows per side (server maximum 100).
     pub limit: Option<u32>,
 }
 
 impl MoversQuery {
-    setter!(
-        /// Ranked quantity.
-        by,
-        MoverBy
-    );
-    setter!(
-        /// Window: `5m 15m 1h 4h 24h`.
-        window,
-        Window
-    );
-    setter!(
-        /// Rows per side.
-        limit,
-        u32
-    );
+    setter!(by, MoverBy);
+    setter!(window, Window);
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();
@@ -949,9 +802,7 @@ impl MoversQuery {
 /// Query of `/api/user/{address}/fills`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FillsQuery {
-    /// Most fills (server default 100, maximum 2000).
     pub limit: Option<u32>,
-    /// Window length in minutes, 1..=4320.
     pub minutes: Option<u32>,
     /// Window start in epoch milliseconds.
     pub since_ms: Option<i64>,
@@ -966,16 +817,8 @@ fn minutes_in(v: u32) -> Result<u32> {
 }
 
 impl FillsQuery {
-    setter!(
-        /// Most fills.
-        limit,
-        u32
-    );
-    setter!(
-        /// Window length in minutes.
-        minutes,
-        u32
-    );
+    setter!(limit, u32);
+    setter!(minutes, u32);
     setter!(
         /// Window start in epoch milliseconds.
         since_ms,
@@ -995,14 +838,12 @@ impl FillsQuery {
     }
 }
 
-/// Query of `/api/user/{address}/flow`. A window is required.
+/// Query of `/api/user/{address}/flow`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FlowQuery {
-    /// Window length in minutes, 1..=4320.
     pub minutes: Option<u32>,
     /// Window start in epoch milliseconds.
     pub since_ms: Option<i64>,
-    /// Only this coin.
     pub coin: Option<String>,
 }
 
@@ -1015,17 +856,12 @@ impl FlowQuery {
             ..Self::default()
         }
     }
-    setter!(
-        /// Window length in minutes.
-        minutes,
-        u32
-    );
+    setter!(minutes, u32);
     setter!(
         /// Window start in epoch milliseconds.
         since_ms,
         i64
     );
-    /// Only this coin.
     #[must_use]
     pub fn coin(mut self, coin: impl Into<String>) -> Self {
         self.coin = Some(coin.into());
@@ -1056,7 +892,6 @@ impl FlowQuery {
 pub struct PolyQuery {
     /// Smallest fill in USD (server default 1000).
     pub min_usd: Option<f64>,
-    /// Most fills (server maximum 1000).
     pub limit: Option<u32>,
 }
 
@@ -1066,11 +901,7 @@ impl PolyQuery {
         min_usd,
         f64
     );
-    setter!(
-        /// Most fills.
-        limit,
-        u32
-    );
+    setter!(limit, u32);
 
     pub(crate) fn query(&self) -> Result<Query> {
         let mut q = Query::new();

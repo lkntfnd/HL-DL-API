@@ -107,8 +107,7 @@ impl<T: AsRef<str>> From<T> for Cell {
     }
 }
 
-/// A table: headers with alignment, then rows. Columns are two spaces apart,
-/// widths come from the visible text so colors never skew the alignment.
+/// A table: headers with alignment, then rows.
 #[derive(Debug)]
 pub struct Table {
     columns: Vec<(String, Align)>,
@@ -169,7 +168,6 @@ impl Table {
                 let text = cell.map_or("", |c| c.text.as_str());
                 let tone = cell.map_or(Tone::Plain, |c| c.tone);
                 let padded = pad(text, *width, *align);
-                // Color the text only, not the padding.
                 let colored = match align {
                     Align::Left => {
                         let fill = padded.len() - text.len();

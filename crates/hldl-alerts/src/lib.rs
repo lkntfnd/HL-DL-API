@@ -1,9 +1,4 @@
-//! Alert rules for HL-DL-API.
-//!
-//! Traders describe rules in a TOML file ([`AlertsConfig`]); [`spawn`] runs
-//! them against a live [`hldl_core::Store`] and delivers messages to
-//! Telegram, Discord or signed generic webhooks. See the crate README for
-//! the file format.
+//! Alert rules for HL-DL-API: TOML rules run against a live [`hldl_core::Store`] and go to Telegram, Discord or signed webhooks.
 //!
 //! ```no_run
 //! # async fn run(store: std::sync::Arc<hldl_core::Store>) -> Result<(), hldl_alerts::ConfigError> {
@@ -36,5 +31,4 @@ pub use engine::{
 };
 pub use secret::Secret;
 
-/// Environment variable the server reads for the rules file path.
 pub const ALERTS_FILE_ENV: &str = "HLDL_ALERTS_FILE";

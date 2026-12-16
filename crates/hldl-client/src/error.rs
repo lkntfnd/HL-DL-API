@@ -7,49 +7,34 @@ use serde::Deserialize;
 /// Result alias used by every client method.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Longest error text kept from a response body that is not the server's
-/// error JSON.
+/// Longest error text kept from a response body that is not the server's error JSON.
 const MAX_FALLBACK_MESSAGE: usize = 200;
 
 /// Everything that can go wrong when calling the API.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The server answered with a non-success status.
     #[error("{message} (HTTP {status}, code {code})")]
     Api {
-        /// HTTP status code.
         status: u16,
-        /// Machine-readable code such as `unknown_coin` or `rate_limited`.
         code: String,
-        /// Human-readable message from the server.
         message: String,
-        /// Value of the `Retry-After` header, when present.
         retry_after: Option<Duration>,
     },
-    /// The request could not be sent or the response could not be read.
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
-    /// The response body did not match the expected shape.
     #[error("cannot decode response of {endpoint}: {source}")]
     Decode {
-        /// Path of the endpoint (no query string).
         endpoint: String,
-        /// The JSON error.
         #[source]
         source: serde_json::Error,
     },
-    /// A parameter was rejected before any request was sent.
     #[error("invalid input: {0}")]
     InvalidInput(String),
-    /// The live stream broke the SSE protocol or was cut.
     #[error("stream error: {0}")]
     Stream(String),
-    /// The response body is larger than the client's limit
-    /// ([`ClientBuilder::max_response_bytes`](crate::ClientBuilder::max_response_bytes)).
     #[error("response of {endpoint} is larger than {limit} bytes")]
     TooLarge {
-        /// Path of the endpoint (no query string).
         endpoint: String,
         /// The limit in bytes.
         limit: usize,
@@ -88,15 +73,13 @@ impl Error {
         }
     }
 
-    /// True for an item of a stream that does not end the stream (one event
-    /// could not be decoded).
+    /// True for an item of a stream that does not end the stream (one event could not be decoded).
     #[must_use]
     pub fn is_decode(&self) -> bool {
         matches!(self, Self::Decode { .. })
     }
 
-    /// True when repeating the same request later may succeed: rate limits,
-    /// overload, upstream trouble and network failures.
+    /// True when repeating the same request later may succeed: rate limits, overload, upstream trouble and network failures.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         match self {
@@ -115,9 +98,7 @@ struct ErrorBody {
     code: String,
 }
 
-/// Builds the error for a non-success response. The body is the server's
-/// error JSON; anything else (a proxy's HTML page, an empty body) becomes a
-/// generic code derived from the status.
+/// Builds the error for a non-success response.
 pub(crate) fn api_error(status: u16, retry_after: Option<&str>, body: &[u8]) -> Error {
     let retry_after = retry_after
         .and_then(|v| v.trim().parse::<u64>().ok())

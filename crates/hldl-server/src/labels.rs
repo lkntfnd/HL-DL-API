@@ -1,12 +1,4 @@
 //! Operator wallet labels from `HLDL_LABELS_FILE`.
-//!
-//! Format: one `0xaddress,label` per line. Blank lines and lines whose first
-//! non-blank character is `#` are ignored. Unicode format characters
-//! (invisible characters and bidirectional overrides) are removed from the
-//! label, which is then trimmed and must be 1-64 characters with no control
-//! characters. A repeated address keeps its last label. Errors name the line
-//! number only, never its content. Only a regular file of at most 8 MiB is
-//! read, and a read that does not finish within 10 s is abandoned.
 
 use std::{
     collections::HashMap,
@@ -20,26 +12,20 @@ use std::{
 
 use hldl_core::{Address, Store};
 
-/// Largest accepted labels file.
 pub const MAX_LABELS_BYTES: u64 = 8 * 1024 * 1024;
-/// Most labels one file may hold.
 pub const MAX_LABELS: usize = 100_000;
-/// Longest label, in characters.
 pub const MAX_LABEL_CHARS: usize = 64;
 /// Longest a labels file read may take (a hung mount must not hang the server).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type Labels = HashMap<Address, Arc<str>>;
 
-/// Why a labels file was rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LabelsError {
-    /// 1-based line number of the first invalid line.
     Line(usize),
     TooMany,
     TooLarge,
     NotUtf8,
-    /// A directory, FIFO, device or socket.
     NotRegular,
     TimedOut,
     Io(std::io::ErrorKind),
@@ -64,9 +50,6 @@ impl fmt::Display for LabelsError {
 
 impl std::error::Error for LabelsError {}
 
-/// Unicode format characters (general category Cf): invisible characters
-/// and bidirectional overrides that can make one text look like another,
-/// such as U+202E reversing the rest of an address. Unicode 15.1.
 #[must_use]
 pub fn is_format_char(c: char) -> bool {
     matches!(
@@ -95,8 +78,6 @@ pub fn is_format_char(c: char) -> bool {
     )
 }
 
-/// The label without format characters and surrounding whitespace, if it
-/// is then 1-64 characters with no control characters.
 fn clean_label(raw: &str) -> Option<String> {
     let stripped: String = raw.chars().filter(|c| !is_format_char(*c)).collect();
     let label = stripped.trim();
@@ -105,7 +86,6 @@ fn clean_label(raw: &str) -> Option<String> {
         .then(|| label.to_owned())
 }
 
-/// Parses the text of a labels file.
 pub fn parse_labels(text: &str) -> Result<Labels, LabelsError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = Labels::new();
@@ -126,7 +106,6 @@ pub fn parse_labels(text: &str) -> Result<Labels, LabelsError> {
     Ok(out)
 }
 
-/// Modification time and length of a file, to detect changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
     pub modified: Option<SystemTime>,
@@ -144,8 +123,6 @@ pub fn stamp(path: &Path) -> Result<FileStamp, LabelsError> {
     })
 }
 
-/// Reads and parses a labels file, with the stamp it had when read.
-/// Blocking: may hang on a hung mount (see [`read_labels_bounded`]).
 pub fn read_labels(path: &Path) -> Result<(Labels, FileStamp), LabelsError> {
     // Checked before opening: opening a FIFO blocks until a writer appears.
     let before = stamp(path)?;
@@ -175,7 +152,6 @@ pub fn read_labels(path: &Path) -> Result<(Labels, FileStamp), LabelsError> {
     Ok((parse_labels(&text)?, st))
 }
 
-/// A labels file loaded at startup.
 #[derive(Clone, Debug)]
 pub struct LabelsFile {
     pub path: PathBuf,
@@ -201,7 +177,6 @@ pub fn read_labels_bounded(
 }
 
 impl LabelsFile {
-    /// Startup load, bounded by [`READ_TIMEOUT`].
     pub fn load(path: PathBuf) -> Result<Self, LabelsError> {
         let (labels, stamp) = read_labels_bounded(&path, READ_TIMEOUT)?;
         Ok(Self {
@@ -212,18 +187,13 @@ impl LabelsFile {
     }
 }
 
-/// Outcome of one [`LabelsWatcher::check`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reload {
     Unchanged,
-    /// New labels are in the store.
     Reloaded(usize),
-    /// The file changed but is invalid or unreadable; the old labels stay.
     Failed(LabelsError),
 }
 
-/// Reloads labels into the store when the file's modification time or
-/// length changes. A bad file is reported once per change.
 #[derive(Debug)]
 pub struct LabelsWatcher {
     path: PathBuf,
@@ -244,7 +214,6 @@ impl LabelsWatcher {
         let now = match stamp(&self.path) {
             Ok(s) => s,
             Err(e) => {
-                // Report a vanished file once, then stay quiet until it is back.
                 return if self.stamp.take().is_some() {
                     Reload::Failed(e)
                 } else {
@@ -270,10 +239,6 @@ impl LabelsWatcher {
     }
 }
 
-/// Checks the labels file every `every` on the blocking pool, in its own
-/// task so a stalled file system never delays store housekeeping. A check
-/// that takes longer than `timeout` is abandoned (and logged); no new check
-/// starts while it is still stuck. Ends when `shutdown` becomes true.
 pub async fn run_reloader(
     store: Arc<Store>,
     watcher: LabelsWatcher,

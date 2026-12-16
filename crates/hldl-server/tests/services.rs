@@ -1,5 +1,4 @@
-//! Optional services wired into the server: persistence, alerts and the
-//! served OpenAPI document.
+//! Optional services wired into the server: persistence, alerts and the served OpenAPI document.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -50,7 +49,6 @@ fn alerts_cfg() -> AlertsConfig {
     .unwrap()
 }
 
-/// An app over `store` with the given services (no feeds, unreachable upstream).
 fn app_over(store: Arc<Store>, services: Services, shutdown: watch::Receiver<bool>) -> TestApp {
     let cfg: ServerConfig = test_config();
     let info = Arc::new(InfoClient::new(&cfg.sources).unwrap());
@@ -174,12 +172,10 @@ async fn persistence_restores_a_previous_run_and_reports_status() {
         ..PersistConfig::new(dir.path())
     };
 
-    // Previous run: the seeded store, snapshotted.
     let before = Store::new(StoreConfig::default());
     seed_store(&before);
     persist::snapshot(&before, &pcfg, &mut persist::WriteGuard::empty_dir()).unwrap();
 
-    // This run: restore into an empty store before anything else writes.
     let store = Arc::new(Store::new(StoreConfig::default()));
     let outcome = persist::restore(&store, &pcfg);
     assert!(
@@ -219,7 +215,6 @@ async fn persistence_restores_a_previous_run_and_reports_status() {
     assert!(p["last_snapshot"]["bytes"].as_u64().unwrap() > 0);
     assert!(p["last_snapshot"]["items"].as_u64().unwrap() > 0);
 
-    // Shutdown writes a final snapshot that the next run restores.
     tx.send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(25), persister.task)
         .await
@@ -304,7 +299,6 @@ async fn openapi_is_cached_precompressed_and_revalidated() {
     let etag = format!("\"{hash}\"");
     let etag_gz = format!("\"{hash}-gzip\"");
 
-    // No Accept-Encoding: the raw document.
     let r = openapi_with(&t, &[]).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.headers["content-type"], "application/json");
@@ -315,7 +309,6 @@ async fn openapi_is_cached_precompressed_and_revalidated() {
     assert_eq!(r.headers["vary"], "accept-encoding");
     assert_eq!(&r.body[..], OPENAPI_JSON.as_bytes());
 
-    // gzip accepted: the precompressed bytes, under their own ETag.
     let r = openapi_with(&t, &[("accept-encoding", "br;q=1.0, gzip;q=0.8")]).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.headers["content-encoding"], "gzip");
@@ -335,7 +328,6 @@ async fn openapi_is_cached_precompressed_and_revalidated() {
     let again = openapi_with(&t, &[("accept-encoding", "gzip")]).await;
     assert_eq!(again.body, r.body, "gzipped once, same bytes");
 
-    // Only br, or gzip refused: raw bytes; the global layer does not compress them.
     for ae in ["br", "gzip;q=0, br", "identity"] {
         let r = openapi_with(&t, &[("accept-encoding", ae)]).await;
         assert!(r.headers.get("content-encoding").is_none(), "{ae}");
@@ -343,7 +335,6 @@ async fn openapi_is_cached_precompressed_and_revalidated() {
         assert_eq!(r.headers["etag"], etag.as_str());
     }
 
-    // Revalidation.
     for (inm, ae) in [
         (etag.clone(), ""),
         (format!("W/{etag}"), ""),
@@ -362,13 +353,11 @@ async fn openapi_is_cached_precompressed_and_revalidated() {
         assert_eq!(r.headers["cache-control"], OPENAPI_CACHE_CONTROL);
         assert!(r.headers.get("etag").is_some());
     }
-    // The raw ETag does not validate the gzip representation, nor a stale tag either.
     let r = openapi_with(&t, &[("if-none-match", &etag), ("accept-encoding", "gzip")]).await;
     assert_eq!(r.status, StatusCode::OK);
     let r = openapi_with(&t, &[("if-none-match", "\"stale\"")]).await;
     assert_eq!(r.status, StatusCode::OK);
 
-    // Other routes keep `no-store`.
     let r = get_anon(&t.router, "/health").await;
     assert_eq!(r.headers["cache-control"], "no-store");
 }

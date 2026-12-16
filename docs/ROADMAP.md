@@ -1,9 +1,9 @@
 # Roadmap
 
-HL-DL-API is two projects:
+HL-DL-API has two parts:
 
-1. **Data layer** (this repository): a Rust server that collects public market data and serves it over an authenticated API and live streams.
-2. **Terminal**: an open-source visualization client on top of the data layer, where each trader chooses the panels and data they need. Work starts after the data layer is complete.
+1. Data layer (this repository): a Rust server that collects public market data and serves it over an authenticated API and live streams.
+2. Terminal: an open-source visualization client on top of the data layer, where each trader chooses the panels and data they need. Work starts after the data layer is complete.
 
 ## 1. Data layer
 
@@ -39,7 +39,7 @@ Needs a full Hyperliquid node or an indexer: positions of all wallets, HyperEVM 
 
 ## 2. Terminal
 
-Open questions to settle before design:
+Open questions before design starts:
 
 - Form: web app (browser, self-hosted next to the server) or desktop app.
 - Layout model: free grid of panels the user arranges and saves, or fixed workspaces with presets (scalper, whale watcher, liquidation hunter).

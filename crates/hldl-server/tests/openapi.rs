@@ -19,7 +19,6 @@ fn spec() -> Value {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
 }
 
-/// Path literals of every `.route("...` call in `src`.
 fn route_literals(src: &str) -> Vec<String> {
     const NEEDLE: &str = ".route(";
     let mut out = Vec::new();
@@ -36,7 +35,6 @@ fn route_literals(src: &str) -> Vec<String> {
     out
 }
 
-/// `/x/:id` becomes `/x/{id}`; `{id}` is left as is.
 fn normalise(path: &str) -> String {
     path.split('/')
         .map(|seg| match seg.strip_prefix(':') {
@@ -58,7 +56,6 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Routes registered in `app.rs` and in the nested routers under `src/routes`.
 fn router_paths() -> BTreeSet<String> {
     let src = manifest_dir().join("src");
     let mut files = vec![src.join("app.rs")];

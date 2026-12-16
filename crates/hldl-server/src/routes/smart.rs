@@ -17,11 +17,8 @@ use crate::{
 
 #[derive(Debug, Serialize)]
 struct Rankings {
-    /// Top wallets by 30-day PnL, best first.
     smart: Vec<Labeled<TraderStats>>,
-    /// Bottom wallets by 30-day PnL, worst first.
     dumb: Vec<Labeled<TraderStats>>,
-    /// When the leaderboard was read; 0 before the first read.
     rankings_updated: Millis,
     updated: Millis,
 }
@@ -41,7 +38,6 @@ pub async fn rankings(State(s): State<AppState>) -> ApiResult<Response> {
     .await
 }
 
-/// Most positions listed per wallet in `positions.top`.
 pub const TOP_POSITIONS: usize = 5;
 
 #[derive(Clone, Debug, Serialize)]
@@ -51,17 +47,14 @@ pub struct TopPosition {
     pub notional: f64,
 }
 
-/// Tracked positions of one wallet.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PositionSummary {
-    /// False when no snapshot of the wallet is held yet.
     pub tracked: bool,
     pub count: usize,
     pub long_usd: f64,
     pub short_usd: f64,
     pub net_usd: f64,
     pub unrealized_pnl: f64,
-    /// Largest positions by notional, at most 5.
     pub top: Vec<TopPosition>,
     pub updated: Option<Millis>,
 }
@@ -99,7 +92,6 @@ pub fn summarize(positions: &[Position], updated: Millis) -> PositionSummary {
 
 #[derive(Debug, Serialize)]
 struct LeaderRow {
-    /// 1 = highest 30-day PnL.
     rank: usize,
     #[serde(flatten)]
     stats: Labeled<TraderStats>,
@@ -111,8 +103,7 @@ pub struct LimitQuery {
     limit: Option<i64>,
 }
 
-/// `GET /api/smart_money/leaderboard.json?limit=50`: smart wallets with
-/// their currently tracked positions.
+/// `GET /api/smart_money/leaderboard.json?limit=50`: smart wallets with their currently tracked positions.
 pub async fn leaderboard(
     State(s): State<AppState>,
     ApiQuery(q): ApiQuery<LimitQuery>,
@@ -156,7 +147,6 @@ pub async fn leaderboard(
 struct Signals {
     window: Window,
     count: usize,
-    /// Largest `|smart_net_change_usd|` first.
     data: Vec<SmartSignal>,
     updated: Millis,
 }

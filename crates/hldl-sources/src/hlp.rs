@@ -1,19 +1,5 @@
-//! HLP strategy vault positions.
-//!
-//! The Hyperliquidity Provider vault [`HLP_VAULT`] trades through child
-//! vaults. `vaultDetails` of the parent lists them in
-//! `relationship.data.childAddresses` (`relationship.type` = `"parent"`);
-//! each child's own `vaultDetails` carries its name (live: "HLP Strategy A",
-//! "HLP Liquidator 2", ...) and `relationship.type` = `"child"`. Shape per
+//! HLP strategy vault positions, from `vaultDetails` and `clearinghouseState` of the child vaults.
 //! <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint>
-//! (`vaultDetails`), checked live.
-//!
-//! Every [`POLL_EVERY`] the `clearinghouseState` (weight 2) of each child is
-//! read into an [`HlpStrategy`]. The child list is refreshed every
-//! [`CHILDREN_EVERY`] (one `vaultDetails`, weight 20); a child's name is
-//! fetched once and kept (one `vaultDetails` per [`NAME_EVERY`] until all
-//! names are known). All calls are paid from the
-//! `market_ctx` budget (see [`crate::BudgetSplit`]).
 
 use std::{
     collections::HashMap,
@@ -36,16 +22,12 @@ use crate::{
 
 pub(crate) const FEED: &str = "hyperliquid_hlp";
 
-/// The HLP parent vault.
 pub(crate) const HLP_VAULT: &str = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303";
 pub(crate) const POLL_EVERY: Duration = Duration::from_secs(30);
 pub(crate) const CHILDREN_EVERY: Duration = Duration::from_secs(30 * 60);
-/// Most child vaults accepted from upstream (7 live).
 pub(crate) const MAX_CHILDREN: usize = 32;
 const MAX_NAME_CHARS: usize = 64;
-/// At most one missing child name is looked up per this interval.
 pub(crate) const NAME_EVERY: Duration = Duration::from_secs(120);
-/// Wait after our own budget refused a call.
 const BUDGET_RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
@@ -71,9 +53,7 @@ struct RawRelationshipData {
     child_addresses: Vec<serde_json::Value>,
 }
 
-/// Child vault addresses from the parent's `vaultDetails`, deduplicated, in
-/// upstream order, at most [`MAX_CHILDREN`]. Unparsable entries are skipped.
-/// `None` if the body is not a parent vault.
+/// Unparsable entries are skipped; `None` if the body is not a parent vault.
 pub(crate) fn parse_children(body: &[u8]) -> Option<Vec<Address>> {
     let v: RawVault = serde_json::from_slice(body).ok()?;
     let rel = v.relationship?;
@@ -95,14 +75,12 @@ pub(crate) fn parse_children(body: &[u8]) -> Option<Vec<Address>> {
     Some(out)
 }
 
-/// The vault name from `vaultDetails`: control characters removed, trimmed,
-/// at most 64 characters; `None` if empty or the body is malformed.
+/// Control characters removed, at most 64 characters.
 pub(crate) fn parse_vault_name(body: &[u8]) -> Option<String> {
     let v: RawVault = serde_json::from_slice(body).ok()?;
     clean_text(v.name.as_deref()?, MAX_NAME_CHARS)
 }
 
-/// Build the strategy record from a child's account snapshot.
 pub(crate) fn to_strategy(
     address: Address,
     name: Option<String>,
@@ -146,8 +124,6 @@ impl HlpPoller {
         }
     }
 
-    /// The child list first (nothing to poll without it), then the
-    /// positions, then at most one missing name per [`NAME_EVERY`].
     fn pick(&self, now: Instant) -> Option<Job> {
         if now >= self.next_children {
             return Some(Job::Children);
@@ -209,7 +185,6 @@ impl HlpPoller {
         }
     }
 
-    /// Snapshot every child; `Ok` if at least one succeeded.
     async fn poll(&self, store: &Store, info: &InfoClient) -> Result<(), SourceError> {
         let mut any_ok = false;
         let mut last_err = SourceError::Decode;
@@ -233,7 +208,6 @@ impl HlpPoller {
     }
 }
 
-/// Poll the HLP strategy vaults until shutdown.
 pub(crate) async fn run(
     store: Arc<Store>,
     info: Arc<InfoClient>,
@@ -278,7 +252,6 @@ pub(crate) async fn run(
                 health.fail(&store, &e);
                 let delay = backoff.next_delay(healthy_since.elapsed());
                 let delay = match job {
-                    // Keep polling known children; retry the list or a name later.
                     Job::Children if !p.children.is_empty() => delay.max(POLL_EVERY),
                     Job::Name(_) => delay.max(NAME_EVERY),
                     _ => delay,
@@ -294,7 +267,7 @@ mod tests {
     use super::*;
     use crate::parse::{parse_clearinghouse, tests::addr};
 
-    // Live `vaultDetails` of the HLP vault, trimmed (portfolio and followers cut).
+    // Live `vaultDetails` of the HLP vault, trimmed.
     const PARENT: &str = r#"{"name":"Hyperliquidity Provider (HLP)","vaultAddress":"0xdfc24b077bc1425ad1dea75bcb6f8158e10df303","leader":"0xcccccccccccccccccccccccccccccccccccccccc","description":"This community-owned vault provides liquidity to Hyperliquid through multiple market making strategies","portfolio":[],"apr":0.05,"followerState":null,"leaderFraction":0.0,"leaderCommission":0,"followers":[],"maxDistributable":1.0,"maxWithdrawable":1.0,"isClosed":false,
       "relationship":{"type":"parent","data":{"childAddresses":["0x010461c14e146ac35fe42271bdc1134ee31c703a","0x2e3d94f0562703b25c83308a05046ddaf9a8dd14","0x2ed5c4484ea3ff8b57d5f2fb152a40d9f2b68308","0x31ca8395cf837de08b24da3f660e77761dfb974b","0x469f690213c467c39a23efacfd2816896009d7d8","0x5e177e5e39c0f4e421f5865a6d8beed8d921cb70","0xb0a55f13d22f66e6d495ac98113841b2326e9540"]}},
       "allowDeposits":true,"alwaysCloseOnWithdraw":false}"#;
@@ -306,7 +279,6 @@ mod tests {
         let c = parse_children(PARENT.as_bytes()).expect("parent");
         assert_eq!(c.len(), 7);
         assert_eq!(c[0], addr("0x010461c14e146ac35fe42271bdc1134ee31c703a"));
-        // The liquidator vault used for liquidation detection is one of them.
         assert!(c.contains(&addr(crate::hl_poll::LIQUIDATOR_VAULT)));
         assert_eq!(
             parse_vault_name(PARENT.as_bytes()).as_deref(),
@@ -381,7 +353,6 @@ mod tests {
         let mut p = HlpPoller::new(addr(HLP_VAULT), t0);
         assert_eq!(p.pick(t0), Some(Job::Children));
         p.reschedule(Job::Children, t0 + CHILDREN_EVERY);
-        // No children known yet: nothing to poll.
         assert_eq!(p.pick(t0), None);
         let a = addr("0x010461c14e146ac35fe42271bdc1134ee31c703a");
         let b = addr("0x31ca8395cf837de08b24da3f660e77761dfb974b");
@@ -389,7 +360,6 @@ mod tests {
         assert_eq!(p.pick(t0), Some(Job::Poll));
         p.reschedule(Job::Poll, t0 + POLL_EVERY);
         assert_eq!(p.pick(t0), None);
-        // Positions come before names.
         let t1 = t0 + NAME_EVERY;
         assert_eq!(p.pick(t1), Some(Job::Poll));
         p.reschedule(Job::Poll, t1 + POLL_EVERY);
@@ -400,7 +370,6 @@ mod tests {
         assert_eq!(p.pick(t1), None);
         p.reschedule(Job::Name(b), t1 + NAME_EVERY);
         assert_eq!(p.pick(t1 + POLL_EVERY), Some(Job::Poll));
-        // A child that left the list loses its name.
         p.set_children(vec![b]);
         assert!(!p.names.contains_key(&a));
         assert_eq!(p.pick(t0 + CHILDREN_EVERY), Some(Job::Children));

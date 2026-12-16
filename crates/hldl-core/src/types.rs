@@ -9,8 +9,7 @@ use crate::Millis;
 /// Interned coin symbol, e.g. `BTC` or `xyz:TSLA`.
 pub type Coin = Arc<str>;
 
-/// 20-byte EVM address. Parses `0x` + 40 hex chars (any case); displays and
-/// serializes as lowercase `0x…`.
+/// 20-byte EVM address, serialized as lowercase `0x` hex.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Address(pub [u8; 20]);
 
@@ -43,7 +42,6 @@ impl fmt::Debug for Address {
         fmt::Display::fmt(self, f)
     }
 }
-// Serialize as the Display string; Deserialize via FromStr.
 impl Serialize for Address {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
@@ -65,7 +63,6 @@ pub enum Exchange {
     Okx,
 }
 
-/// Direction of a position (also: side of the position that was liquidated).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
@@ -81,14 +78,13 @@ pub enum TradeSide {
     Sell,
 }
 
-/// A public Hyperliquid trade.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Trade {
     pub coin: Coin,
     pub side: TradeSide,
     pub px: f64,
     pub sz: f64,
-    /// `px * sz` in USD.
+    /// USD (`px * sz`).
     pub notional: f64,
     pub time: Millis,
     pub tid: u64,
@@ -100,8 +96,7 @@ pub struct Trade {
     pub seller: Option<Address>,
 }
 
-/// A forced liquidation on any venue. `side` is the side of the position
-/// that was closed (a long liquidation is a forced sell).
+/// `side` is the side of the position closed (a long liquidation is a forced sell).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Liquidation {
     pub exchange: Exchange,
@@ -115,7 +110,6 @@ pub struct Liquidation {
     pub user: Option<Address>,
 }
 
-/// One open perp position of a tracked wallet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Position {
     pub address: Address,
@@ -124,10 +118,9 @@ pub struct Position {
     /// Absolute size in coin units.
     pub size: f64,
     pub entry_px: f64,
-    /// Latest mid at the time of the snapshot, if known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark_px: Option<f64>,
-    /// Position value in USD.
+    /// USD.
     pub notional: f64,
     pub unrealized_pnl: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,8 +131,7 @@ pub struct Position {
 }
 
 impl Position {
-    /// Distance from `mark_px` to `liquidation_px` as a positive percentage
-    /// of `mark_px`. `None` if either price is unknown or non-positive.
+    /// Percent distance from `mark_px` to `liquidation_px`, relative to `mark_px`; `None` if either price is unknown or non-positive.
     #[must_use]
     pub fn distance_to_liq_pct(&self) -> Option<f64> {
         let mark = self.mark_px.filter(|p| p.is_finite() && *p > 0.0)?;
@@ -148,7 +140,6 @@ impl Position {
     }
 }
 
-/// Full snapshot of one wallet's perp account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccountSnapshot {
     pub address: Address,
@@ -158,30 +149,28 @@ pub struct AccountSnapshot {
     pub updated: Millis,
 }
 
-/// Per-asset market context (from Hyperliquid `metaAndAssetCtxs`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AssetCtx {
     pub coin: Coin,
-    /// Perp dex name; empty string for the main dex.
+    /// Empty for the main dex.
     pub dex: Arc<str>,
     pub mark_px: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mid_px: Option<f64>,
     pub oracle_px: f64,
-    /// Hourly funding rate as a fraction.
+    /// Hourly rate as a fraction.
     pub funding: f64,
-    /// Open interest in coin units.
+    /// Coin units.
     pub open_interest: f64,
     pub open_interest_usd: f64,
     pub day_volume_usd: f64,
-    /// Price 24 hours ago (Hyperliquid `prevDayPx`), if known.
+    /// Hyperliquid `prevDayPx`: price 24 hours ago.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prev_day_px: Option<f64>,
     pub max_leverage: u32,
     pub updated: Millis,
 }
 
-/// A large Polymarket fill.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PolyTrade {
     pub wallet: Arc<str>,
@@ -199,7 +188,6 @@ pub struct PolyTrade {
     pub tx: Arc<str>,
 }
 
-/// A Polymarket leaderboard entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PolyTrader {
     pub wallet: Arc<str>,
@@ -210,7 +198,6 @@ pub struct PolyTrader {
     pub rank: u32,
 }
 
-/// Look-back window accepted by the API.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Window {
     M5,
@@ -231,7 +218,6 @@ pub enum Window {
 pub struct WindowError;
 
 impl Window {
-    /// Windows offered on liquidation endpoints.
     pub const LIQUIDATIONS: &'static [Window] = &[
         Self::M10,
         Self::H1,
@@ -241,9 +227,7 @@ impl Window {
         Self::D2,
         Self::D7,
     ];
-    /// Windows offered on order-flow imbalance endpoints.
     pub const IMBALANCE: &'static [Window] = &[Self::M5, Self::M15, Self::H1, Self::H4, Self::H24];
-    /// Windows offered on rolling liquidation totals.
     pub const TOTALS: &'static [Window] =
         &[Self::M5, Self::M15, Self::H1, Self::H2, Self::H3, Self::H4];
 
@@ -265,7 +249,6 @@ impl Window {
             Self::D7 => 168 * HOUR,
         }
     }
-    /// Canonical label, e.g. `"10m"`, `"24h"`, `"7d"`.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -284,7 +267,6 @@ impl Window {
     }
 }
 
-/// Parses the labels returned by [`Window::label`].
 impl FromStr for Window {
     type Err = WindowError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

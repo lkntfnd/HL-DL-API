@@ -1,13 +1,13 @@
 # HL-DL-API HTTP API
 
-HL-DL-API by lkntfnd is a self-hosted Hyperliquid data layer. This document
-describes the HTTP API served by `hldl-server`.
+HL-DL-API by lkntfnd is a self-hosted Hyperliquid data layer. `hldl-server`
+serves the HTTP API described here.
 
 - Base URL: `http://<HLDL_BIND>` (default `http://127.0.0.1:8080`)
 - Methods: `GET` and `HEAD` only. Any other method returns `405`.
 - Responses are JSON (`application/json`) unless stated otherwise.
 - Times are epoch milliseconds (UTC). USD amounts are floating point.
-- Responses may be gzip or brotli compressed when the client sends `Accept-Encoding`.
+- Responses are gzip or brotli compressed when the client sends `Accept-Encoding`.
 
 ## Contents
 
@@ -94,15 +94,16 @@ curl -H "X-API-Key: $HLDL_KEY" http://127.0.0.1:8080/api/trades.json
 - The server stores only SHA-256 digests. A presented key is hashed and compared
   in constant time against every configured digest.
 - Keys longer than 256 bytes are rejected without hashing.
-- The presented key is always checked first: a valid key is accepted from
-  any client, whatever its failure count.
-- Failed attempts are counted per client IP. Beyond `HLDL_AUTH_FAIL_PER_MIN`
+- The presented key is checked first, so a valid key is accepted from any
+  client whatever its failure count.
+- Failed attempts are counted per client IP. Past `HLDL_AUTH_FAIL_PER_MIN`
   failures per minute, further wrong keys from that IP get
-  `429 auth_rate_limited` with `Retry-After` instead of `401`. The same
-  happens to everyone's wrong keys once `HLDL_AUTH_FAIL_GLOBAL_PER_MIN`
-  failures per minute are reached across all clients.
-- Requests to authenticated routes without any key count against the public
-  per-IP limit (`HLDL_PUBLIC_RATE_PER_MIN`); beyond it they get `429 rate_limited`.
+  `429 auth_rate_limited` with `Retry-After` instead of `401`. Everyone's wrong
+  keys get the same answer once `HLDL_AUTH_FAIL_GLOBAL_PER_MIN` failures per
+  minute are reached across all clients.
+- A request to an authenticated route without any key counts against the public
+  per-IP limit (see [Rate limits](#rate-limits)) and gets `429 rate_limited`
+  beyond it.
 - Query keys can leak into proxy and browser logs. The server never logs query
   strings: request logs carry the matched route only. `X-API-Key` and
   `Authorization` are marked sensitive and never logged.
@@ -131,23 +132,34 @@ A limited request gets `429` with a `Retry-After` header in seconds. Too many
 requests in flight gives `503 overloaded` with `Retry-After: 1`. A connection
 beyond `HLDL_MAX_CONNECTIONS` is closed without a response.
 
-Other limits: request bodies over 16 KiB are refused (`413`); a request that
-produces no response headers within 30 s gets `504 timeout` (streams are not
-cut once open). HTTP/1 clients must send complete request headers within 10 s,
-and an idle keep-alive connection is closed after 10 s. HTTP/2 connections are
-pinged every 20 s and closed if the peer does not answer within 10 s. On
-shutdown the server stops accepting, lets requests in flight finish for up to
-10 s, then closes the remaining connections.
+Other limits:
+
+- Request bodies over 16 KiB are refused (`413`).
+- A request that produces no response headers within 30 s gets `504 timeout`.
+  Streams are not cut once open.
+- HTTP/1 clients must send complete request headers within 10 s. An idle
+  keep-alive connection is closed after 10 s.
+- HTTP/2 connections are pinged every 20 s and closed if the peer does not
+  answer within 10 s.
+- On shutdown the server stops accepting and lets requests in flight finish for
+  up to 10 s, then closes the remaining connections (see
+  [Persistence](#persistence) for the full sequence).
 
 ### Upstream budget
 
 Proxy endpoints (order book, candles, funding history, wallet data, fills,
-flow) spend the Hyperliquid REST weight of this server. `HLDL_HL_WEIGHT_PER_MIN` (default 800)
-is split into whale polling (`HLDL_WHALE_POLL_SHARE`, default a quarter), market
-contexts (a quarter) and the proxy budget (the rest: 400/min by default). Each
-API key may spend `HLDL_UPSTREAM_SHARE_PER_KEY` of the proxy budget per minute.
-A request may start while the key's balance covers its first upstream call;
-what it actually spent is deducted afterwards, and the key then waits
+flow) spend the Hyperliquid REST weight of this server.
+`HLDL_HL_WEIGHT_PER_MIN` (default 800) is split into:
+
+| Share | Default |
+|---|---|
+| Whale polling (`HLDL_WHALE_POLL_SHARE`) | a quarter |
+| Market contexts | a quarter |
+| Proxy budget | the rest: 400/min |
+
+Each API key may spend `HLDL_UPSTREAM_SHARE_PER_KEY` of the proxy budget per
+minute. A request may start while the key's balance covers its first upstream
+call. What it actually spent is deducted afterwards, and the key then waits
 (`429 key_upstream_quota` with `Retry-After`) until the balance recovers.
 Cached responses cost nothing.
 
@@ -207,9 +219,9 @@ Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY
 
 ## Caching
 
-Hyperliquid limits REST weight per IP, and this server shares that budget
-between its own polling and proxied requests. Proxy responses are cached, and
-concurrent identical requests share one upstream call:
+Hyperliquid limits REST weight per IP, and this server spends that budget on
+its own polling and on proxied requests. Proxy responses are cached, and
+concurrent identical requests share one upstream call.
 
 | Data | TTL |
 |---|---|
@@ -219,19 +231,25 @@ concurrent identical requests share one upstream call:
 | Funding history | 60 s |
 | Views computed from the in-memory store | 1 s |
 
-Cache keys contain only validated parameters. Free-form numbers (`min_usd`,
-`limit`, `max_distance_pct`, `min_distance_pct`) and list filters (`coins`,
-`kind`, `tag`, `side`) are applied after the cache, so they cannot multiply
-cache entries or store scans. Bounded integers (`hours`) and enumerations
-(`window`, `market`, `sort`, `by`) may be part of a key. Candle and bar
-`start_time` is rounded down and `end_time` up to the interval boundary, and
-funding-history times to the hour, before the cache key and any upstream
-request are built. `/api/hlp/deltas` rounds `hours` up to one of six values;
-`/api/position_snapshots` and `/api/positions/changes.json` cache one list and
-apply `hours` after the cache. `/api/liquidation_levels` rounds `band_pct` to a multiple of
-0.05 and `range_pct` to a whole number for the same reason. Labels and tags are
-looked up when a view is built, so a changed label shows within 1 s. Upstream failures are remembered for 1 s per cache key, so
-retries inside that second get the same error without a new upstream call.
+Cache keys contain only validated parameters:
+
+- Free-form numbers (`min_usd`, `limit`, `max_distance_pct`, `min_distance_pct`)
+  and list filters (`coins`, `kind`, `tag`, `side`) are applied after the cache,
+  so they cannot multiply cache entries or store scans.
+- Bounded integers (`hours`) and enumerations (`window`, `market`, `sort`,
+  `by`) may be part of a key.
+- Candle and bar `start_time` is rounded down and `end_time` up to the interval
+  boundary, and funding-history times to the hour, before the cache key and any
+  upstream request are built.
+- `/api/hlp/deltas` rounds `hours` up to one of six values.
+- `/api/position_snapshots` and `/api/positions/changes.json` cache one list and
+  apply `hours` after the cache.
+- `/api/liquidation_levels` rounds `band_pct` to a multiple of 0.05 and
+  `range_pct` to a whole number.
+
+Labels and tags are looked up when a view is built, so a changed label shows
+within 1 s. Upstream failures are remembered for 1 s per cache key, so retries
+inside that second get the same error without a new upstream call.
 
 Every cache is bounded by an estimated byte weight. Together they hold at most
 about 380 MiB, whatever the configuration (the cache library's per-entry
@@ -294,21 +312,21 @@ Server-sent events carry the plain objects, without labels or tags.
 starting with `#` are skipped; whitespace around both fields is trimmed.
 Unicode format characters (invisible characters and bidirectional overrides
 such as U+200B-U+200F, U+202A-U+202E, U+2066-U+2069 and U+FEFF) are removed
-from a label, so a label cannot disguise or reverse an address; what remains
-must be 1-64 characters with no control characters. A repeated address keeps
+from a label so it cannot disguise or reverse an address. What remains must be
+1-64 characters with no control characters. A repeated address keeps
 its last label. At most 100 000 labels and 8 MiB. The path must be a regular
 file (not a FIFO, device or directory), and a read that takes longer than 10 s
 is abandoned. An invalid file stops the server at startup with the line number
 (never the line).
 
-The file is checked every 60 s, in a task of its own, and reloaded when its
-modification time or size changes; if the new content is invalid or the read
+A separate task checks the file every 60 s and reloads it when its
+modification time or size changes. If the new content is invalid or the read
 times out, the server logs it and keeps the old labels. Replace the file by
 atomic rename (write a temporary file in the same directory, then `mv` it over
 the old one) so a reload never sees a half-written file.
 
-Leaderboard display names and HLP vault names from Hyperliquid get the same
-treatment: control and format characters are removed.
+Control and format characters are removed from leaderboard display names and
+HLP vault names from Hyperliquid in the same way.
 
 ```
 # desk wallets
@@ -319,7 +337,7 @@ treatment: control and format characters are removed.
 ## Persistence
 
 With `HLDL_DATA_DIR` set, the server writes its history to disk and reads it
-back at startup, so a restart or a deploy keeps it. Without it nothing is
+back at startup, so a restart or deploy keeps it. Without it, nothing is
 written and every start begins with empty history.
 
 | Item | Behaviour |
@@ -356,17 +374,17 @@ Limits and rejected files:
 After a rejected or corrupt file the server restores `.prev` if it is usable,
 otherwise it starts empty. If `.prev` cannot be read either, snapshots are
 off as above, so neither file is overwritten. A problem with the state file
-never stops the server. Renamed files are kept for you to inspect or delete; the server does
-not remove them. A failed snapshot is logged, counted in
+never stops the server. The server does not remove renamed files; inspect or
+delete them yourself. A failed snapshot is logged, counted in
 `persistence.failures` on [`/api/status.json`](#get-apistatusjson) and retried
 at the next interval.
 
 Shutdown: on SIGTERM or Ctrl-C the server stops accepting requests and gives
 connections and tasks (feeds, alerts) up to 10 s to finish (11 s for
 connections). The final snapshot starts after they have stopped, so it holds
-their last events, and is bounded to 20 s; the process waits up to 25 s for
-it. The worst case is about 36 s, so set the service stop timeout above that. The
-shipped unit uses `TimeoutStopSec=45` and the Compose file
+their last events. It is bounded to 20 s, and the process waits up to 25 s for
+it. The worst case is about 36 s, so set the service stop timeout above that.
+The shipped unit uses `TimeoutStopSec=45` and the Compose file
 `stop_grace_period: 45s`.
 
 ## Endpoints
@@ -385,8 +403,9 @@ gets the same limit as grace after startup):
 | `hyperliquid_ctx`, `hyperliquid_whales`, `hyperliquid_hlp`, `hyperliquid_funding`, `polymarket` | 5 min |
 | `hyperliquid_leaderboard` | 45 min |
 | `binance_liquidations`, `bybit_liquidations`, `okx_liquidations` | none: quiet markets are normal, only the connection counts |
- Only these three fields are public; feed error text,
-the version and the upstream budget are on `/api/status.json`.
+
+Only these three fields are public. Feed error text, the version and the
+upstream budget are on `/api/status.json`.
 
 ```json
 {
@@ -413,8 +432,8 @@ Polymarket feeds only. `status` is `ok`, `degraded` or `disabled`.
 
 The OpenAPI 3.1 description of this API (`docs/openapi.json` in the
 repository, compiled into the binary). No key is needed; the route is under
-the public per-IP rate limit. Use it to generate clients or to browse the API
-in any OpenAPI tool.
+the public per-IP rate limit. Generate clients from it or open it in any
+OpenAPI tool.
 
 | Header | Value |
 |---|---|
@@ -734,7 +753,7 @@ price, closest first.
 
 | Query | Default | Range |
 |---|---|---|
-| `max_distance_pct` | `5` | clamped to 0..=100; non-finite → 400 `invalid_param` |
+| `max_distance_pct` | `5` | clamped to 0..=100; non-finite gives `400 invalid_param` |
 | `limit` | `100` | 1..=1000 |
 
 ```json
@@ -839,9 +858,9 @@ mid, else the context mark price.
 
 ### HLP vault
 
-The Hyperliquidity Provider trades through several strategy vaults. Their
-combined net delta is a contrarian read on retail positioning: HLP is the
-counterparty. Needs `HLDL_HLP=true`; one delta sample is taken per minute.
+The Hyperliquidity Provider (HLP) trades through several strategy vaults and
+is the counterparty to retail flow, so its combined net delta mirrors retail
+positioning. Needs `HLDL_HLP=true`; one delta sample is taken per minute.
 
 #### `GET /api/hlp/positions`
 
@@ -912,8 +931,8 @@ with fewer than 30 samples. `sentiment` is `null` until a vault was read.
 
 Hyperliquid liquidations seen by the server: the time of the newest one since
 the server started (`null` before the first), count and USD in the last hour
-and day, and the health of the feed that
-detects them (`healthy`: connected and heard from within the last minute).
+and day, and the health of the feed that detects them (`healthy`: connected and
+heard from within the last minute).
 
 ```json
 {
@@ -1455,8 +1474,8 @@ Engine and per-channel delivery counters since start.
 }
 ```
 
-A channel whose `failed` or `dropped` grows is not reaching its destination:
-check the server log for the channel name and HTTP status.
+When `failed` or `dropped` grows for a channel, alerts are not reaching its
+destination. The server log names the channel and the HTTP status.
 
 ## Live stream (SSE)
 
@@ -1508,7 +1527,7 @@ event: lagged
 data: {"skipped":12}
 ```
 
-Behind nginx, the server sends `X-Accel-Buffering: no`; also set
+The server sends `X-Accel-Buffering: no` for nginx. Also set
 `proxy_read_timeout` above 15 s.
 
 ## Metrics

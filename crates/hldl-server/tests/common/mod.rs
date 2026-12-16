@@ -21,7 +21,6 @@ use tokio::sync::watch;
 use tower::ServiceExt;
 
 pub const KEY: &str = "hldl_test_key_0123456789abcdef";
-/// A second valid key, for checks that one key does not affect another.
 pub const KEY2: &str = "hldl_test_key_second_fedcba9876";
 pub const MIN: Millis = 60_000;
 
@@ -29,7 +28,6 @@ pub fn key_hash() -> [u8; 32] {
     auth::parse_hash_hex(&auth::hash_key_hex(KEY.as_bytes())).unwrap()
 }
 
-/// Config with one key, no feeds, and an upstream that is never reachable.
 pub fn test_config() -> ServerConfig {
     ServerConfig {
         key_hashes: vec![
@@ -56,7 +54,6 @@ pub struct TestApp {
     pub router: Router,
     pub store: Arc<Store>,
     pub state: AppState,
-    // Keeps streams open: they end when this is dropped or set.
     pub shutdown: watch::Sender<bool>,
 }
 
@@ -143,16 +140,6 @@ pub fn position(
     }
 }
 
-/// Synthetic data used by the API tests. Liquidation figures:
-///
-/// | exchange    | coin | side  | usd     | age    |
-/// |-------------|------|-------|---------|--------|
-/// | hyperliquid | BTC  | long  | 100_000 | 2 min  |
-/// | binance     | BTC  | short | 200_000 | 3 min  |
-/// | hyperliquid | ETH  | short |  50_000 | 30 min |
-/// | bybit       | BTC  | long  |  10_000 | 100 min|
-/// | okx         | ETH  | long  |   5_000 | 20 h   |
-/// | hyperliquid | BTC  | long  |   1_000 | 3 d    |
 pub fn seed_store(store: &Store) {
     store.set_mids([
         (store.intern("BTC"), 100_000.0),
@@ -164,7 +151,6 @@ pub fn seed_store(store: &Store) {
         ctx("ETH", "", 4_000.0),
         ctx("xyz:TSLA", "xyz", 250.0),
     ]);
-    // Oldest first.
     for l in [
         liq(
             Exchange::Hyperliquid,
@@ -205,7 +191,6 @@ pub fn seed_store(store: &Store) {
             seller: Some(addr(seller)),
         });
     }
-    // Positions: long whales on BTC, a short on ETH, one close to liquidation.
     store.upsert_account(AccountSnapshot {
         address: addr(10),
         account_value: 1_000_000.0,
@@ -293,7 +278,6 @@ pub async fn send(router: &Router, req: Request<Body>) -> Resp {
     }
 }
 
-/// Authenticated GET with the `X-API-Key` header.
 pub async fn get(router: &Router, uri: &str) -> Resp {
     send(
         router,
@@ -305,7 +289,6 @@ pub async fn get(router: &Router, uri: &str) -> Resp {
     .await
 }
 
-/// GET with a given key in `X-API-Key`.
 pub async fn get_with(router: &Router, uri: &str, key: &str) -> Resp {
     send(
         router,
@@ -317,7 +300,6 @@ pub async fn get_with(router: &Router, uri: &str, key: &str) -> Resp {
     .await
 }
 
-/// GET without credentials.
 pub async fn get_anon(router: &Router, uri: &str) -> Resp {
     send(router, request("GET", uri).body(Body::empty()).unwrap()).await
 }

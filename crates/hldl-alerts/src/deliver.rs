@@ -1,8 +1,4 @@
 //! Per-channel delivery: bounded queue, rate limit, retries, signing.
-//!
-//! Errors and logs carry the channel name, the HTTP status or a URL-free
-//! transport error. Request URLs (which hold Telegram tokens and Discord
-//! webhook secrets) are built per request and never stored in an error.
 
 use std::{
     collections::VecDeque,
@@ -24,18 +20,15 @@ use crate::{
     format::{Message, discord_text, telegram_html},
 };
 
-/// Per-request timeout.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// Largest response body read (only to find a `retry_after`).
+/// Only read to find a `retry_after`.
 const MAX_ERROR_BODY: usize = 8 * 1024;
 
-/// An alert on its way to one or more channels.
 #[derive(Debug)]
 pub(crate) struct Outgoing {
     pub alert: FiredAlert,
     pub message: Message,
-    /// Unique id of this alert (32 hex characters), the same on every retry
-    /// and every channel: webhook `id` and `X-HLDL-Delivery`.
+    /// 32 hex characters, the same on every retry and channel: webhook `id` and `X-HLDL-Delivery`.
     pub delivery_id: String,
 }
 
@@ -49,10 +42,7 @@ impl Outgoing {
     }
 }
 
-/// 128 bits as 32 lowercase hex characters, unique across alerts and
-/// restarts: two SipHash-1-3 outputs keyed by the process's random
-/// `RandomState` seed (from the OS), over a process-wide counter, the clock
-/// and the process id. Not a secret; receivers use it to drop duplicates.
+/// 128 bits as 32 lowercase hex characters, unique across alerts and restarts; not a secret.
 fn delivery_id() -> String {
     use std::{
         collections::hash_map::RandomState,
@@ -78,7 +68,6 @@ fn delivery_id() -> String {
     format!("{:016x}{:016x}", half(0), half(1))
 }
 
-/// Monotonic counters of one channel.
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
     pub enqueued: AtomicU64,
@@ -92,7 +81,7 @@ fn bump(c: &AtomicU64) {
     c.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Retry schedule. Production: 4 attempts, 1 s doubling, waits capped at 60 s.
+/// Production: 4 attempts, 1 s doubling, waits capped at 60 s.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RetryPolicy {
     pub attempts: u32,
@@ -111,15 +100,14 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// Wait before retry number `retry` (0-based): `Retry-After` when given,
-    /// else exponential backoff; both capped at `max_wait`.
+    /// `retry` is 0-based; `Retry-After` wins over backoff, both capped at `max_wait`.
     fn wait(&self, retry: u32, retry_after: Option<Duration>) -> Duration {
         let backoff = self.base.saturating_mul(2u32.saturating_pow(retry));
         retry_after.unwrap_or(backoff).min(self.max_wait)
     }
 }
 
-/// Sliding one-minute window: at most `per_min` sends in any 60 s.
+/// At most `per_min` sends in any 60 s.
 #[derive(Debug)]
 pub(crate) struct RateLimiter {
     per_min: usize,
@@ -136,7 +124,7 @@ impl RateLimiter {
             sent: VecDeque::with_capacity(per_min),
         }
     }
-    /// How long to wait before the next send at `now`; `None` to send now.
+    /// `None` means send now.
     pub fn delay(&mut self, now: Instant) -> Option<Duration> {
         while self
             .sent
@@ -160,7 +148,7 @@ impl RateLimiter {
     }
 }
 
-/// `sha256=<hex>` of HMAC-SHA256(`key`, `"<ts>.<body>"`).
+/// `sha256=<hex>` of HMAC-SHA256(`key`, `<ts>.<body>`).
 pub(crate) fn signature(key: &[u8], ts: &str, body: &[u8]) -> String {
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
         // HMAC accepts keys of any length; this branch is unreachable.
@@ -172,7 +160,6 @@ pub(crate) fn signature(key: &[u8], ts: &str, body: &[u8]) -> String {
     format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
 }
 
-/// Resolves once shutdown is `true` or the sender is gone.
 pub(crate) async fn shutdown_signal(rx: &mut watch::Receiver<bool>) {
     loop {
         if *rx.borrow_and_update() {
@@ -184,7 +171,6 @@ pub(crate) async fn shutdown_signal(rx: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Sleep for `d`; `true` if shutdown came first.
 async fn sleep_or_shutdown(d: Duration, rx: &mut watch::Receiver<bool>) -> bool {
     tokio::select! {
         () = tokio::time::sleep(d) => false,
@@ -192,7 +178,7 @@ async fn sleep_or_shutdown(d: Duration, rx: &mut watch::Receiver<bool>) -> bool 
     }
 }
 
-/// One HTTP client for every channel: 10 s timeout, no redirects.
+/// 10 s timeout, no redirects.
 pub(crate) fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -390,8 +376,6 @@ async fn deliver(
     }
 }
 
-/// Worker for one channel: drains its queue until shutdown, then counts
-/// whatever is still queued as dropped.
 pub(crate) async fn run_channel(
     cfg: ChannelConfig,
     mut rx: mpsc::Receiver<Arc<Outgoing>>,
@@ -467,8 +451,7 @@ pub(crate) mod tests {
             hex::encode(mac.finalize().into_bytes()),
             "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
         );
-        // Framing "<ts>.<body>", reference from
-        // `printf '%s' '1700000000.{"rule":"x"}' | openssl dgst -sha256 -hmac key`.
+        // Reference: `printf '%s' '1700000000.{"rule":"x"}' | openssl dgst -sha256 -hmac key`.
         assert_eq!(
             signature(b"key", "1700000000", br#"{"rule":"x"}"#),
             "sha256=a2f8b08193bd626a5b822d24688b5d75c3ab6249a0bee25d67570636d03df1eb"
@@ -524,7 +507,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A captured HTTP request.
     #[derive(Clone, Debug)]
     pub(crate) struct Seen {
         pub path: String,
@@ -541,11 +523,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Scripted response: status, extra headers, body.
     pub(crate) type Reply = (u16, Vec<(&'static str, String)>, String);
 
-    /// Minimal HTTP/1.1 stub on 127.0.0.1: answers each request with the next
-    /// scripted `(status, extra headers, body)`, repeating the last one.
     pub(crate) fn stub(script: Vec<Reply>) -> (String, Arc<Mutex<Vec<Seen>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback (needs no sandbox)");
         let addr = listener.local_addr().unwrap();
@@ -829,7 +808,6 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn transport_errors_never_contain_the_url() {
-        // Nothing listens on port 9 of loopback: connect fails.
         let target = Target::Telegram {
             token: Secret::new("123456789:AAH-super-secret"),
             chat_id: "1".to_owned(),

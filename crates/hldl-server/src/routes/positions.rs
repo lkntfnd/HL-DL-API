@@ -1,5 +1,4 @@
-//! Positions of tracked whale wallets, their changes and near-liquidation
-//! history.
+//! Positions of tracked whale wallets, their changes and near-liquidation history.
 
 use std::sync::Arc;
 
@@ -20,7 +19,6 @@ use crate::{
 
 const HOUR: Millis = 3_600_000;
 
-/// Positions per side on `/api/positions/all.json`.
 pub const PER_COIN: usize = 50;
 
 #[derive(Debug, Deserialize)]
@@ -32,7 +30,6 @@ pub struct TopQuery {
 
 #[derive(Debug, Serialize)]
 struct Sides<'a> {
-    /// Largest notional first.
     longs: &'a [Labeled<Position>],
     shorts: &'a [Labeled<Position>],
 }
@@ -71,10 +68,8 @@ pub async fn top(
     Ok(json_response(body))
 }
 
-/// Largest `limit` on `/api/positions.json`.
 const MAX_TOP: usize = 500;
 
-/// The largest `n` positions of one side in `market`, optionally one coin.
 fn top_in_market(
     book: &hldl_core::PositionBook,
     coin: Option<&str>,
@@ -94,7 +89,6 @@ fn top_in_market(
     }
 }
 
-/// Cached top `MAX_TOP` positions of one side, market and optional coin.
 async fn top_list(
     s: &AppState,
     coin: Option<Coin>,
@@ -221,7 +215,6 @@ struct NearPosition<'a> {
 struct Near<'a> {
     max_distance_pct: f64,
     count: usize,
-    /// Closest to liquidation first.
     data: Vec<NearPosition<'a>>,
     updated: Millis,
 }
@@ -234,8 +227,6 @@ pub async fn near_liquidation(
     let max_pct = validate::pct("max_distance_pct", q.max_distance_pct, 5.0, 100.0)?;
     let limit = validate::limit(q.limit, 100, MAX_NEAR);
     let store = Arc::clone(&s.store);
-    // One cached list (closest first, up to the largest limit and distance);
-    // `max_distance_pct` and `limit` are applied after the cache.
     let all = get_or_fetch(&s.caches.positions, "near".to_owned(), async move {
         blocking(move || {
             let list = store.positions.read().near_liquidation(100.0, MAX_NEAR);
@@ -267,7 +258,6 @@ pub async fn near_liquidation(
     Ok(json_response(body))
 }
 
-/// Largest `limit` on `/api/positions/near_liquidation.json`.
 const MAX_NEAR: usize = 1_000;
 
 const KINDS: &[(&str, ChangeKind)] = &[
@@ -278,7 +268,6 @@ const KINDS: &[(&str, ChangeKind)] = &[
     ("flipped", ChangeKind::Flipped),
 ];
 
-/// Tag names accepted by `tag=`.
 pub const TAGS: &[(&str, Tags)] = &[
     ("whale", Tags::WHALE),
     ("watchlist", Tags::WATCHLIST),
@@ -288,7 +277,6 @@ pub const TAGS: &[(&str, Tags)] = &[
     ("liquidator", Tags::LIQUIDATOR),
 ];
 
-/// Largest `limit` on `/api/positions/changes.json`.
 pub const MAX_CHANGES: usize = 5_000;
 
 #[derive(Debug, Deserialize)]
@@ -304,10 +292,8 @@ pub struct ChangesQuery {
 #[derive(Debug, Serialize)]
 struct Changes<'a> {
     hours: u32,
-    /// Matches (before `limit`).
     count: usize,
     truncated: bool,
-    /// Newest first.
     data: Vec<&'a Labeled<PositionChange>>,
     updated: Millis,
 }
@@ -335,7 +321,6 @@ pub async fn changes(
     let hours = validate::int_in("hours", q.hours, 24, 1, 24)?;
     let limit = validate::limit(q.limit, 200, MAX_CHANGES);
     let store = Arc::clone(&s.store);
-    // One cached copy of the whole ring; every parameter applies after it.
     let all = get_or_fetch(&s.caches.changes, "changes".to_owned(), async move {
         blocking(move || {
             let list: Vec<PositionChange> = {
@@ -375,9 +360,7 @@ pub async fn changes(
     Ok(json_response(body))
 }
 
-/// The whole retained (24 h) snapshot history of one symbol (or of every
-/// symbol), labelled, newest first. One cache entry per symbol: `hours` and
-/// the other filters apply after the cache.
+/// The whole retained (24 h) snapshot history of one symbol (or of every symbol), labelled, newest first.
 async fn snapshot_list(
     s: &AppState,
     symbol: Option<Coin>,
@@ -401,7 +384,6 @@ async fn snapshot_list(
     .await
 }
 
-/// Largest `limit` on `/api/position_snapshots`.
 pub const MAX_SNAPSHOTS: usize = 5_000;
 
 #[derive(Debug, Deserialize)]
@@ -420,13 +402,10 @@ struct Snapshots<'a> {
     hours: u32,
     count: usize,
     truncated: bool,
-    /// Newest first.
     data: Vec<&'a Labeled<NearLiqSnapshot>>,
     updated: Millis,
 }
 
-/// `GET /api/position_snapshots?symbol=&hours=24&side=&min_distance_pct=&max_distance_pct=&limit=1000`:
-/// per-minute snapshots of tracked positions close to liquidation.
 pub async fn snapshots(
     State(s): State<AppState>,
     ApiQuery(q): ApiQuery<SnapshotsQuery>,
@@ -456,7 +435,6 @@ pub async fn snapshots(
         let cutoff = now_ms() - i64::from(hours) * HOUR;
         let mut data = Vec::with_capacity(limit.min(1_024));
         let mut count = 0usize;
-        // Newest first, so the look-back ends the scan.
         for x in all
             .iter()
             .take_while(|x| x.item.time >= cutoff)

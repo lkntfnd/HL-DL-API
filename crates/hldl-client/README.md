@@ -1,9 +1,7 @@
 # hldl-client
 
 Typed async Rust client for the HL-DL-API HTTP API and its live stream.
-Every endpoint in `docs/API.md`, including alerts and `/api/openapi.json`, has one method; responses decode into
-structs that match the server's JSON, so a changed server shows up as a
-decode error, not as a silently missing field.
+Every endpoint in `docs/API.md`, including alerts and `/api/openapi.json`, has one method. Responses decode into structs that match the server's JSON, so a changed server response fails with a decode error and no field goes missing silently.
 
 ```toml
 [dependencies]
@@ -48,7 +46,7 @@ let client = Client::builder("https://hldl.example.com")
 - With a key, plain `http` is accepted only to a loopback host (`localhost`,
   `127.0.0.0/8`, `::1`), because the key would otherwise travel in clear
   text. `build()` fails with `Error::InvalidInput` for any other host unless
-  you call `.allow_insecure_http(true)`. Use `https` instead where you can.
+  you call `.allow_insecure_http(true)`. Use `https` where you can.
 - Response bodies are read in chunks up to `.max_response_bytes(n)` (default
   64 MiB, `DEFAULT_MAX_RESPONSE_BYTES`). A larger body fails with
   `Error::TooLarge` without being read in full.
@@ -57,8 +55,7 @@ let client = Client::builder("https://hldl.example.com")
 
 ## Parameters
 
-Each endpoint with options takes a small struct with `Default`, set with
-chained methods. Values are checked before a request is sent (windows against
+Each endpoint with options takes a small struct that implements `Default` and is set with chained methods. Values are checked before a request is sent (windows against
 the endpoint's set, coin syntax, ranges such as `hours`, finite numbers,
 addresses) and fail with `Error::InvalidInput`.
 

@@ -1,8 +1,4 @@
 //! Net buying or selling of one wallet over the last hour, from its fills.
-//!
-//! ```sh
-//! HLDL_URL=http://127.0.0.1:8080 HLDL_KEY=... cargo run -p hldl-client --example wallet_flow
-//! ```
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use hldl_client::Client;

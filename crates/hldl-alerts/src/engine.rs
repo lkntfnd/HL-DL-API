@@ -1,5 +1,4 @@
-//! Engine: event and periodic loops, cooldowns, the recent-alert ring,
-//! counters, and the per-channel queues.
+//! Event and periodic loops, cooldowns, the recent-alert ring, counters and per-channel queues.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -24,17 +23,12 @@ use crate::{
     rules::{Candidate, eval_event, eval_periodic},
 };
 
-/// Alerts kept for [`Alerts::recent`].
 pub const RECENT_MAX: usize = 1_000;
-/// Cooldown entries kept before the oldest are evicted.
 const COOLDOWN_MAX: usize = 20_000;
-/// Size a full cooldown map is cut back to (90 % of the cap), so the next
-/// prune comes only after another `COOLDOWN_MAX - COOLDOWN_LOW` inserts.
+/// Size a full cooldown map is pruned to (90 % of the cap).
 const COOLDOWN_LOW: usize = COOLDOWN_MAX / 10 * 9;
-/// Periodic rules run this often.
 pub const PERIODIC_INTERVAL: Duration = Duration::from_secs(60);
 
-/// One alert that passed its rule and cooldown.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FiredAlert {
     /// Increasing per process.
@@ -43,30 +37,25 @@ pub struct FiredAlert {
     pub kind: RuleKind,
     /// Event time (stream rules) or evaluation time (periodic rules), epoch ms.
     pub time: Millis,
-    /// Cooldown key within the rule, e.g. `BTC` or `0x…:ETH`.
+    /// Cooldown key within the rule, e.g. `BTC` or `0x...:ETH`.
     pub subject: String,
-    /// Plain-text message.
     pub text: String,
     /// The matched event or state as JSON, plus wallet label and tags.
     pub data: serde_json::Value,
-    /// Channel names the alert was queued to.
     pub channels: Vec<String>,
 }
 
-/// A rule as exposed read-only (no secrets, no URLs).
 #[derive(Clone, Debug, Serialize)]
 pub struct RuleSummary {
     pub name: String,
     pub kind: RuleKind,
     pub enabled: bool,
-    /// `true` for rules evaluated every 60 s from store state.
     pub periodic: bool,
     pub channels: Vec<String>,
     pub cooldown_secs: u64,
     pub filters: Filters,
 }
 
-/// A channel as exposed read-only (name and kind only).
 #[derive(Clone, Debug, Serialize)]
 pub struct ChannelSummary {
     pub name: String,
@@ -75,12 +64,10 @@ pub struct ChannelSummary {
     pub queue_size: usize,
 }
 
-/// Delivery counters of one channel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ChannelStats {
     pub name: String,
     pub kind: ChannelKind,
-    /// Alerts accepted into the queue.
     pub enqueued: u64,
     pub delivered: u64,
     /// Gave up after retries, or a non-retryable response.
@@ -91,28 +78,21 @@ pub struct ChannelStats {
     pub retries: u64,
 }
 
-/// Engine counters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AlertStats {
-    /// Alerts that passed rule and cooldown.
     pub fired: u64,
-    /// Matches held back by a cooldown.
     pub suppressed: u64,
     /// Stream events skipped because the subscriber fell behind.
     pub lagged: u64,
-    /// Stream events evaluated.
     pub events: u64,
-    /// Periodic evaluations run.
     pub periodic_runs: u64,
     pub channels: Vec<ChannelStats>,
 }
 
-/// Last fire time per rule and subject, bounded.
 #[derive(Debug, Default)]
 pub(crate) struct Cooldown {
     /// `(rule index, subject)` to the time the cooldown ends.
     until: HashMap<(usize, String), Millis>,
-    /// Prunes run because the map went over the cap.
     full_prunes: u64,
 }
 
@@ -134,9 +114,7 @@ impl Cooldown {
         true
     }
 
-    /// Drop expired entries; if more than [`COOLDOWN_LOW`] remain and the map
-    /// was over the cap, drop those ending soonest down to it. Linear time,
-    /// and at most once per `COOLDOWN_MAX - COOLDOWN_LOW` inserts.
+    /// Drops expired entries, then the soonest-ending ones down to `COOLDOWN_LOW` if still over the cap.
     pub fn prune(&mut self, now: Millis) {
         let over = self.until.len() > COOLDOWN_MAX;
         self.until.retain(|_, u| *u > now);
@@ -145,7 +123,6 @@ impl Cooldown {
             let mut ends: Vec<Millis> = self.until.values().copied().collect();
             let (_, cut, _) = ends.select_nth_unstable(n - COOLDOWN_LOW - 1);
             let cut = *cut;
-            // Entries ending at `cut` all go: the map may end a little below LOW.
             self.until.retain(|_, u| *u > cut);
         }
     }
@@ -190,7 +167,7 @@ fn add(c: &AtomicU64, n: u64) {
 }
 
 impl Engine {
-    /// Engine plus one queue receiver per channel (same order as `cfg.channels`).
+    /// One queue receiver per channel, same order as `cfg.channels`.
     pub(crate) fn new(cfg: &AlertsConfig) -> (Self, Vec<mpsc::Receiver<Arc<Outgoing>>>) {
         let mut receivers = Vec::with_capacity(cfg.channels.len());
         let channels = cfg
@@ -238,7 +215,7 @@ impl Engine {
         self.cooldown.lock().prune(now);
     }
 
-    /// Apply cooldowns, record, and queue to channels (never blocks).
+    /// Never blocks.
     pub(crate) fn fire(&self, found: Vec<Candidate>, now: Millis) {
         for c in found {
             let Some(rule) = self.rules.get(c.rule) else {
@@ -324,17 +301,14 @@ impl Engine {
     }
 }
 
-/// Handle to a running alerts engine. Cheap to clone; every clone reads the
-/// same state.
+/// Cheap to clone; every clone reads the same state.
 #[derive(Clone, Debug)]
 pub struct Alerts {
     engine: Arc<Engine>,
 }
 
 impl Alerts {
-    /// The engine's task handles (event loop, periodic loop, one per channel)
-    /// for the caller to await after signalling shutdown. A second call on
-    /// any clone returns an empty list.
+    /// A second call on any clone returns an empty list.
     #[must_use]
     pub fn handles(self) -> Vec<JoinHandle<()>> {
         std::mem::take(&mut *self.engine.handles.lock())
@@ -346,7 +320,7 @@ impl Alerts {
         self.engine.recent(n)
     }
 
-    /// Every configured rule, in file order. Holds no secret and no URL.
+    /// Holds no secret and no URL.
     #[must_use]
     pub fn rules(&self) -> Vec<RuleSummary> {
         self.engine
@@ -364,7 +338,6 @@ impl Alerts {
             .collect()
     }
 
-    /// Every configured channel: name, kind and limits only.
     #[must_use]
     pub fn channels(&self) -> Vec<ChannelSummary> {
         self.engine
@@ -385,7 +358,6 @@ impl Alerts {
     }
 }
 
-/// Timing knobs; tests shorten them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Timing {
     pub periodic: Duration,
@@ -401,11 +373,7 @@ impl Default for Timing {
     }
 }
 
-/// Start the engine. Must be called inside a Tokio runtime.
-///
-/// Subscribes to `store` before returning, so no event published after this
-/// call is missed. Every task stops when `shutdown` turns `true` or its
-/// sender is dropped; alerts still queued then are counted as dropped.
+/// Must be called inside a Tokio runtime; subscribes to `store` before returning.
 #[must_use]
 pub fn spawn(store: Arc<Store>, cfg: AlertsConfig, shutdown: watch::Receiver<bool>) -> Alerts {
     spawn_with(store, &cfg, shutdown, Timing::default())
@@ -504,7 +472,6 @@ async fn periodic_loop(
             _ = tick.tick() => {}
         }
         let (e, s) = (Arc::clone(&engine), Arc::clone(&store));
-        // Store scans run on the blocking pool, like the server's housekeeping.
         if let Err(err) = tokio::task::spawn_blocking(move || e.run_periodic(&s, now_ms())).await {
             tracing::error!(error = %err, "alerts: periodic evaluation panicked");
         }
@@ -575,11 +542,9 @@ mod tests {
             insert(&mut c);
         }
         assert_eq!(c.full_prunes, 0);
-        // One more crosses the cap: one prune cuts the map to 90 %.
         insert(&mut c);
         assert_eq!(c.full_prunes, 1);
         assert_eq!(c.len(), COOLDOWN_LOW);
-        // The next prune waits for another tenth of the cap.
         for _ in 0..(COOLDOWN_MAX - COOLDOWN_LOW) {
             insert(&mut c);
         }
@@ -588,7 +553,6 @@ mod tests {
         insert(&mut c);
         assert_eq!(c.full_prunes, 2);
         assert_eq!(c.len(), COOLDOWN_LOW);
-        // The newest entries are the ones kept.
         let last = (i - 1).to_string();
         assert!(c.until.contains_key(&(0, last)));
         assert!(!c.until.contains_key(&(0, "0".to_owned())));
@@ -615,7 +579,6 @@ mod tests {
                 .starts_with("Liquidation: BTC long $1,000,000")
         );
         assert_eq!(e.recent(1).len(), 1);
-        // Queued to tg (index 0) and hook (index 2), not discord.
         assert_eq!(rx[0].try_recv().unwrap().alert.rule, "l");
         assert!(rx[1].try_recv().is_err());
         assert!(rx[2].try_recv().is_ok());
@@ -805,8 +768,7 @@ mod tests {
 
     #[tokio::test]
     async fn queued_alerts_are_counted_dropped_at_shutdown() {
-        // Port 9 on loopback refuses connections; with one slow retry the
-        // worker is busy while more alerts queue up.
+        // Port 9 on loopback refuses connections.
         let text = "[[channel]]\nname = \"w\"\nkind = \"webhook\"\nurl_env = \"URL\"\n\
                     [[rule]]\nname = \"l\"\nkind = \"liquidation\"\nchannels = [\"w\"]\ncooldown_secs = 0\n";
         let cfg = AlertsConfig::parse_with_env(text, |k| {

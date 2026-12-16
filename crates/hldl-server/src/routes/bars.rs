@@ -22,7 +22,6 @@ const HOUR: Millis = 60 * MIN;
 
 /// Largest `limit` on bar endpoints (two days of 1-minute bars).
 pub const MAX_BARS: usize = 2_880;
-/// Default `limit` on bar endpoints.
 pub const DEFAULT_BARS: usize = 500;
 
 #[derive(Debug, Deserialize)]
@@ -34,7 +33,6 @@ pub struct BarsQuery {
     limit: Option<i64>,
 }
 
-/// Validated bar request parameters.
 #[derive(Clone, Copy, Debug)]
 struct BarParams {
     interval: &'static str,
@@ -86,7 +84,6 @@ struct MultiBars<'a> {
     interval: &'static str,
     start_time: Millis,
     end_time: Millis,
-    /// Per symbol in request order; bars oldest first.
     data: Ordered<Coin, &'a [Bar]>,
     updated: Millis,
 }
@@ -128,7 +125,6 @@ struct OneBars<'a> {
     start_time: Millis,
     end_time: Millis,
     count: usize,
-    /// Oldest first.
     data: &'a [Bar],
     updated: Millis,
 }
@@ -158,24 +154,18 @@ pub async fn coin(
     Ok(json_response(body))
 }
 
-/// One coin of the universe.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct UniverseRow {
-    /// Perp dex; empty for the main dex.
     pub dex: Arc<str>,
     pub max_leverage: Option<u32>,
-    /// Trade-derived bars exist.
     pub has_bars: bool,
-    /// Open-interest samples exist for the last hour.
     pub has_oi_history: bool,
-    /// Mark price from the market context, else the mid.
     pub mark: Option<f64>,
     pub mid: Option<f64>,
     /// Change of `mark` against the price 24 hours ago, in percent.
     pub change_24h_pct: Option<f64>,
 }
 
-/// Every coin known from mids or market contexts, sorted.
 #[must_use]
 pub fn universe(store: &Store, now: Millis) -> BTreeMap<Coin, UniverseRow> {
     let mut rows: BTreeMap<Coin, UniverseRow> = BTreeMap::new();
@@ -239,7 +229,6 @@ pub async fn universe_view(State(s): State<AppState>) -> ApiResult<Response> {
 #[derive(Debug, Serialize)]
 struct Ticks {
     count: usize,
-    /// When the mids were read.
     time: Millis,
     mids: Ordered<Coin, f64>,
 }

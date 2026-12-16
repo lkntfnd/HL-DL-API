@@ -1,4 +1,4 @@
-//! Number, time and wallet formatting. Pure functions, no terminal state.
+//! Number, time and wallet formatting.
 
 use hldl_client::types::{Address, Tags};
 
@@ -6,7 +6,6 @@ use hldl_client::types::{Address, Tags};
 pub const NONE: &str = "-";
 
 /// Splits `x` into a mantissa and a suffix: `1_234_000.0` is `(1.2, "M")`.
-/// A mantissa that rounds to 1000 moves to the next unit.
 fn compact_parts(x: f64) -> (f64, &'static str) {
     const UNITS: [(f64, &str); 4] = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")];
     let a = x.abs();
@@ -228,8 +227,7 @@ pub fn tags(t: &Tags) -> String {
     }
 }
 
-/// Cuts `s` to `max` characters, ending in `…` when cut. Control
-/// characters are removed first: names come from the network.
+/// Cuts `s` to `max` characters, ending in `…` when cut.
 #[must_use]
 pub fn clip(s: &str, max: usize) -> String {
     let clean: String = s.chars().filter(|c| !c.is_control()).collect();
@@ -319,13 +317,11 @@ mod tests {
 
     #[test]
     fn times_are_utc() {
-        // 2025-12-16 13:20:00 UTC
         let ms = 1_765_891_200_000 + 123;
         assert_eq!(clock(ms), "13:20:00");
         assert_eq!(datetime(ms), "12-16 13:20:00");
         assert_eq!(full_datetime(ms), "2025-12-16 13:20:00");
         assert_eq!(full_datetime(0), "1970-01-01 00:00:00");
-        // Leap day and the day after.
         assert_eq!(full_datetime(1_709_164_800_000), "2024-02-29 00:00:00");
         assert_eq!(full_datetime(1_709_251_200_000), "2024-03-01 00:00:00");
         assert_eq!(full_datetime(-1_000), "1969-12-31 23:59:59");

@@ -1,5 +1,4 @@
-//! Input validation. Every path and query value is checked here before a
-//! handler touches the store, the cache or the upstream.
+//! Input validation.
 
 use std::sync::Arc;
 
@@ -16,7 +15,6 @@ const MIN: Millis = 60_000;
 const HOUR: Millis = 60 * MIN;
 const DAY: Millis = 24 * HOUR;
 
-/// Query extractor whose rejection is a JSON 400.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApiQuery<T>(pub T);
 
@@ -34,7 +32,6 @@ where
     }
 }
 
-/// Path extractor whose rejection is a JSON 400.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApiPath<T>(pub T);
 
@@ -53,7 +50,6 @@ where
     }
 }
 
-/// `Some(s)` only for a non-empty, non-blank string.
 #[must_use]
 pub fn non_empty(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|s| !s.is_empty())
@@ -76,7 +72,6 @@ fn allowed_list(allowed: &[Window]) -> String {
         .join(", ")
 }
 
-/// Parses a window label and checks it against the endpoint's set.
 pub fn window(s: &str, allowed: &[Window]) -> ApiResult<Window> {
     let w: Window = s.parse().map_err(|_| {
         ApiError::bad_request(
@@ -97,7 +92,6 @@ pub fn window(s: &str, allowed: &[Window]) -> ApiResult<Window> {
     }
 }
 
-/// Parses a `{window}.json` path segment.
 pub fn window_file(segment: &str, allowed: &[Window]) -> ApiResult<Window> {
     let label = segment
         .strip_suffix(".json")
@@ -109,7 +103,7 @@ fn alnum_1_20(s: &str) -> bool {
     (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// `^[A-Za-z0-9]{1,20}(:[A-Za-z0-9]{1,20})?$`
+/// `^[A-Za-z0-9]{1,20}(:[A-Za-z0-9]{1,20})?$`.
 #[must_use]
 pub fn coin_syntax_ok(s: &str) -> bool {
     match s.split_once(':') {
@@ -118,7 +112,6 @@ pub fn coin_syntax_ok(s: &str) -> bool {
     }
 }
 
-/// Upper-cases the ticker and lower-cases a dex prefix: `xyz:TSLA`, `BTC`.
 fn canonical_case(s: &str) -> String {
     match s.split_once(':') {
         Some((dex, ticker)) => format!(
@@ -130,8 +123,6 @@ fn canonical_case(s: &str) -> String {
     }
 }
 
-/// Validates a coin and returns the store's interned symbol. Unknown coins
-/// are 404 so arbitrary strings never reach the upstream or a cache key.
 pub fn coin(store: &Store, raw: &str) -> ApiResult<Coin> {
     if !coin_syntax_ok(raw) {
         return Err(ApiError::bad_request(
@@ -160,13 +151,10 @@ pub fn coin(store: &Store, raw: &str) -> ApiResult<Coin> {
     Err(ApiError::not_found("unknown_coin", "unknown coin"))
 }
 
-/// Optional coin filter: empty means none.
 pub fn coin_opt(store: &Store, raw: Option<&str>) -> ApiResult<Option<Coin>> {
     non_empty(raw).map(|c| coin(store, c)).transpose()
 }
 
-/// Validates a perp dex name. Empty means the main dex. A named dex must be
-/// known to the store.
 pub fn dex(store: &Store, raw: Option<&str>) -> ApiResult<String> {
     let Some(name) = non_empty(raw) else {
         return Ok(String::new());
@@ -178,7 +166,6 @@ pub fn dex(store: &Store, raw: Option<&str>) -> ApiResult<String> {
         ));
     }
     let name = name.to_ascii_lowercase();
-    // One lock at a time.
     let in_ctxs = store.asset_ctxs.read().values().any(|c| *c.dex == *name);
     let known = in_ctxs || {
         let prefix = format!("{name}:");
@@ -191,7 +178,6 @@ pub fn dex(store: &Store, raw: Option<&str>) -> ApiResult<String> {
     }
 }
 
-/// Clamps `limit` into `1..=max`; `None` gives `default`.
 #[must_use]
 pub fn limit(v: Option<i64>, default: usize, max: usize) -> usize {
     match v {
@@ -200,7 +186,6 @@ pub fn limit(v: Option<i64>, default: usize, max: usize) -> usize {
     }
 }
 
-/// A finite, non-negative USD amount; `None` gives `default`.
 pub fn usd(name: &'static str, v: Option<f64>, default: f64) -> ApiResult<f64> {
     match v {
         None => Ok(default),
@@ -212,7 +197,6 @@ pub fn usd(name: &'static str, v: Option<f64>, default: f64) -> ApiResult<f64> {
     }
 }
 
-/// A finite percentage clamped into `(0, max]`.
 pub fn pct(name: &'static str, v: Option<f64>, default: f64, max: f64) -> ApiResult<f64> {
     match v {
         None => Ok(default),
@@ -229,9 +213,7 @@ pub const MAX_MINUTES: i64 = 4_320;
 /// Oldest accepted `since_ms`, relative to now.
 pub const MAX_SINCE_AGE_MS: Millis = 30 * DAY;
 
-/// Resolves the window start from `minutes` (clamped to 1..=4320) and
-/// `since_ms` (clamped to the last 30 days). When both are given the later
-/// start wins.
+/// Resolves the window start from `minutes` (clamped to 1..=4320) and `since_ms` (clamped to the last 30 days).
 #[must_use]
 pub fn since(minutes: Option<i64>, since_ms: Option<i64>, now: Millis) -> Option<Millis> {
     let from_minutes = minutes.map(|m| now - m.clamp(1, MAX_MINUTES) * MIN);
@@ -242,7 +224,6 @@ pub fn since(minutes: Option<i64>, since_ms: Option<i64>, now: Millis) -> Option
     }
 }
 
-/// Candle intervals accepted by Hyperliquid, with their length.
 pub const CANDLE_INTERVALS: &[(&str, Millis)] = &[
     ("1m", MIN),
     ("3m", 3 * MIN),
@@ -273,13 +254,8 @@ pub fn interval(s: &str) -> ApiResult<(&'static str, Millis)> {
         })
 }
 
-/// Most candles one request may cover.
 pub const MAX_CANDLES: Millis = 5_000;
 
-/// Resolves a candle time range. Defaults to the last 24 h. The start is
-/// rounded down and the end up to the interval boundary, so requests that
-/// differ only inside one candle share a cache entry and an upstream call.
-/// The start is then moved forward so the range covers at most 5000 candles.
 pub fn candle_range(
     start: Option<i64>,
     end: Option<i64>,
@@ -313,11 +289,8 @@ pub fn candle_range(
     Ok((start.max(end.saturating_sub(span)), end))
 }
 
-/// Most coins one list parameter (`symbols`, `coins`) may name.
 pub const MAX_SYMBOLS: usize = 20;
 
-/// A comma-separated list of known coins, de-duplicated in order. Empty or
-/// absent gives `None`.
 pub fn coin_list(store: &Store, raw: Option<&str>, max: usize) -> ApiResult<Option<Vec<Coin>>> {
     let Some(raw) = non_empty(raw) else {
         return Ok(None);
@@ -344,7 +317,6 @@ pub fn coin_list(store: &Store, raw: Option<&str>, max: usize) -> ApiResult<Opti
     Ok((!out.is_empty()).then_some(out))
 }
 
-/// An integer in `min..=max`; `None` gives `default`. Out of range is a 400.
 pub fn int_in(
     name: &'static str,
     v: Option<i64>,
@@ -366,7 +338,6 @@ pub fn int_in(
         })
 }
 
-/// A finite number in `[min, max]`; `None` gives `default`. Out of range is a 400.
 pub fn float_in(
     name: &'static str,
     v: Option<f64>,
@@ -387,7 +358,6 @@ pub fn float_in(
     }
 }
 
-/// One of a fixed set of names; empty or absent gives `default`.
 pub fn one_of<T: Copy>(
     name: &'static str,
     raw: Option<&str>,
@@ -410,13 +380,10 @@ pub fn one_of<T: Copy>(
         })
 }
 
-/// Which markets a position view covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Market {
     All,
-    /// Main-dex perps.
     Crypto,
-    /// HIP-3 perps (`dex:TICKER`).
     Hip3,
 }
 
@@ -450,7 +417,6 @@ pub fn market(raw: Option<&str>) -> ApiResult<Market> {
     one_of("market", raw, Market::All, Market::OPTIONS)
 }
 
-/// Bar intervals with their length in minutes.
 pub const BAR_INTERVALS: &[(&str, u32)] = &[
     ("1m", 1),
     ("5m", 5),
@@ -473,11 +439,8 @@ pub fn bar_interval(s: &str) -> ApiResult<(&'static str, u32)> {
         })
 }
 
-/// Longest `/api/funding/history` range.
 pub const MAX_FUNDING_RANGE_MS: Millis = 30 * DAY;
 
-/// Resolves a funding-history range: default the last 7 days, start rounded
-/// down and end up to the hour, at most 30 days.
 pub fn funding_range(
     start: Option<i64>,
     end: Option<i64>,
@@ -596,7 +559,6 @@ mod tests {
         assert_eq!((s % HOUR, e % HOUR), (0, 0));
         assert!(e >= now && e - now < HOUR);
         assert_eq!(e - s, DAY + HOUR);
-        // Inputs inside the same candle resolve to the same range.
         let a = candle_range(Some(10 * HOUR + 1), Some(20 * HOUR - 1), HOUR, now).unwrap();
         let b = candle_range(Some(10 * HOUR + 59 * MIN), Some(20 * HOUR), HOUR, now).unwrap();
         assert_eq!(a, (10 * HOUR, 20 * HOUR));

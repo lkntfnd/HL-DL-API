@@ -1,5 +1,4 @@
-//! Client address handling: trusted proxy CIDRs, `X-Forwarded-For`
-//! resolution and the address key used by per-IP limits.
+//! Client address handling: trusted proxy CIDRs, `X-Forwarded-For` resolution and the address key used by per-IP limits.
 
 use std::{
     fmt,
@@ -9,7 +8,6 @@ use std::{
 
 use axum::http::HeaderValue;
 
-/// An IP network such as `10.0.0.0/8` or `::1/128`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Cidr {
     net: IpAddr,
@@ -105,7 +103,6 @@ pub fn default_trusted_proxies() -> Vec<Cidr> {
     ]
 }
 
-/// IPv4-mapped IPv6 addresses become IPv4.
 #[must_use]
 pub fn canonical(ip: IpAddr) -> IpAddr {
     match ip {
@@ -114,9 +111,6 @@ pub fn canonical(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Key for per-IP limits. IPv6 clients are grouped by /56, the smallest
-/// prefix commonly delegated to one customer, so rotating addresses inside
-/// an allocation does not escape a limit.
 #[must_use]
 pub fn limiter_ip(ip: IpAddr) -> IpAddr {
     match canonical(ip) {
@@ -125,12 +119,8 @@ pub fn limiter_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Most `X-Forwarded-For` entries examined.
 const MAX_HOPS: usize = 32;
 
-/// Resolves the client address. `X-Forwarded-For` is used only when
-/// `trust_proxy` is on and the TCP peer is a trusted proxy; then the
-/// rightmost entry that is not itself a trusted proxy is the client.
 pub fn client_ip<'a>(
     peer: IpAddr,
     forwarded_for: impl DoubleEndedIterator<Item = &'a HeaderValue>,
@@ -154,7 +144,7 @@ pub fn client_ip<'a>(
                 return leftmost.unwrap_or(peer);
             }
             let Ok(ip) = entry.trim().parse::<IpAddr>() else {
-                // A malformed hop: nothing to its left can be trusted.
+                // A malformed hop ends the walk: nothing to its left can be trusted.
                 return leftmost.unwrap_or(peer);
             };
             let ip = canonical(ip);
@@ -217,34 +207,28 @@ mod tests {
     fn forwarded_for_only_from_trusted_peers() {
         let trusted = vec!["10.0.0.0/8".parse().unwrap(), "127.0.0.1".parse().unwrap()];
         let xff = [hv("1.1.1.1, 203.0.113.5, 10.0.0.2")];
-        // Untrusted peer: header ignored.
         assert_eq!(
             client_ip(ip("198.51.100.1"), xff.iter(), true, &trusted),
             ip("198.51.100.1")
         );
-        // Trust disabled.
         assert_eq!(
             client_ip(ip("127.0.0.1"), xff.iter(), false, &trusted),
             ip("127.0.0.1")
         );
-        // Trusted peer: skip trusted hops from the right.
         assert_eq!(
             client_ip(ip("127.0.0.1"), xff.iter(), true, &trusted),
             ip("203.0.113.5")
         );
-        // Several header lines are one list.
         let split = [hv("1.1.1.1"), hv("203.0.113.6, 10.0.0.3")];
         assert_eq!(
             client_ip(ip("10.9.9.9"), split.iter(), true, &trusted),
             ip("203.0.113.6")
         );
-        // Malformed hop stops the walk.
         let bad = [hv("1.1.1.1, garbage, 10.0.0.2")];
         assert_eq!(
             client_ip(ip("127.0.0.1"), bad.iter(), true, &trusted),
             ip("10.0.0.2")
         );
-        // No header.
         let none: [HeaderValue; 0] = [];
         assert_eq!(
             client_ip(ip("127.0.0.1"), none.iter(), true, &trusted),

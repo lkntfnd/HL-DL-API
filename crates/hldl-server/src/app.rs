@@ -42,15 +42,12 @@ use crate::{
     routes,
 };
 
-/// Largest accepted request body.
 pub const BODY_LIMIT: usize = 16 * 1024;
-/// Time allowed to produce response headers.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct AppState(Arc<AppInner>);
 
-/// Optional background services started by `main` before the state.
 #[derive(Clone, Debug, Default)]
 pub struct Services {
     pub persist: Option<PersistStatus>,
@@ -66,11 +63,8 @@ pub struct AppInner {
     pub limits: Limits,
     pub caches: Caches,
     pub metrics: Metrics,
-    /// Shared ticker of the SSE `mids` topic.
     pub mids: routes::stream::MidsHub,
-    /// Snapshot counters; `None` without `HLDL_DATA_DIR`.
     pub persist: Option<PersistStatus>,
-    /// The running alerts engine; `None` without `HLDL_ALERTS_FILE`.
     pub alerts: Option<Alerts>,
     shutdown: watch::Receiver<bool>,
 }
@@ -93,8 +87,6 @@ impl AppState {
         Self::with_services(cfg, store, info, shutdown, Services::default())
     }
 
-    /// [`AppState::new`] with the optional background services the
-    /// endpoints report on.
     #[must_use]
     pub fn with_services(
         cfg: ServerConfig,
@@ -120,9 +112,6 @@ impl AppState {
         }))
     }
 
-    /// The client IP: the socket peer, or (with `HLDL_TRUST_PROXY` and a
-    /// peer in `HLDL_TRUSTED_PROXIES`) the rightmost untrusted
-    /// `X-Forwarded-For` entry.
     #[must_use]
     pub fn client_ip(&self, req: &Request) -> IpAddr {
         let peer = req
@@ -137,8 +126,6 @@ impl AppState {
         )
     }
 
-    /// Resolves once shutdown starts. Never resolves if the sender is gone
-    /// without having signalled.
     pub async fn shutdown_signal(&self) {
         let mut rx = self.shutdown.clone();
         loop {
@@ -152,12 +139,9 @@ impl AppState {
     }
 }
 
-/// Response extension: the body is already compressed (or must be sent as
-/// is), so the global compression layer leaves the response alone.
 #[derive(Clone, Copy, Debug)]
 pub struct SkipCompression;
 
-/// Builds the complete application with every middleware layer.
 pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/health", get(routes::health::health))
@@ -187,7 +171,6 @@ pub fn router(state: AppState) -> Router {
             limits::api_ip_limit,
         ));
 
-    // Layers listed first run innermost.
     let mut app = public
         .merge(api)
         .with_state(state.clone())
@@ -212,7 +195,6 @@ pub fn router(state: AppState) -> Router {
 
     app = app.layer(CatchPanicLayer::custom(panic_response));
     if state.cfg.metrics {
-        // Outside the panic guard, so panics are counted as 500.
         app = app.layer(middleware::from_fn_with_state(
             state.clone(),
             metrics::track,
@@ -234,14 +216,12 @@ pub fn router(state: AppState) -> Router {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
     ))
-    // `no-store` unless a route chose its own (`/api/openapi.json`).
     .layer(SetResponseHeaderLayer::if_not_present(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store"),
     ))
     .layer(
-        // Spans carry the matched route, never the URI: query strings
-        // (which may hold an API key) are not logged.
+        // Spans carry the matched route, never the URI, because query strings may hold an API key.
         TraceLayer::new_for_http()
             .make_span_with(|req: &Request| {
                 let route = req
@@ -289,8 +269,6 @@ async fn method_guard(req: Request, next: Next) -> Response {
     resp
 }
 
-/// Bounds the time to response headers. Streams are unaffected once their
-/// headers are sent.
 async fn request_timeout(req: Request, next: Next) -> Response {
     match tokio::time::timeout(REQUEST_TIMEOUT, next.run(req)).await {
         Ok(resp) => resp,
@@ -305,7 +283,7 @@ async fn request_timeout(req: Request, next: Next) -> Response {
 
 #[allow(clippy::needless_pass_by_value)]
 fn panic_response(_payload: Box<dyn Any + Send + 'static>) -> Response {
-    // The payload may hold request data; it is not logged.
+    // The payload may hold request data and is not logged.
     tracing::error!("handler panicked");
     ApiError::internal().into_response()
 }

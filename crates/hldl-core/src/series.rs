@@ -24,11 +24,7 @@ impl Timestamped for crate::PolyTrade {
     }
 }
 
-/// Items kept sorted by timestamp, oldest first.
-///
-/// `push` accepts slightly out-of-order items and inserts them in place
-/// (search from the tail). When `max_len` is exceeded the oldest item is
-/// dropped. Items older than `retention_ms` are removed by `prune`.
+/// Sorted by timestamp, oldest first; at `max_len` the oldest item is dropped.
 #[derive(Debug)]
 pub struct RingWindow<T> {
     retention_ms: Millis,
@@ -61,13 +57,13 @@ impl<T: Timestamped> RingWindow<T> {
             self.items.pop_front();
         }
     }
-    /// Drop items with `ts < now - retention_ms`.
+    /// Drops items with `ts < now - retention_ms`.
     pub fn prune(&mut self, now: Millis) {
         let cutoff = now.saturating_sub(self.retention_ms);
         let idx = self.items.partition_point(|x| x.ts() < cutoff);
         self.items.drain(..idx);
     }
-    /// Items with `ts >= cutoff`, oldest first. O(log n) to locate.
+    /// Items with `ts >= cutoff`, oldest first.
     pub fn since(&self, cutoff: Millis) -> impl DoubleEndedIterator<Item = &T> + '_ {
         let idx = self.items.partition_point(|x| x.ts() < cutoff);
         self.items.range(idx..)
@@ -96,9 +92,7 @@ impl<T: Timestamped> RingWindow<T> {
     pub fn items(&self) -> impl DoubleEndedIterator<Item = &T> + ExactSizeIterator + '_ {
         self.items.iter()
     }
-    /// Push many items, sorted by timestamp first so each lands with a cheap
-    /// append or a short shift. Caps apply as with [`Self::push`]; retention
-    /// is not applied (call [`Self::prune`]).
+    /// Sorts first; applies caps but not retention.
     pub fn extend<I: IntoIterator<Item = T>>(&mut self, items: I) {
         let mut items: Vec<T> = items.into_iter().collect();
         if !items.is_sorted_by_key(Timestamped::ts) {

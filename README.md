@@ -1,15 +1,18 @@
 # HL-DL-API
 
-A self-hosted Hyperliquid data layer written in Rust.
+A self-hosted Hyperliquid data layer written in Rust: whale positions, liquidations, order flow, funding and live streams behind an authenticated HTTP API.
 
-HL-DL-API connects to Hyperliquid's public REST and WebSocket APIs, plus the
-liquidation streams of Binance, Bybit and OKX and Polymarket's public data,
-keeps a bounded view of the market in memory (optionally saved to disk), and serves it over an
-authenticated HTTP API with live server-sent events.
+[![CI](https://img.shields.io/github/actions/workflow/status/lkntfnd/HL-DL-API/ci.yml?branch=main&label=CI)](https://github.com/lkntfnd/HL-DL-API/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange)](https://www.rust-lang.org)
 
-Whales can see your positions on Hyperliquid. With HL-DL-API you see theirs:
-the server discovers large wallets from the public trade tape, tracks their
-open positions, and shows which ones are closest to liquidation.
+Whales can see your positions on Hyperliquid. With HL-DL-API you see theirs. The server finds large wallets in the public trade tape, tracks their open positions and shows which ones are closest to liquidation.
+
+It reads Hyperliquid's public REST and WebSocket APIs, the liquidation streams of Binance, Bybit and OKX, and Polymarket's public data. It keeps a bounded view of the market in memory (optionally saved to disk) and serves it over an authenticated HTTP API with live server-sent events.
+
+![Architecture](docs/architecture.svg)
+
+*Upstream feeds flow through the source tasks into a bounded in-memory store, which the HTTP server exposes to clients.*
 
 Maintained by [lkntfnd](https://github.com/lkntfnd).
 
@@ -34,52 +37,13 @@ Maintained by [lkntfnd](https://github.com/lkntfnd).
 | Alerts | Rules in a TOML file (liquidation size, whale and large trades, position changes, near-liquidation, funding, open-interest moves, HLP flips, Polymarket whales) send to Telegram, Discord or signed webhooks. Read-only views at `/api/alerts/*`. |
 | Client SDK and CLI | `hldl-client`, a typed async Rust client with live-stream reconnect, and `hldl`, a command line client built on it. |
 | OpenAPI | An OpenAPI 3.1 description at `/api/openapi.json` (no key needed) and in `docs/openapi.json`, for generated clients. |
-| Monitoring | `hldl-monitor` checks every endpoint and alerts a Telegram chat on failure and recovery. Optional Prometheus `/metrics`. |
-
-## Design
-
-```
-upstreams ──► hldl-sources ──► hldl-core::Store ──► hldl-server ──► clients
-(HL REST/WS,   (tokio tasks,     (bounded, in-memory  (axum: auth,
- CEX WS,        reconnect +      time series and      rate limits,
- Polymarket)    backoff)         aggregates)          cache, SSE)
-```
-
-| Crate | Role |
-|---|---|
-| `hldl-core` | Domain types and bounded stores. No IO. Every collection is capped by age and count. |
-| `hldl-sources` | Upstream clients and ingest tasks. Hyperliquid REST calls go through a local request-weight budget so the server stays inside Hyperliquid's per-IP limit. |
-| `hldl-alerts` | Alert rules file, rule engine and delivery to Telegram, Discord and webhooks. |
-| `hldl-server` | HTTP API binary. Also saves and restores state snapshots. |
-| `hldl-client` | Typed async Rust client for the HTTP API and the live stream. |
-| `hldl-cli` | The `hldl` command line client. |
-| `hldl-monitor` | Health monitor binary with Telegram alerts. |
-
-Engineering choices:
-
-- Async runtime: tokio. HTTP: axum and tower. TLS: rustls only, no OpenSSL.
-- Proxy responses (order books, accounts, fills, candles) are cached for 1 to 10 seconds and identical concurrent requests share one upstream call.
-- Order flow is stored in per-minute buckets, so memory does not grow with trade rate.
-- `unsafe` code is forbidden in every crate. Release builds use fat LTO and one codegen unit.
-
-## Security
-
-- API keys are never stored in plain text. The server keeps SHA-256 hashes and compares digests in constant time.
-- Keys are accepted in the `X-API-Key` header or as `Authorization: Bearer`. Query-string keys are off by default.
-- Rate limits per key and per IP, limits on failed authentication per IP and globally, and a per-key share of the upstream budget so one client cannot starve the others.
-- `X-Forwarded-For` is honoured only from configured proxy addresses.
-- Header-read timeout, HTTP/2 keep-alive checks and an open-connection cap against slow-client attacks.
-- Strict input validation: addresses, coins (must exist in the live universe), windows, intervals and numeric ranges are checked before any work or upstream call.
-- GET and HEAD only, small body limit, request timeouts, global concurrency limit, panic isolation.
-- Security headers on every response; credentials are redacted from logs.
-- Errors never expose upstream bodies, URLs or internals.
-- CI runs `cargo fmt`, `clippy -D warnings`, tests and `cargo deny` (advisories, licenses, sources). GitHub Actions are pinned by commit SHA.
-
-See [SECURITY.md](SECURITY.md) to report a vulnerability.
+| Monitoring | `hldl-monitor` checks the API endpoints and alerts a Telegram chat on failure and recovery. Optional Prometheus `/metrics`. |
 
 ## Quick start
 
 Requirements: Rust 1.85 or newer.
+
+Build the workspace:
 
 ```bash
 git clone https://github.com/lkntfnd/HL-DL-API.git
@@ -93,6 +57,8 @@ Create an API key. The command prints the key (give it to clients) and its hash 
 ./target/release/hldl-server keygen
 ```
 
+Copy the example configuration:
+
 ```bash
 cp .env.example .env
 ```
@@ -103,7 +69,7 @@ Set `HLDL_API_KEY_HASHES` in `.env` to the printed hash, then start the server:
 ./target/release/hldl-server serve
 ```
 
-Query it:
+Query it. `HLDL_KEY` holds the key that `keygen` printed:
 
 ```bash
 curl -s -H "X-API-Key: $HLDL_KEY" http://127.0.0.1:8080/api/positions/near_liquidation.json
@@ -115,15 +81,19 @@ Stream liquidations and whale trades:
 curl -N -H "X-API-Key: $HLDL_KEY" "http://127.0.0.1:8080/api/stream?topics=liquidations,whales"
 ```
 
-Or use the `hldl` command line client (it reads `HLDL_URL` and `HLDL_KEY`):
+The `hldl` command line client reads `HLDL_URL` and `HLDL_KEY`. Install it:
 
 ```bash
 cargo install --path crates/hldl-cli --locked
 ```
 
+Show liquidations of the last hour above $100,000:
+
 ```bash
 hldl liq --window 1h --min-usd 100000
 ```
+
+Follow the live stream:
 
 ```bash
 hldl watch --topics liquidations,whales
@@ -139,7 +109,7 @@ docker build -t hl-dl-api .
 docker run --rm -p 127.0.0.1:8080:8080 --env-file .env -e HLDL_BIND=0.0.0.0:8080 hl-dl-api
 ```
 
-The image is distroless and runs as a non-root user. `HLDL_BIND=0.0.0.0:8080` is needed inside the container (the `.env` value is for native installs); the port is published on loopback only. For production use the Compose setup in [docs/DEPLOY.md](docs/DEPLOY.md), which puts Caddy with automatic HTTPS in front.
+The image is distroless and runs as a non-root user. Inside the container the server must listen on `HLDL_BIND=0.0.0.0:8080`; the value in `.env` is for native installs. The port is published on loopback only. For production, use the Compose setup in [docs/DEPLOY.md](docs/DEPLOY.md), which puts Caddy with automatic HTTPS in front.
 
 ### Monitor
 
@@ -149,11 +119,37 @@ HLDL_MONITOR_API_KEY=$HLDL_KEY TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... ./tar
 
 Use `--once` for a single pass that exits non-zero on any failure (cron or CI).
 
-Give the monitor its own API key. Each key has its own share of the upstream budget, and a monitor pass spends part of it; checking more often than every few minutes with a shared key can trip `429 key_upstream_quota` on the wallet endpoints.
+Give the monitor its own API key. Each key has its own share of the upstream budget, and a monitor pass spends part of it. With a shared key, checking more often than every few minutes can trip `429 key_upstream_quota` on the wallet endpoints.
+
+## Workspace layout
+
+```
+upstreams ──► hldl-sources ──► hldl-core::Store ──► hldl-server ──► clients
+(HL REST/WS,   (tokio tasks,     (bounded, in-memory  (axum: auth,
+ CEX WS,        reconnect +      time series and      rate limits,
+ Polymarket)    backoff)         aggregates)          cache, SSE)
+```
+
+| Crate | Role |
+|---|---|
+| `hldl-core` | Domain types and bounded stores. No IO. Every collection is capped by age and count. |
+| `hldl-sources` | Upstream clients and ingest tasks. Hyperliquid REST calls go through a local request-weight budget so the server stays inside Hyperliquid's per-IP limit. |
+| `hldl-alerts` | Alert rules file, rule engine and delivery to Telegram, Discord and webhooks. See [crates/hldl-alerts/README.md](crates/hldl-alerts/README.md). |
+| `hldl-server` | HTTP API binary. Also saves and restores state snapshots. |
+| `hldl-client` | Typed async Rust client for the HTTP API and the live stream. See [crates/hldl-client/README.md](crates/hldl-client/README.md). |
+| `hldl-cli` | The `hldl` command line client. |
+| `hldl-monitor` | Health monitor binary with Telegram alerts. |
+
+Implementation notes:
+
+- Async runtime: tokio. HTTP: axum and tower. TLS: rustls only, no OpenSSL.
+- Proxy responses (order books, accounts, fills, candles) are cached for 1 to 10 seconds, and identical concurrent requests share one upstream call.
+- Order flow is stored in per-minute buckets, so memory does not grow with trade rate.
+- `unsafe` code is forbidden in every crate. Release builds use fat LTO and one codegen unit.
 
 ## Configuration
 
-All settings are environment variables (a `.env` file is loaded if present). See [.env.example](.env.example) for the full list with comments.
+All settings are environment variables. A `.env` file is loaded if present. [.env.example](.env.example) lists the settings with comments, and the defaults below are the server's.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -175,9 +171,11 @@ All settings are environment variables (a `.env` file is loaded if present). See
 | `HLDL_SNAPSHOT_SECS` | `60` | Seconds between snapshots (10 to 3600) |
 | `HLDL_ALERTS_FILE` | none | TOML file of alert rules and channels. Unset: no alerts. See [crates/hldl-alerts/README.md](crates/hldl-alerts/README.md) |
 
+Settings that this table leaves out (rate bursts, stream caps, CORS, Polymarket threshold and others) are in [.env.example](.env.example).
+
 ## API
 
-Full reference with parameters and example responses: [docs/API.md](docs/API.md). Deployment: [docs/DEPLOY.md](docs/DEPLOY.md).
+Parameters and example responses are in [docs/API.md](docs/API.md). The machine-readable description is served at `/api/openapi.json` (no key needed) and stored in [docs/openapi.json](docs/openapi.json).
 
 | Group | Endpoints |
 |---|---|
@@ -198,7 +196,7 @@ Full reference with parameters and example responses: [docs/API.md](docs/API.md)
 
 Windows: liquidations `10m 1h 4h 12h 24h 2d 7d`; imbalance `5m 15m 1h 4h 24h`; totals `5m 15m 1h 2h 3h 4h`.
 
-## How liquidations are detected
+### How liquidations are detected
 
 | Venue | Source |
 |---|---|
@@ -207,14 +205,39 @@ Windows: liquidations `10m 1h 4h 12h 24h 2d 7d`; imbalance `5m 15m 1h 4h 24h`; t
 | OKX | v5 `liquidation-orders` channel, SWAP, size converted with contract value |
 | Hyperliquid | The public trade stream has no liquidation flag. The server reads the fills of the HLP liquidator vault every 30 seconds (it is the counterparty of every backstop liquidation) and the fills of tracked wallets whose positions were near liquidation and then shrank. Book liquidations of untracked wallets are not seen. |
 
-## Limitations
+### Limitations
 
-- History persists across restarts when `HLDL_DATA_DIR` is set. Without it, data is held in memory only and a restart starts from empty history. Retention is capped either way (liquidations 7 days, whale trades 24 hours, order flow 24 hours), and raw recent trades, mids and current positions are not saved; they are rebuilt within minutes. See [docs/API.md](docs/API.md#persistence).
+- History persists across restarts when `HLDL_DATA_DIR` is set. Without it, data is held in memory only and a restart starts from empty history. Retention is capped either way (liquidations 7 days, whale trades 24 hours, order flow 24 hours). Raw recent trades, mids and current positions are not saved; they are rebuilt within minutes. See [docs/API.md](docs/API.md#persistence).
 - Whale positions cover the wallets the server has discovered or that you list, not every Hyperliquid account. Refresh rate depends on the REST weight budget.
-- A wallet with more than 2,000 fills in the requested window returns `422 fills_window_too_large` at the default upstream budget; narrow the window or raise `HLDL_HL_WEIGHT_PER_MIN`.
+- A wallet with more than 2,000 fills in the requested window returns `422 fills_window_too_large` at the default upstream budget. Narrow the window or raise `HLDL_HL_WEIGHT_PER_MIN`.
 - Not included: data that needs a full Hyperliquid node or indexer, such as positions of all wallets, HyperEVM events and contracts, and bridge depositors. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
-## Development
+## Security
+
+- API keys are never stored in plain text. The server keeps SHA-256 hashes and compares digests in constant time.
+- Keys are accepted in the `X-API-Key` header or as `Authorization: Bearer`. Query-string keys are off by default.
+- Rate limits apply per key and per IP, failed authentication is limited per IP and globally, and each key gets a share of the upstream budget so one client cannot starve the others.
+- `X-Forwarded-For` is honoured only from configured proxy addresses.
+- A header-read timeout, HTTP/2 keep-alive checks and an open-connection cap defend against slow clients.
+- Input is validated before any work or upstream call: addresses, coins (must exist in the live universe), windows, intervals and numeric ranges.
+- Only GET and HEAD are accepted. Body size is limited, requests time out, concurrency is capped and panics are isolated.
+- Every response carries security headers, and credentials are redacted from logs.
+- Errors never expose upstream bodies, URLs or internals.
+- CI runs `cargo fmt`, `clippy -D warnings`, tests and `cargo deny` (advisories, licenses, sources). GitHub Actions are pinned by commit SHA.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Deployment
+
+[docs/DEPLOY.md](docs/DEPLOY.md) covers native installs with systemd, Caddy for HTTPS, Docker Compose, monitoring and operations.
+
+## Roadmap
+
+[docs/ROADMAP.md](docs/ROADMAP.md) lists what the data layer does today and the open questions for the planned terminal client.
+
+## Contributing
+
+Before opening a pull request, run:
 
 ```bash
 cargo fmt --all
@@ -228,8 +251,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+CI runs the same checks plus `cargo deny`. Report security problems through [SECURITY.md](SECURITY.md), not a public issue.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
 
-This software is not affiliated with Hyperliquid, Binance, Bybit, OKX or Polymarket. Market data is provided as is; nothing here is financial advice.
+## Disclaimer
+
+This software is not affiliated with Hyperliquid, Binance, Bybit, OKX or Polymarket. Market data is provided as is. Nothing here is financial advice.

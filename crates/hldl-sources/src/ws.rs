@@ -1,7 +1,4 @@
-//! Shared WebSocket feed runner: connect with size caps, send
-//! subscriptions, keep the connection alive with application pings, detect
-//! idle connections, reconnect with backoff, report feed health, and stop on
-//! shutdown.
+//! Shared WebSocket feed runner: connect, subscribe, ping, idle detection, reconnect, health.
 
 use std::{
     future::Future,
@@ -61,37 +58,26 @@ fn short_ws_error(e: &tokio_tungstenite::tungstenite::Error) -> &'static str {
     }
 }
 
-/// Outcome of handling one text message.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Handled {
-    /// The message carried data (counts as a feed message).
     pub(crate) data: bool,
-    /// Records skipped as malformed.
     pub(crate) bad: u64,
-    /// Upstream reported an error.
     pub(crate) upstream_error: bool,
 }
 
-/// One venue's protocol.
 pub(crate) trait WsHandler: Send {
     fn feed(&self) -> &'static str;
     fn url(&self) -> &str;
-    /// Prepare before connecting (fetch symbol lists, wait for a universe).
     /// Errors are short static strings.
     fn prepare(&mut self) -> impl Future<Output = Result<(), &'static str>> + Send;
-    /// Messages to send right after connecting. Called once per connection.
     fn subscriptions(&mut self) -> Vec<String>;
-    /// Called every second while connected; returns extra messages to send
-    /// (new subscriptions).
+    /// Called every second while connected; returns extra messages to send.
     fn on_tick(&mut self) -> impl Future<Output = Vec<String>> + Send;
-    /// Application ping message and interval, if the venue needs one.
     fn ping(&self) -> Option<(Message, Duration)>;
-    /// Reconnect when nothing arrived for this long.
     fn idle_timeout(&self) -> Duration;
     fn on_text(&mut self, text: &str) -> Handled;
 }
 
-/// Run `h` until shutdown.
 pub(crate) async fn run<H: WsHandler>(
     store: Arc<Store>,
     mut h: H,
@@ -233,7 +219,6 @@ async fn session<H: WsHandler>(
                         let before = *bad_total;
                         *bad_total = bad_total.saturating_add(r.bad);
                         tracing::debug!(feed, skipped = r.bad, total = *bad_total, "malformed records skipped");
-                        // Report the first one and then every 1000th.
                         if before == 0 || before / 1000 != *bad_total / 1000 {
                             store.feeds.error(feed, "malformed upstream records skipped");
                         }
@@ -244,7 +229,7 @@ async fn session<H: WsHandler>(
     }
 }
 
-/// Stable shard index for `key` among `n` shards (FNV-1a).
+/// FNV-1a, stable across restarts.
 pub(crate) fn shard_of(key: &str, n: usize) -> usize {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in key.bytes() {
@@ -255,7 +240,6 @@ pub(crate) fn shard_of(key: &str, n: usize) -> usize {
     usize::try_from(h % n64).unwrap_or(0)
 }
 
-/// Truncate text for debug logs.
 pub(crate) fn snippet(s: &str) -> &str {
     let mut end = s.len().min(160);
     while !s.is_char_boundary(end) {

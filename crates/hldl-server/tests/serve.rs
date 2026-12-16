@@ -1,8 +1,4 @@
-//! The TCP serve loop: client address, connection cap, header timeout,
-//! graceful shutdown.
-//!
-//! Ignored by default: it binds a local TCP port, which some sandboxes
-//! forbid. Run with `cargo test -p hldl-server --test serve -- --ignored`.
+//! The TCP serve loop: client address, connection cap, header timeout, graceful shutdown.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -51,7 +47,6 @@ async fn read_all(s: &mut TcpStream, within: Duration) -> Option<String> {
 async fn serves_with_client_address_and_caps_connections() {
     let (addr, stop, handle) = start(1).await;
 
-    // A held connection takes the only slot.
     let mut held = TcpStream::connect(addr).await.unwrap();
     held.write_all(b"GET /health HTTP/1.1\r\nhost: x\r\n\r\n")
         .await
@@ -60,7 +55,6 @@ async fn serves_with_client_address_and_caps_connections() {
     let n = held.read(&mut buf).await.unwrap();
     assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200"));
 
-    // A second connection is closed without a response.
     let mut extra = TcpStream::connect(addr).await.unwrap();
     let _ = extra
         .write_all(b"GET /health HTTP/1.1\r\nhost: x\r\n\r\n")

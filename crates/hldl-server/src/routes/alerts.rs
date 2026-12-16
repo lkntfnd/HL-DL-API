@@ -1,5 +1,4 @@
-//! Read-only views of the alerts engine (`HLDL_ALERTS_FILE`). With alerts
-//! off every endpoint answers 200 with `"enabled": false` and empty lists.
+//! Read-only views of the alerts engine (`HLDL_ALERTS_FILE`).
 
 use axum::{extract::State, response::Response};
 use hldl_alerts::{AlertStats, ChannelSummary, FiredAlert, RECENT_MAX, RuleSummary};
@@ -15,13 +14,10 @@ use crate::{
 #[derive(Debug, Serialize)]
 struct Rules {
     enabled: bool,
-    /// In file order. No secrets and no URLs.
     rules: Vec<RuleSummary>,
-    /// Name, kind and limits only.
     channels: Vec<ChannelSummary>,
 }
 
-/// `GET /api/alerts/rules.json`.
 pub async fn rules(State(s): State<AppState>) -> ApiResult<Response> {
     let body = match &s.alerts {
         Some(a) => Rules {
@@ -47,7 +43,6 @@ pub struct RecentQuery {
 struct Recent {
     enabled: bool,
     count: usize,
-    /// Newest first.
     data: Vec<FiredAlert>,
     updated: Millis,
 }

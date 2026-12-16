@@ -1,9 +1,4 @@
 //! Number formatting and per-channel message rendering.
-//!
-//! A [`Message`] is plain text. Each renderer first cleans every line
-//! ([`clean`]: no control or Unicode format characters, newlines collapsed
-//! to a space), then escapes it in full, so no dynamic value reaches
-//! Telegram HTML or Discord markdown raw or adds a line of its own.
 
 use hldl_core::{Address, Tags};
 
@@ -11,12 +6,9 @@ use hldl_core::{Address, Tags};
 pub(crate) const TELEGRAM_MAX_CHARS: usize = 4_000;
 /// Discord rejects `content` above 2,000 characters.
 pub(crate) const DISCORD_MAX_CHARS: usize = 1_900;
-/// Longest single line (Polymarket titles and labels can be long).
 const MAX_LINE_CHARS: usize = 300;
-/// Longest wallet label shown.
 const MAX_LABEL_CHARS: usize = 48;
 
-/// Plain-text alert: a title and detail lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Message {
     pub title: String,
@@ -24,7 +16,6 @@ pub(crate) struct Message {
 }
 
 impl Message {
-    /// Title and lines joined with newlines, each line cleaned and capped.
     pub fn plain(&self) -> String {
         std::iter::once(line(&self.title))
             .chain(self.lines.iter().map(|l| line(l)))
@@ -33,14 +24,11 @@ impl Message {
     }
 }
 
-/// One message line: cleaned, then capped.
 fn line(s: &str) -> String {
     truncate(&clean(s), MAX_LINE_CHARS)
 }
 
-/// Unicode format characters (general category Cf, Unicode 15.1): invisible
-/// characters and bidirectional overrides such as U+202E, U+200B to U+200F,
-/// U+2066 to U+2069 and U+FEFF. Same table as `hldl-sources`.
+/// Unicode format characters (category Cf, Unicode 15.1); same table as `hldl-sources`.
 fn is_format_char(c: char) -> bool {
     matches!(
         u32::from(c),
@@ -68,9 +56,7 @@ fn is_format_char(c: char) -> bool {
     )
 }
 
-/// A dynamic value made safe for one line of text: format characters
-/// dropped, each run of control characters (newlines, tabs, ...) replaced by
-/// one space, ends trimmed.
+/// Drops format characters, turns each run of control characters into one space, trims the ends.
 pub(crate) fn clean(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut gap = false;
@@ -98,7 +84,6 @@ fn truncate(s: &str, max: usize) -> String {
     out
 }
 
-/// Insert `,` every three digits of an unsigned integer string.
 fn group(int: &str) -> String {
     let n = int.len();
     let mut out = String::with_capacity(n + n / 3);
@@ -111,8 +96,7 @@ fn group(int: &str) -> String {
     out
 }
 
-/// `|x|` with `decimals` places and grouped thousands, plus whether the
-/// rounded value is negative (so `-0.001` at 2 places has no minus sign).
+/// `|x|` with grouped thousands, plus whether the rounded value is negative (so `-0.001` at 2 places has no minus sign).
 fn fixed(x: f64, decimals: usize) -> (bool, String) {
     let s = format!("{:.*}", decimals, x.abs());
     let negative = x < 0.0 && s.bytes().any(|b| matches!(b, b'1'..=b'9'));
@@ -133,7 +117,6 @@ fn trim_zeros(s: &str) -> &str {
 
 const NA: &str = "n/a";
 
-/// `$1,234,567` (whole dollars from $1,000), `$12.34` below, `-$5.00`.
 pub(crate) fn usd(x: f64) -> String {
     if !x.is_finite() {
         return NA.to_owned();
@@ -143,7 +126,6 @@ pub(crate) fn usd(x: f64) -> String {
     format!("{}${s}", if neg { "-" } else { "" })
 }
 
-/// [`usd`] with an explicit `+` for positive values.
 pub(crate) fn usd_signed(x: f64) -> String {
     let s = usd(x);
     if x.is_finite() && !s.starts_with('-') && x != 0.0 {
@@ -153,8 +135,7 @@ pub(crate) fn usd_signed(x: f64) -> String {
     }
 }
 
-/// Decimal places for a price: five significant digits from 1, at least
-/// four significant digits below 1, whole numbers from 10,000.
+/// Five significant digits from 1, four below 1, whole numbers from 10,000.
 fn price_decimals(x: f64) -> usize {
     let a = x.abs();
     if a >= 10_000.0 || a == 0.0 {
@@ -170,7 +151,6 @@ fn price_decimals(x: f64) -> usize {
     }
 }
 
-/// `$98,765`, `$3,456.7`, `$1.2345`, `$0.0001234`.
 pub(crate) fn price(x: f64) -> String {
     if !x.is_finite() {
         return NA.to_owned();
@@ -179,7 +159,6 @@ pub(crate) fn price(x: f64) -> String {
     format!("{}${s}", if neg { "-" } else { "" })
 }
 
-/// Coin size: up to four decimals, trailing zeros trimmed, grouped thousands.
 pub(crate) fn size(x: f64) -> String {
     if !x.is_finite() {
         return NA.to_owned();
@@ -188,7 +167,6 @@ pub(crate) fn size(x: f64) -> String {
     format!("{}{}", if neg { "-" } else { "" }, trim_zeros(&s))
 }
 
-/// `12.35%`.
 pub(crate) fn pct(x: f64, decimals: usize) -> String {
     if !x.is_finite() {
         return NA.to_owned();
@@ -197,7 +175,6 @@ pub(crate) fn pct(x: f64, decimals: usize) -> String {
     format!("{}{s}%", if neg { "-" } else { "" })
 }
 
-/// `+12.35%` / `-3.10%`.
 pub(crate) fn pct_signed(x: f64, decimals: usize) -> String {
     let s = pct(x, decimals);
     if x.is_finite() && !s.starts_with('-') && x != 0.0 {
@@ -207,13 +184,11 @@ pub(crate) fn pct_signed(x: f64, decimals: usize) -> String {
     }
 }
 
-/// `0x1234…abcd`.
 pub(crate) fn short_addr(a: &Address) -> String {
     let full = a.to_string();
     format!("{}…{}", &full[..6], &full[full.len() - 4..])
 }
 
-/// `0x1234…abcd (Label) [whale, smart]`; label and tags only when known.
 pub(crate) fn wallet(a: &Address, label: Option<&str>, tags: Tags) -> String {
     let mut out = short_addr(a);
     if let Some(l) = label.map(clean).filter(|l| !l.trim().is_empty()) {
@@ -244,8 +219,7 @@ pub(crate) fn escape_html(s: &str) -> String {
     out
 }
 
-/// Backslash-escape Discord markdown and break `@` mentions with a
-/// zero-width space. The request also sets `allowed_mentions.parse = []`.
+/// Also breaks `@` mentions with a zero-width space; the request sets `allowed_mentions.parse = []`.
 pub(crate) fn escape_discord(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -261,8 +235,7 @@ pub(crate) fn escape_discord(s: &str) -> String {
     out
 }
 
-/// Join whole lines up to `max` characters; a line that does not fit is
-/// dropped with the rest, so markup is never cut in half.
+/// A line that does not fit is dropped with the rest, so markup is never cut in half.
 fn join_capped(lines: Vec<String>, max: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
@@ -283,7 +256,6 @@ fn join_capped(lines: Vec<String>, max: usize) -> String {
     out
 }
 
-/// Telegram `parse_mode = HTML` text.
 pub(crate) fn telegram_html(rule: &str, m: &Message) -> String {
     let mut lines = Vec::with_capacity(m.lines.len() + 2);
     lines.push(format!("<b>{}</b>", escape_html(&line(&m.title))));
@@ -292,7 +264,6 @@ pub(crate) fn telegram_html(rule: &str, m: &Message) -> String {
     join_capped(lines, TELEGRAM_MAX_CHARS)
 }
 
-/// Discord webhook `content`.
 pub(crate) fn discord_text(rule: &str, m: &Message) -> String {
     let mut lines = Vec::with_capacity(m.lines.len() + 2);
     lines.push(format!("**{}**", escape_discord(&line(&m.title))));
@@ -370,7 +341,6 @@ mod tests {
         assert!(html.contains("&quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot;"));
         assert!(html.ends_with("<i>rule: r&lt;1&gt;</i>"));
         assert!(!html.contains("<script>"));
-        // Only our own tags remain.
         let tags: Vec<&str> = html
             .match_indices('<')
             .map(|(i, _)| &html[i..i + 3])
@@ -422,12 +392,10 @@ mod tests {
                 "{text:?}"
             );
         }
-        // Title, one line and the rule line: the name added no line.
         assert_eq!(html.lines().count(), 3, "{html:?}");
         assert_eq!(discord.lines().count(), 3, "{discord:?}");
         assert!(html.ends_with("<i>rule: r x</i>"));
         assert!(!html.contains("<a"));
-        // Discord's only zero-width characters are the ones breaking mentions.
         assert!(discord.contains("https://e.vil/login"));
         assert!(!discord.contains('\u{200b}'));
 

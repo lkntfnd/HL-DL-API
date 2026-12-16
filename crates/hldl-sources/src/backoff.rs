@@ -1,6 +1,4 @@
-//! Reconnect/retry delays: exponential from 1 s, capped at 60 s, plus up to
-//! 25 % random jitter. A connection that stayed healthy for 60 s resets the
-//! schedule.
+//! Reconnect and retry delays: exponential, capped, with jitter.
 
 use std::{
     sync::atomic::{AtomicU64, Ordering},
@@ -26,8 +24,7 @@ impl Backoff {
         self.attempt = 0;
     }
 
-    /// Delay before the next attempt. `healthy_for` is how long the last
-    /// connection (or run of successful polls) lasted.
+    /// `healthy_for` is how long the last connection (or run of successful polls) lasted.
     pub(crate) fn next_delay(&mut self, healthy_for: Duration) -> Duration {
         if healthy_for >= HEALTHY_AFTER {
             self.attempt = 0;
@@ -37,7 +34,6 @@ impl Backoff {
         base.mul_f64(1.0 + JITTER * unit_random())
     }
 
-    /// Delay without jitter for attempt `n` (0-based).
     pub(crate) fn base_delay(n: u32) -> Duration {
         let factor = 1u64.checked_shl(n.min(16)).unwrap_or(u64::MAX);
         let secs = BASE.as_secs().saturating_mul(factor);
@@ -45,7 +41,7 @@ impl Backoff {
     }
 }
 
-/// Uniform-ish value in `[0, 1)`. Not cryptographic; only spreads reconnects.
+/// Not cryptographic; only spreads reconnects.
 pub(crate) fn unit_random() -> f64 {
     static STATE: AtomicU64 = AtomicU64::new(0);
     let mut x = STATE.load(Ordering::Relaxed);
@@ -57,7 +53,6 @@ pub(crate) fn unit_random() -> f64 {
             })
             | 1;
     }
-    // xorshift64
     x ^= x << 13;
     x ^= x >> 7;
     x ^= x << 17;

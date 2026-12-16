@@ -2,9 +2,7 @@
 
 use std::fmt;
 
-/// Holds a token, webhook URL or signing key. `Debug` prints `Secret(***)`;
-/// there is no `Display` or `Serialize`, so the value only leaves through
-/// [`Secret::expose`].
+/// `Debug` prints `Secret(***)`; there is no `Display` or `Serialize`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
 
@@ -14,7 +12,7 @@ impl Secret {
         Self(value.into())
     }
 
-    /// The raw value. Use it to build a request, never to log or format an error.
+    /// Never log it or format it into an error.
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0

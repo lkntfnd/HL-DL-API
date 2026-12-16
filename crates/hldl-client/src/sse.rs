@@ -1,39 +1,25 @@
 //! A Server-Sent Events line parser.
-//!
-//! Follows the WHATWG rules: lines end in `\n`, `\r\n` or `\r`; a blank line
-//! dispatches the event; lines starting with `:` are comments (the server's
-//! keep-alives); one space after the field colon is dropped; several `data`
-//! lines are joined with `\n`. Input arrives in arbitrary chunks, so a line,
-//! a CRLF pair or a multi-byte character may be split between calls.
 
 /// Longest line or event body accepted before the stream counts as broken.
 pub const MAX_BYTES: usize = 1 << 20;
 
-/// One dispatched event.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SseMessage {
-    /// The `event:` name, `None` for the default `message`.
     pub event: Option<String>,
-    /// The `data:` lines joined with `\n`.
     pub data: String,
-    /// The last `id:` seen on the stream.
     pub id: Option<String>,
     /// The last `retry:` value in milliseconds seen on the stream.
     pub retry: Option<u64>,
 }
 
-/// A protocol violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SseError {
-    /// A line or an event body is longer than [`MAX_BYTES`].
     #[error("SSE line or event longer than {MAX_BYTES} bytes")]
     TooLong,
-    /// A line is not UTF-8.
     #[error("SSE line is not valid UTF-8")]
     InvalidUtf8,
 }
 
-/// Incremental parser. Feed it chunks, collect the events they complete.
 #[derive(Debug, Default)]
 pub struct SseParser {
     line: Vec<u8>,
@@ -42,22 +28,17 @@ pub struct SseParser {
     event: Option<String>,
     last_id: Option<String>,
     retry: Option<u64>,
-    /// The previous chunk ended in `\r`: a `\n` first in this one belongs to it.
     skip_lf: bool,
     started: bool,
 }
 
 impl SseParser {
-    /// A parser at the start of a stream.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Consumes `chunk` and returns the events it completed, in order.
-    ///
-    /// # Errors
-    /// [`SseError`]; the parser should be dropped after an error.
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseMessage>, SseError> {
         let mut out = Vec::new();
         for &b in chunk {
@@ -128,7 +109,7 @@ impl SseParser {
         }
         self.has_data = false;
         let mut data = std::mem::take(&mut self.data);
-        data.pop(); // the newline added after the last data line
+        data.pop();
         out.push(SseMessage {
             event,
             data,

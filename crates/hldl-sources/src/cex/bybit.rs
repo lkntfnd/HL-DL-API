@@ -1,21 +1,5 @@
 //! Bybit v5 public linear liquidations, topic `allLiquidation.{symbol}`.
-//!
-//! - Topic and payload: <https://bybit-exchange.github.io/docs/v5/websocket/public/all-liquidation>.
-//!   Pushed every 500 ms; `data[]` items are `{T, s, S, v, p}` where `S` is
-//!   the *position* side: "When you receive a `Buy` update, this means that a
-//!   long position has been liquidated." `p` is the bankruptcy price.
-//! - Connection rules: <https://bybit-exchange.github.io/docs/v5/ws/connect>.
-//!   URL `wss://stream.bybit.com/v5/public/linear`; send `{"op":"ping"}`
-//!   every 20 s; the `args` of one public connection may not exceed 21,000
-//!   characters in total.
-//! - Symbols: <https://bybit-exchange.github.io/docs/v5/market/instrument>,
-//!   `GET /v5/market/instruments-info?category=linear`, `limit` up to 1000,
-//!   paginated with `cursor` / `nextPageCursor`. We keep
-//!   `contractType == LinearPerpetual`, `status == Trading` and quote
-//!   USDT/USDC, and use `baseCoin` as the coin.
-//!
-//! Symbols are split over [`SHARDS`] connections by a stable hash, each kept
-//! under [`MAX_ARGS_CHARS`] characters of topics.
+//! <https://bybit-exchange.github.io/docs/v5/websocket/public/all-liquidation>, <https://bybit-exchange.github.io/docs/v5/ws/connect>, <https://bybit-exchange.github.io/docs/v5/market/instrument>
 
 use std::{
     collections::{HashMap, HashSet},
@@ -77,7 +61,6 @@ struct Instrument {
     quote_coin: String,
 }
 
-/// Kept `(symbol, base coin)` pairs of one page and the next cursor.
 pub(crate) type InstrumentsPage = (Vec<(String, String)>, Option<String>);
 
 pub(crate) fn parse_instruments(body: &[u8]) -> Option<InstrumentsPage> {
@@ -124,7 +107,6 @@ async fn fetch_symbols(
     Ok(out)
 }
 
-/// Percent-encode a query value (cursors may contain `=`, `%`, `&`).
 pub(crate) fn encode_query(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -160,8 +142,7 @@ struct RawLiq {
     p: Num,
 }
 
-/// Parse one message. `bases` maps symbols to base coins (falls back to
-/// stripping the quote).
+/// `bases` maps symbols to base coins; falls back to stripping the quote.
 pub(crate) fn parse(
     text: &str,
     bases: &HashMap<String, String>,
@@ -204,7 +185,6 @@ pub(crate) fn parse(
             bad += 1;
             continue;
         };
-        // A symbol outside the USDT/USDC linear list is expected, not malformed.
         let Some(base) = bases
             .get(&r.s)
             .map(String::as_str)
@@ -232,7 +212,7 @@ fn liquidation(
     base: &str,
     intern: &mut impl FnMut(&str) -> Coin,
 ) -> Option<Liquidation> {
-    // Position side, per the Bybit docs.
+    // `S` is the liquidated position side (`Buy` = long).
     let side = match r.side.as_str() {
         "Buy" => Side::Long,
         "Sell" => Side::Short,
@@ -302,7 +282,6 @@ impl BybitShard {
                 continue;
             }
             let topic = format!("{TOPIC_PREFIX}{sym}");
-            // Quotes and comma in the JSON array.
             let cost = topic.len() + 3;
             if self.args_chars + cost > MAX_ARGS_CHARS {
                 if !self.cap_warned {
@@ -423,8 +402,6 @@ mod tests {
         let (l, h) = parse(msg, &bases, &mut plain_intern);
         assert_eq!(l.len(), 1);
         assert_eq!(&*l[0].coin, "BTC");
-        // ETHUSDT with an unknown side and the junk record are malformed;
-        // the inverse BTCUSD contract is filtered without counting.
         assert_eq!(h.bad, 2);
     }
 
@@ -476,9 +453,7 @@ mod tests {
         assert!(msgs[0].starts_with(r#"{"args":["allLiquidation."#));
         assert!(msgs[0].ends_with(r#"],"op":"subscribe"}"#));
         assert_eq!(s.subscribed.len(), 25);
-        // Re-subscribing after a reconnect starts from scratch.
         assert_eq!(s.subscriptions().len(), 3);
-        // Cap: shrink the budget so only some fit.
         s.subscribed.clear();
         s.args_chars = MAX_ARGS_CHARS - 50;
         let n = s.new_subscriptions().len();

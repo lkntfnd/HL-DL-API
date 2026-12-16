@@ -1,15 +1,5 @@
-//! Polymarket large trades and trader leaderboard.
-//!
-//! Data API v2 (<https://docs.polymarket.com/api-reference/data-api/overview>,
-//! contract at `https://data-api.polymarket.com/v2/openapi.json`); the v1
-//! paths now answer HTTP 410.
-//! - `GET /v2/trades?limit=..&filter_type=CASH&filter_amount=<usd>` returns
-//!   `{data: [Trade], pagination}` for the global feed, taker side only by
-//!   default. `price` is USDC per share, `size` shares, `timestamp` epoch
-//!   seconds.
-//! - `GET /v2/leaderboard?time_period=week&sort_by=PNL&limit=..` returns
-//!   `{data: [{rank, user_id, user_name, pnl, volume}], pagination}`. `pnl` is
-//!   USDC; `volume` is both-sides traded **shares**, not USD (stored as is).
+//! Polymarket large trades and trader leaderboard (Data API v2).
+//! <https://docs.polymarket.com/api-reference/data-api/overview>, <https://data-api.polymarket.com/v2/openapi.json>
 
 use std::{
     sync::Arc,
@@ -37,11 +27,8 @@ const LEADERS_EVERY: Duration = Duration::from_secs(600);
 const TRADES_LIMIT: u32 = 500;
 const LEADERS_LIMIT: u32 = 100;
 const SEEN_MAX: usize = 20_000;
-/// Longest trader name or pseudonym kept (characters).
 const MAX_NAME: usize = 64;
-/// Longest market title, outcome or slug kept (characters).
 const MAX_TITLE: usize = 200;
-/// Longest wallet or transaction hash kept (characters).
 const MAX_ID: usize = 100;
 
 #[derive(Deserialize)]
@@ -73,20 +60,17 @@ struct RawTrade {
     transaction_hash: String,
 }
 
-/// A trade and its dedupe key.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KeyedTrade {
     pub(crate) key: String,
     pub(crate) trade: PolyTrade,
 }
 
-/// Upstream free text, cleaned of control and format characters and capped
-/// (it reaches alert messages); `None` when nothing is left.
+/// Reaches alert messages, so control and format characters are removed.
 fn text(s: &str, max: usize) -> Option<Arc<str>> {
     clean_text(s, max).map(Arc::from)
 }
 
-/// Parse `/v2/trades`, keeping trades worth at least `min_usd`.
 pub(crate) fn parse_trades(body: &[u8], min_usd: f64) -> Option<(Vec<KeyedTrade>, u64)> {
     let page: Page<'_> = serde_json::from_slice(body).ok()?;
     let mut out = Vec::new();
@@ -116,7 +100,6 @@ fn trade(r: RawTrade) -> Option<KeyedTrade> {
     let wallet = text(&r.proxy_wallet, MAX_ID)?;
     let tx = text(&r.transaction_hash, MAX_ID)?;
     let time: Millis = r.timestamp.checked_mul(1000)?;
-    // One transaction can hold several fills; size and price separate them.
     let key = format!(
         "{}:{}:{}:{}:{}",
         r.transaction_hash, r.proxy_wallet, r.token_id, r.size.0, r.price.0
@@ -150,7 +133,6 @@ struct RawLeader {
     volume: Num,
 }
 
-/// Parse `/v2/leaderboard` (page form).
 pub(crate) fn parse_leaders(body: &[u8]) -> Option<Vec<PolyTrader>> {
     let page: Page<'_> = serde_json::from_slice(body).ok()?;
     Some(
@@ -180,7 +162,6 @@ fn leaders_url(base: &str) -> String {
     format!("{base}/leaderboard?time_period=week&sort_by=PNL&limit={LEADERS_LIMIT}")
 }
 
-/// Poll trades every 15 s and the leaderboard every 10 min.
 pub(crate) async fn run(
     store: Arc<Store>,
     http: reqwest::Client,

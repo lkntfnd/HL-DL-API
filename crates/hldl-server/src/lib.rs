@@ -1,5 +1,4 @@
-//! HL-DL-API HTTP server: authentication, rate limiting, validation,
-//! caching and routing over the shared [`hldl_core::Store`].
+//! HL-DL-API HTTP server over the shared [`hldl_core::Store`].
 
 pub mod annotate;
 pub mod app;

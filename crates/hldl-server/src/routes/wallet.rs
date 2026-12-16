@@ -28,8 +28,7 @@ pub struct DexQuery {
     dex: Option<String>,
 }
 
-/// `GET /api/account/{address}` and `/api/hl/clearinghouse/{address}?dex=`:
-/// raw `clearinghouseState`, cached 2 s.
+/// `GET /api/account/{address}` and `/api/hl/clearinghouse/{address}?dex=`: raw `clearinghouseState`, cached 2 s.
 pub async fn clearinghouse(
     State(s): State<AppState>,
     Extension(id): Extension<Identity>,
@@ -63,8 +62,6 @@ pub struct OpenOrdersQuery {
     dex: Option<String>,
 }
 
-/// `GET /api/hl/open_orders/{address}?coin=&dex=`: upstream
-/// `frontendOpenOrders`, cached 2 s, optionally filtered by coin.
 pub async fn open_orders(
     State(s): State<AppState>,
     Extension(id): Extension<Identity>,
@@ -137,31 +134,23 @@ pub async fn positions(
     Ok(json_response(body))
 }
 
-/// Upstream serves only the 10 000 most recent fills, so this many pages
-/// (with boundary overlap) always reach the end.
 const MAX_PAGES: u32 = 6;
 /// Worst-case weight of one full `userFillsByTime` page (20 + 2000/20).
 #[allow(clippy::cast_possible_truncation)]
 pub const FILLS_PAGE_COST: u32 = W_STANDARD + (FILLS_PAGE / FILLS_ITEMS_PER_WEIGHT) as u32;
-/// Fill windows are fetched from a start rounded down to this step so
-/// pollers inside the same step share one cache entry.
 const START_STEP_MS: Millis = 2_000;
 /// Default fills window when none is given (3 days).
 const DEFAULT_WINDOW_MS: Millis = validate::MAX_MINUTES * 60_000;
 
-/// Pages one request may use: as many full pages as the proxy budget can
-/// ever reserve at once, at least one.
+/// Pages one request may use: as many full pages as the proxy budget can ever reserve at once, at least one.
 #[must_use]
 pub fn fill_pages(info: &InfoClient) -> u32 {
     (info.max_reservation() / FILLS_PAGE_COST).clamp(1, MAX_PAGES)
 }
 
-/// Longest a coalesced fills fetch waits for the shared budget to refill
-/// before answering 503; kept well under the 30 s request timeout.
 const MAX_RESERVE_WAIT: Duration = Duration::from_secs(10);
 
-/// Reserves `want` weight, waiting for the bucket to refill when the wait is
-/// at most `max_wait` in total. Returns the wait to advertise on failure.
+/// Reserves `want` weight, waiting for the bucket to refill when the wait is at most `max_wait` in total.
 async fn reserve_within(
     info: &InfoClient,
     want: u32,
@@ -188,12 +177,6 @@ fn budget_busy(wait: Duration) -> ApiError {
     ApiError::from(SourceError::BudgetExhausted).with_retry_after(wait)
 }
 
-/// Pages `userFillsByTime` forward from `start` until the end is reached.
-///
-/// The worst-case weight of every page the request may use is reserved
-/// before the first call, so the request either is refused up front (503
-/// with `Retry-After`) or never stalls half way on the shared budget.
-/// Returns the result and the weight spent.
 async fn fetch_fills(info: &InfoClient, user: Address, start: Millis) -> (ApiResult<FillSet>, u32) {
     let pages = fill_pages(info);
     let want = pages
@@ -217,7 +200,6 @@ async fn fetch_fills(info: &InfoClient, user: Address, start: Millis) -> (ApiRes
         let full = page.len() >= FILLS_PAGE;
         let last = page.iter().map(|f| f.time).max();
         for f in page {
-            // A page boundary re-reads fills at the cursor millisecond.
             let id = (f.tid, f.time, f.side == TradeSide::Buy, f.hash.clone());
             if seen.insert(id) {
                 fills.push(f);
@@ -229,7 +211,6 @@ async fn fetch_fills(info: &InfoClient, user: Address, start: Millis) -> (ApiRes
         }
         match last {
             Some(t) if t > cursor => cursor = t,
-            // A full page inside one millisecond: paging cannot advance.
             _ => break,
         }
     }
@@ -287,11 +268,9 @@ struct Fills<'a> {
     order: &'static str,
     limit: usize,
     count: usize,
-    /// Fills in the window beyond `limit` exist (exact).
     truncated: bool,
     newest_ms: Option<Millis>,
     oldest_ms: Option<Millis>,
-    /// Totals of the returned page only.
     page_summary: PageSummary,
     fills: Vec<&'a UserFill>,
     timestamp: Millis,
@@ -381,7 +360,6 @@ struct Flow {
     count: u64,
     first_ms: Option<Millis>,
     last_ms: Option<Millis>,
-    /// Always false: every fill in the window is aggregated.
     truncated: bool,
     bought_usd: f64,
     sold_usd: f64,
@@ -397,8 +375,7 @@ struct Flow {
     timestamp: Millis,
 }
 
-/// `GET /api/user/{address}/flow?minutes=|since_ms=&coin=`: net buy/sell over
-/// every fill in the window. A window is required.
+/// `GET /api/user/{address}/flow?minutes=|since_ms=&coin=`: net buy/sell over every fill in the window.
 pub async fn flow(
     State(s): State<AppState>,
     Extension(id): Extension<Identity>,
@@ -465,9 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn reservation_waits_for_a_short_refill() {
-        // 1200/min refills 20 weight per second.
         let info = client(1_200);
-        // Held for the whole test so its weight is not handed back.
         let _held = info.reserve(info.max_reservation()).expect("drain");
         let started = std::time::Instant::now();
         let r = reserve_within(&info, 20, Duration::from_secs(5)).await;
@@ -477,7 +452,6 @@ mod tests {
 
     #[tokio::test]
     async fn reservation_gives_up_beyond_the_wait_limit() {
-        // 60/min refills 1 weight per second; 20 weight needs about 20 s.
         let info = client(60);
         let _held = info.reserve(info.max_reservation()).expect("drain");
         let r = reserve_within(&info, 20, Duration::from_millis(200)).await;

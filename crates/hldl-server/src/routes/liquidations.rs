@@ -34,7 +34,6 @@ fn exchange_label(e: Exchange) -> &'static str {
     }
 }
 
-/// Which venues an endpoint covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     All,
@@ -56,7 +55,6 @@ impl Scope {
     }
 }
 
-/// Count and USD by side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct SideTotals {
     pub count: u64,
@@ -96,22 +94,18 @@ pub struct ListQuery {
 pub struct LiquidationList<'a> {
     pub window: Window,
     pub exchange: &'static str,
-    /// Matches in the window (before `limit`).
     pub count: u64,
     pub total_usd: f64,
     pub long_usd: f64,
     pub short_usd: f64,
     pub long_count: u64,
     pub short_count: u64,
-    /// True when `data` holds fewer items than `count`.
     pub truncated: bool,
-    /// Newest first; `label` and `tags` when `user` is known.
     pub data: Vec<LiqOut<'a>>,
     pub updated: Millis,
 }
 
-/// Copies the liquidations of one scope, window and optional coin under a
-/// short read lock, newest first.
+/// Copies the liquidations of one scope, window and optional coin under a short read lock, newest first.
 #[must_use]
 pub fn snapshot(
     store: &Store,
@@ -128,8 +122,6 @@ pub fn snapshot(
         .collect()
 }
 
-/// The cached snapshot for `(scope, window, coin)` with the labels and tags
-/// of the liquidated wallets, computed off the async workers.
 async fn window_items(
     state: &AppState,
     scope: Scope,
@@ -153,7 +145,6 @@ async fn window_items(
     .await
 }
 
-/// Applies `min_usd` and `limit` to a snapshot. Totals cover every match.
 #[must_use]
 pub fn build_list(
     snap: &LiqSnapshot,
@@ -277,7 +268,6 @@ fn exchange_index(e: Exchange) -> usize {
     }
 }
 
-/// Aggregates every window in `windows` in one pass over a snapshot.
 fn aggregate(
     items: &[Liquidation],
     scope: Scope,
@@ -302,7 +292,6 @@ fn aggregate(
     accs
 }
 
-/// The widest window of a set.
 fn widest(windows: &[Window]) -> Window {
     windows
         .iter()

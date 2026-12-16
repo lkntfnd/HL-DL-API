@@ -1,5 +1,4 @@
 //! Rule matching: stream events and periodic store scans become candidates.
-//! Every function here is synchronous and takes short store read locks only.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -15,14 +14,12 @@ use crate::{
     format::{Message, pct, pct_signed, price, short_addr, size, usd, usd_signed, wallet},
 };
 
-/// Cap on a cooldown subject key (Polymarket market titles can be long).
 const MAX_SUBJECT: usize = 160;
-/// Most near-liquidation positions scanned per rule per tick.
 const NEAR_LIQ_SCAN: usize = 2_000;
 /// Fewest HLP samples for a z-score (matches `hldl-core`).
 const MIN_Z_SAMPLES: u32 = 30;
 
-/// A rule matched; cooldown has not been applied yet.
+/// Cooldown has not been applied yet.
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
     pub rule: usize,
@@ -90,7 +87,6 @@ const fn change_name(k: ChangeKind) -> &'static str {
     }
 }
 
-/// Label and registry tags of a wallet.
 struct WalletInfo {
     address: Address,
     label: Option<Arc<str>>,
@@ -117,7 +113,6 @@ impl WalletInfo {
     }
 }
 
-/// The event serialized, with extra keys merged in.
 fn data<T: Serialize>(event: &T, extra: &[(&str, Value)]) -> Value {
     let mut v = serde_json::to_value(event).unwrap_or(Value::Null);
     if let Value::Object(map) = &mut v {
@@ -128,7 +123,6 @@ fn data<T: Serialize>(event: &T, extra: &[(&str, Value)]) -> Value {
     v
 }
 
-/// Candidates for one stream event across all enabled event rules.
 pub(crate) fn eval_event(rules: &[Rule], ev: &StreamEvent, store: &Store) -> Vec<Candidate> {
     let mut out = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
@@ -378,7 +372,6 @@ fn poly_whale(f: &Filters, p: &PolyTrade) -> Option<Matched> {
     ))
 }
 
-/// Candidates of every enabled periodic rule from current store state.
 pub(crate) fn eval_periodic(rules: &[Rule], store: &Store, now: Millis) -> Vec<Candidate> {
     let mut out = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
@@ -675,7 +668,6 @@ enabled = false
         assert_eq!(c.message.title, "Liquidation: BTC long $2,000,000");
         assert_eq!(c.message.lines[0], "Hyperliquid · 20,000 BTC @ $100.00");
         assert_eq!(c.data["coin"], "BTC");
-        // Other event kinds never match a liquidation rule.
         assert!(
             eval_event(
                 &r,

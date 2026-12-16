@@ -1,5 +1,4 @@
-//! A loopback HTTP/1.1 stub for tests: answers each connection with the next
-//! canned response and records the requests it saw.
+//! Loopback HTTP/1.1 stub for tests: serves canned responses and records requests.
 
 use std::{
     io::{Read, Write},
@@ -8,8 +7,7 @@ use std::{
     time::Duration,
 };
 
-/// One canned response: status line + headers (without `Content-Length` and
-/// `Connection`, which are added) and body.
+/// Status line and headers (`Content-Length` and `Connection` are added) and body.
 #[derive(Debug, Clone)]
 pub(crate) struct Canned {
     pub(crate) status: &'static str,
@@ -30,8 +28,6 @@ impl Canned {
     }
 }
 
-/// Serve `responses` in order, one per connection, then stop. The handle
-/// yields the raw requests (headers and body).
 pub(crate) fn serve(responses: Vec<Canned>) -> (SocketAddr, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("addr");

@@ -1,37 +1,5 @@
-//! Hyperliquid REST pollers: market context for every dex, whale wallet
-//! snapshots, and Hyperliquid liquidation detection.
-//!
-//! # Liquidations on Hyperliquid
-//!
-//! Per <https://hyperliquid.gitbook.io/hyperliquid-docs/trading/liquidations>
-//! a liquidation first sends market orders to the book (anyone can be the
-//! counterparty); if that fails, the backstop liquidator vault (an HLP
-//! component) takes over the position. The public `trades` stream carries no
-//! liquidation flag. What is observable:
-//!
-//! - Fills (`userFills` / `userFillsByTime`) carry an optional
-//!   `liquidation: {liquidatedUser, markPx, method}` object
-//!   (<https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions>,
-//!   `WsFill`). Live samples show it on the liquidated account's fills and on
-//!   the counterparty's fills.
-//!
-//! Detection here, without any private data:
-//!
-//! 1. Backstop liquidations: every [`VAULT_POLL_EVERY`] we read the fills of
-//!    the HLP liquidator vault [`LIQUIDATOR_VAULT`] (a child of the HLP vault
-//!    per `vaultDetails`; live fills show `method: "backstop"`). Every
-//!    backstop liquidation has this vault as counterparty, so all of them
-//!    are seen, with the liquidated wallet.
-//! 2. Tracked wallets: when a wallet's position was within
-//!    [`NEAR_LIQ_PCT`] % of its liquidation price at the previous snapshot
-//!    and has shrunk or disappeared at the next, we fetch that wallet's fills
-//!    since the previous snapshot and record those flagged as its
-//!    liquidation.
-//!
-//! Missed: market (book) liquidations of wallets we do not track, and
-//! tracked wallets that were not near liquidation at their last snapshot
-//! (e.g. a gap move within one poll interval). HIP-3 positions are part of a
-//! snapshot only for wallets seen trading HIP-3 coins (see [`crate::hip3`]).
+//! Hyperliquid REST pollers: market context, whale wallet snapshots and liquidation detection.
+//! <https://hyperliquid.gitbook.io/hyperliquid-docs/trading/liquidations>, <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions>
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -56,21 +24,18 @@ use crate::{
 pub(crate) const FEED_CTX: &str = "hyperliquid_ctx";
 pub(crate) const FEED_WHALES: &str = "hyperliquid_whales";
 
-/// HLP liquidator vault (backstop counterparty).
+/// Backstop counterparty.
 pub(crate) const LIQUIDATOR_VAULT: &str = "0x2ed5c4484ea3ff8b57d5f2fb152a40d9f2b68308";
 pub(crate) const VAULT_POLL_EVERY: Duration = Duration::from_secs(30);
 /// A position this close to its liquidation price (in % of mark) is watched.
 pub(crate) const NEAR_LIQ_PCT: f64 = 10.0;
 
-// Intervals are sized so that this poller, the HLP poller and the funding
-// poller fit the `market_ctx` budget together (see `crate::BudgetSplit`).
+// Intervals are sized to fit the `market_ctx` budget together with the HLP and funding pollers.
 pub(crate) const MAIN_EVERY: Duration = Duration::from_secs(15);
 pub(crate) const HIP3_EVERY: Duration = Duration::from_secs(120);
-/// Dexes with no active coin change rarely.
 pub(crate) const IDLE_DEX_EVERY: Duration = Duration::from_secs(600);
 pub(crate) const DEXES_EVERY: Duration = Duration::from_secs(600);
 pub(crate) const TICK: Duration = Duration::from_secs(1);
-/// Failures in a row before a polling feed is reported as disconnected.
 const FAILS_TO_DISCONNECT: u32 = 3;
 const SNAPSHOT_WEIGHT: u32 = crate::info::W_LIGHT;
 /// Weight kept free each tick for the vault fills poll.
@@ -80,7 +45,6 @@ const SNAPSHOT_CONCURRENCY: usize = 4;
 const SEEN_FILLS_MAX: usize = 20_000;
 const PREV_MAX: usize = 20_000;
 
-/// Tracks connected/disconnected for a polling feed.
 #[derive(Debug)]
 pub(crate) struct PollHealth {
     feed: &'static str,
@@ -114,9 +78,6 @@ impl PollHealth {
     }
 }
 
-// ------------------------------------------------------------- market context
-
-/// What to fetch next.
 #[derive(Debug, PartialEq, Eq)]
 enum CtxJob {
     Dexes,
@@ -126,7 +87,7 @@ enum CtxJob {
 #[derive(Debug)]
 struct CtxSchedule {
     next_dexes: Instant,
-    /// Next due time per dex (`""` = main).
+    /// `""` = main dex.
     next: HashMap<String, Instant>,
 }
 
@@ -140,7 +101,6 @@ impl CtxSchedule {
         }
     }
 
-    /// Main dex first, then the dex list, then the most overdue HIP-3 dex.
     fn pick(&self, now: Instant) -> Option<CtxJob> {
         if self.next.get("").is_some_and(|t| *t <= now) {
             return Some(CtxJob::Dex(String::new()));
@@ -187,8 +147,7 @@ impl CtxSchedule {
     }
 }
 
-/// Poll `metaAndAssetCtxs` for every dex and publish the coin universe.
-/// One request per second at most; the client's budget is the hard limit.
+/// At most one request per second; the client's budget is the hard limit.
 pub(crate) async fn run_market_ctx(
     store: Arc<Store>,
     info: Arc<InfoClient>,
@@ -228,7 +187,6 @@ pub(crate) async fn run_market_ctx(
                 });
             }
             Err(SourceError::BudgetExhausted) => {
-                // Not an upstream fault; try again on a later tick.
                 sched.retry_later(&job, Instant::now(), Duration::from_secs(2));
             }
             Err(e) => {
@@ -277,9 +235,6 @@ async fn ctx_job(
     }
 }
 
-// ------------------------------------------------------------- whales
-
-/// Bounded set of recently seen keys (insertion order eviction).
 #[derive(Debug)]
 pub(crate) struct RecentKeys<K> {
     max: usize,
@@ -354,7 +309,6 @@ fn summarize(s: &AccountSnapshot) -> PrevAccount {
     }
 }
 
-/// `true` if a position that was near liquidation shrank or vanished.
 fn liquidation_suspected(prev: &PrevAccount, now: &AccountSnapshot) -> bool {
     prev.positions.iter().filter(|p| p.near_liq).any(|p| {
         let cur = now
@@ -386,7 +340,6 @@ impl LiqDetector {
         }
     }
 
-    /// Ingest liquidation fills of `owner`; returns how many were new.
     /// With `only_self`, only fills where `owner` was the liquidated account count.
     fn ingest(&mut self, store: &Store, owner: Address, fills: &[Fill], only_self: bool) -> usize {
         let mut n = 0;
@@ -443,18 +396,13 @@ impl LiqDetector {
     }
 }
 
-/// One wallet snapshot to take: the wallet and the HIP-3 dexes to merge in.
 type SnapshotJob = (Address, Vec<Arc<str>>);
 
-/// Weight of one wallet snapshot: the main dex plus one call per HIP-3 dex.
 fn snapshot_weight(dexes: usize) -> u32 {
     SNAPSHOT_WEIGHT.saturating_mul(u32::try_from(dexes.saturating_add(1)).unwrap_or(u32::MAX))
 }
 
-/// Snapshots to take this tick: the due wallets in priority order while their
-/// weight fits `remaining` minus the vault reserve, at most
-/// [`MAX_SNAPSHOTS_PER_TICK`]. Stops at the first wallet that does not fit so
-/// that a heavy wallet is not starved by lighter ones behind it.
+/// Stops at the first wallet that does not fit, so a heavy wallet is not starved.
 fn plan_snapshots(due: Vec<SnapshotJob>, remaining: u32) -> Vec<SnapshotJob> {
     let mut usable = remaining.saturating_sub(VAULT_RESERVE);
     let mut out = Vec::new();
@@ -469,7 +417,6 @@ fn plan_snapshots(due: Vec<SnapshotJob>, remaining: u32) -> Vec<SnapshotJob> {
     out
 }
 
-/// HIP-3 dexes to merge for `addr`: those it traded that still exist.
 fn hip3_dexes(
     hip3: Option<&Hip3Wallets>,
     known: &HashSet<String>,
@@ -484,9 +431,7 @@ fn hip3_dexes(
     .unwrap_or_default()
 }
 
-/// Main-dex snapshot merged with the snapshot of every dex in `dexes`. Any
-/// failed call fails the whole snapshot: a partial one would look like closed
-/// positions.
+/// Any failed call fails the whole snapshot: a partial one would look like closed positions.
 async fn wallet_snapshot(
     info: &InfoClient,
     addr: Address,
@@ -502,18 +447,16 @@ async fn wallet_snapshot(
     Ok(merge_snapshots(main, extra))
 }
 
-/// What the whale poller needs besides the store and its client.
 #[derive(Debug)]
 pub(crate) struct WhaleOptions {
     pub(crate) watchlist: Vec<Address>,
     pub(crate) min_interval_ms: Millis,
-    /// HIP-3 traders; `None` = main-dex snapshots only.
+    /// `None` = main-dex snapshots only.
     pub(crate) hip3: Option<Arc<Hip3Wallets>>,
-    /// Current dexes (HIP-3 dexes not listed here are never queried).
+    /// HIP-3 dexes not listed here are never queried (an unknown dex makes upstream answer HTTP 500).
     pub(crate) universe: UniverseRx,
 }
 
-/// Poll tracked wallets and detect Hyperliquid liquidations.
 pub(crate) async fn run_whales(
     store: Arc<Store>,
     info: Arc<InfoClient>,
@@ -655,7 +598,6 @@ async fn whale_round(
             Err(SourceError::BudgetExhausted) => budget_hit = true,
             Err(e) => {
                 tracing::debug!(feed = FEED_WHALES, error = %e, "snapshot failed");
-                // Do not retry this wallet immediately.
                 store.whales.write().mark_polled(addr, hldl_core::now_ms());
                 last_err = Some(e);
             }
@@ -741,7 +683,6 @@ mod tests {
         assert_eq!(s.pick(t0 + MAIN_EVERY), Some(CtxJob::Dex(String::new())));
         s.done("", true, t0 + HIP3_EVERY);
         assert_eq!(s.pick(t0 + HIP3_EVERY), Some(CtxJob::Dex("xyz".into())));
-        // Removed dexes are forgotten.
         s.set_dexes(&["xyz".into()], t0);
         assert!(!s.next.contains_key("flx"));
         s.retry_later(&CtxJob::Dex("xyz".into()), t0, Duration::from_secs(5));
@@ -799,7 +740,6 @@ mod tests {
         assert_eq!(store.liquidations.read().len(), 3);
         let mut d2 = LiqDetector::new();
         let liquidated = addr("0x0bdd0b4ff652937122c55c20b83d3587a63cf723");
-        // As the liquidated wallet, only fills naming it (or no one) count.
         assert_eq!(d2.ingest(&store, liquidated, &fills, true), 2);
     }
 
@@ -818,7 +758,6 @@ mod tests {
             plan_snapshots(plain(20), 10_000).len(),
             MAX_SNAPSHOTS_PER_TICK
         );
-        // A wallet with two HIP-3 dexes costs 3 x 2 = 6.
         let xyz: Arc<str> = Arc::from("xyz");
         let flx: Arc<str> = Arc::from("flx");
         assert_eq!(snapshot_weight(2), 6);
@@ -827,11 +766,9 @@ mod tests {
             (w(2), vec![xyz.clone(), flx.clone()]),
             (w(3), Vec::new()),
         ];
-        // 25 reserved + 2 + 6 = 33: the third wallet (2 more) does not fit at 34.
         assert_eq!(plan_snapshots(due.clone(), 33).len(), 2);
         assert_eq!(plan_snapshots(due.clone(), 34).len(), 2);
         assert_eq!(plan_snapshots(due.clone(), 35).len(), 3);
-        // Order is kept: a heavy wallet that does not fit blocks the rest.
         assert_eq!(plan_snapshots(due, 31).len(), 1);
     }
 

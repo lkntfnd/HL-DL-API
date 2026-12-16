@@ -1,8 +1,4 @@
-//! Contract tests: the real `hldl-server` router, filled with synthetic data
-//! and served on `127.0.0.1:0`, called through every client method. A field
-//! the server renames or drops fails here as a decode error.
-//!
-//! These bind local TCP ports; run them outside a sandbox that forbids that.
+//! Contract tests: the real `hldl-server` router, filled with synthetic data and served on `127.0.0.1:0`, called through every client method.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -173,7 +169,6 @@ fn seed(store: &Store) {
         (store.intern("ETH"), 4_000.0),
         (store.intern("xyz:TSLA"), 250.0),
     ]);
-    // Open-interest history: one old sample, then the current one.
     let ctxs = |at: Millis, scale: f64| {
         vec![
             ctx("BTC", "", 100_000.0 * scale, at),
@@ -269,7 +264,6 @@ fn seed(store: &Store) {
     labels.insert(addr(1), Arc::from("Desk One"));
     store.set_labels(labels);
 
-    // Smart money: wallets 10 (smart) and 11 (dumb) are ranked and tracked.
     store.set_smart_rankings(SmartRankings {
         smart: vec![trader(10, 1.5e6)],
         dumb: vec![trader(11, -1.5e6)],
@@ -297,7 +291,6 @@ fn seed(store: &Store) {
             98_000.0,
         )],
     ));
-    // An old sample, then bigger smart positions and a closed dumb one.
     store.minute_tick(now - 15 * MIN);
     store.upsert_account(account(
         10,
@@ -308,7 +301,6 @@ fn seed(store: &Store) {
     ));
     store.upsert_account(account(11, vec![]));
 
-    // HLP: net long, then net short a minute later: one flip.
     store.upsert_hlp_strategy(hlp_strategy(2_000_000.0));
     store.minute_tick(now - 3 * MIN);
     store.upsert_hlp_strategy(hlp_strategy(-3_000_000.0));
@@ -462,7 +454,6 @@ async fn health_status_and_errors() {
     let h = c.health().await.unwrap();
     assert!(h.status == "ok" || h.status == "degraded");
     assert!(h.uptime_secs >= 0);
-    // No key needed for the public routes.
     let anon = Client::builder(format!("http://{}", s.addr))
         .build()
         .unwrap();
@@ -475,7 +466,6 @@ async fn health_status_and_errors() {
     assert!(st.hl_budget_per_min > 0);
     assert_eq!(st.open_streams, 0);
 
-    // Alerts are off in this setup; the spec is public and parses.
     let rules = c.alert_rules().await.unwrap();
     assert_eq!(rules["enabled"], false);
     assert_eq!(c.alerts_recent(10).await.unwrap()["enabled"], false);
@@ -489,7 +479,6 @@ async fn health_status_and_errors() {
     );
     let spec = anon.openapi().await.unwrap();
     assert_eq!(spec["openapi"], "3.1.0");
-    // A body past the client's limit fails cleanly; the limit is per client.
     let small = Client::builder(format!("http://{}", s.addr))
         .max_response_bytes(64 << 10)
         .build()
@@ -502,7 +491,6 @@ async fn health_status_and_errors() {
     }
     assert_eq!(small.health().await.unwrap().status, h.status);
 
-    // Wrong key, no key, unknown coin, metrics off.
     let bad = Client::new(format!("http://{}", s.addr), "hldl_wrong_key_value").unwrap();
     let e = bad.status().await.unwrap_err();
     assert_eq!((e.status(), e.code()), (Some(401), Some("invalid_api_key")));
@@ -515,7 +503,6 @@ async fn health_status_and_errors() {
     assert_eq!(e.code(), Some("not_found"));
     assert!(!e.is_retryable());
 
-    // Client-side validation never reaches the server.
     assert!(matches!(
         c.price("bad coin").await,
         Err(Error::InvalidInput(_))
@@ -608,7 +595,6 @@ async fn liquidations() {
         .unwrap_err();
     assert_eq!(e.code(), Some("unknown_coin"));
 
-    // A window outside the set fails before the request.
     assert!(matches!(
         c.liquidations(Window::M5, &none).await,
         Err(Error::InvalidInput(_))
@@ -668,13 +654,11 @@ async fn trades_whales_buyers() {
     assert_eq!(large.data[0].trade.tid, 2);
 
     let addrs = c.whale_addresses().await.unwrap();
-    // The four counterparties of the whale trades plus the two ranked wallets.
     assert_eq!(addrs.len(), 6);
     for n in 1..=4 {
         assert!(addrs.contains(&addr(n).to_string()));
     }
     assert!(addrs.iter().all(|a| a.parse::<Address>().is_ok()));
-    // Highest volume first: the 150k trade's counterparties.
     assert!(addrs[0] == addr(3).to_string() || addrs[0] == addr(4).to_string());
 
     let wallets = c.whale_wallets().await.unwrap();
@@ -786,7 +770,6 @@ async fn positions_and_levels() {
 
     let changes = c.position_changes(&ChangesQuery::default()).await.unwrap();
     assert_eq!(changes.hours, 24);
-    // A wallet's first snapshot is a baseline, not a change.
     assert_eq!(changes.count, 3);
     assert!(!changes.truncated);
     assert!(
@@ -967,7 +950,6 @@ async fn market_data() {
     assert!(p.updated_at > 0);
     let tsla = c.price("xyz:TSLA").await.unwrap();
     assert_eq!(tsla.row.dex.as_deref(), Some("xyz"));
-    // Lower-case lookups resolve on the server.
     assert_eq!(c.price("btc").await.unwrap().coin, "BTC");
 
     let meta = c.hip3_meta().await.unwrap();
@@ -1253,7 +1235,6 @@ async fn live_stream_events() {
         Topic::Mids,
     ]);
 
-    // Mids: the first snapshot carries every coin and comes without a trigger.
     let mids = next_matching(&mut stream, |e| matches!(e, Event::Mids(_))).await;
     let Event::Mids(batch) = mids else {
         unreachable!()
@@ -1294,7 +1275,6 @@ async fn live_stream_events() {
             time: now_ms(),
             tx: Arc::from("0xtx2"),
         });
-        // Open and close a position: a change each time.
         store.upsert_account(account(
             40,
             vec![position(40, "ETH", Side::Long, 50_000.0, 4_000.0, 3_000.0)],
@@ -1330,7 +1310,6 @@ async fn live_stream_events() {
     ));
     publisher.abort();
 
-    // The server counts the open stream.
     assert_eq!(c.status().await.unwrap().open_streams, 1);
     drop(stream);
     s.stop().await;
@@ -1375,7 +1354,6 @@ async fn reconnecting_stream_survives_a_server_restart() {
     .await;
     first.abort();
 
-    // Restart the server on the same port with the same data.
     let store = s.stop().await;
     let mut restarted = None;
     for _ in 0..50 {
@@ -1403,8 +1381,7 @@ async fn reconnecting_stream_survives_a_server_restart() {
     let second = publish_loop(Arc::clone(&store), |store| {
         store.ingest_liquidation(liq(Exchange::Bybit, "SOLX", Side::Long, 7_000.0, 0, None));
     });
-    // Unknown coins are not validated on ingest, so this event is new data
-    // the restarted server serves.
+    // Unknown coins are not validated on ingest, so this event is new data the restarted server serves.
     let ev = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match stream.next().await {
@@ -1422,9 +1399,7 @@ async fn reconnecting_stream_survives_a_server_restart() {
     task.await.unwrap();
 }
 
-/// Keeps a seeded server up so the `hldl` binary can be tried against it:
-/// `HLDL_SERVE_SECS=120 cargo test -p hldl-client --test contract serve_seeded -- --ignored --nocapture`.
-/// The URL and the (test-only) key are printed to stderr.
+/// Serves seeded data for `HLDL_SERVE_SECS` seconds so the `hldl` binary can be tried by hand.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "manual: serves synthetic data for HLDL_SERVE_SECS seconds"]
 async fn serve_seeded_for_manual_use() {

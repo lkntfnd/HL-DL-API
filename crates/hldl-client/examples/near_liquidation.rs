@@ -1,8 +1,4 @@
 //! Positions within a few percent of their liquidation price, closest first.
-//!
-//! ```sh
-//! HLDL_URL=http://127.0.0.1:8080 HLDL_KEY=... cargo run -p hldl-client --example near_liquidation
-//! ```
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use hldl_client::Client;

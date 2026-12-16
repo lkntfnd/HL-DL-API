@@ -20,11 +20,8 @@ use hldl_sources::{InfoClient, spawn_all};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle, time::Instant};
 use tracing_subscriber::EnvFilter;
 
-/// How long shutdown waits for connections and tasks to finish.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const LIMITER_HOUSEKEEPING: Duration = Duration::from_secs(30);
-/// Longest wait for the shutdown snapshot, which starts after the other
-/// tasks ended (at most about 11 s), so all of shutdown stays under 40 s.
 const PERSIST_GRACE: Duration = Duration::from_secs(25);
 /// How often `HLDL_LABELS_FILE` is checked for changes.
 const LABELS_CHECK: Duration = Duration::from_secs(60);
@@ -83,7 +80,6 @@ fn keygen() -> ExitCode {
 
 fn hash_key() -> ExitCode {
     let mut buf = Vec::new();
-    // Read a little past the limit so an oversized key is detected, not truncated.
     let limit = u64::try_from(MAX_KEY_LEN + 3).unwrap_or(u64::MAX);
     if io::stdin()
         .lock()
@@ -129,7 +125,6 @@ fn serve(args: ServeArgs) -> ExitCode {
         }
     };
     let result = rt.block_on(run(cfg));
-    // A blocking task stuck on a hung file system must not hold up exit.
     rt.shutdown_timeout(Duration::from_secs(1));
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -167,9 +162,7 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         }
     }
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    // The final snapshot is signalled separately, after the feeds stopped.
     let (persist_tx, persist_rx) = watch::channel(false);
-    // Restore before any feed writes to the store, then snapshot periodically.
     let persister = match cfg.persist.clone() {
         Some(pcfg) => {
             let (st, c) = (Arc::clone(&store), pcfg.clone());
@@ -204,8 +197,6 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         cfg.sources.clone(),
         shutdown_rx.clone(),
     );
-    // Started before the state, which serves its read-only views; it
-    // subscribes to the store at once, so no event is missed.
     let alerts = cfg.alerts.clone().map(|a| {
         tracing::info!(
             rules = a.rules().len(),
@@ -267,7 +258,6 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
     tracing::info!("shutting down");
     let _ = shutdown_tx.send(true);
 
-    // The server drains connections for up to its own 10 s; allow a little more.
     let deadline = Instant::now() + SHUTDOWN_GRACE;
     let server_result = match early_exit {
         Some(res) => res,
@@ -281,8 +271,6 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         },
     };
     join_tasks(tasks, deadline).await;
-    // Feeds and alerts have stopped: the final snapshot holds their last
-    // events. It is bounded by its own timeout (20 s).
     let _ = persist_tx.send(true);
     if let Some(p) = persister {
         match tokio::time::timeout(PERSIST_GRACE, p.task).await {
@@ -315,8 +303,7 @@ async fn join_tasks(tasks: Vec<JoinHandle<()>>, deadline: Instant) {
     }
 }
 
-/// Every second: prunes the store and runs its minute tick. Periodically
-/// trims limiter state. Wallet labels reload in their own task.
+/// Every second: prunes the store and runs its minute tick.
 async fn housekeeping(state: AppState, mut shutdown: watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -330,7 +317,6 @@ async fn housekeeping(state: AppState, mut shutdown: watch::Receiver<bool>) {
                 }
             }
         }
-        // Store scans run on the blocking pool.
         let store = Arc::clone(&state.store);
         let done = tokio::task::spawn_blocking(move || {
             let now = now_ms();
