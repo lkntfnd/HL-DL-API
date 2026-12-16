@@ -106,6 +106,15 @@ pub(crate) fn parse_address(s: &str) -> Option<Address> {
     s.parse().ok()
 }
 
+/// Upstream free text made safe to show: no control characters, trimmed,
+/// at most `max` characters; `None` if nothing is left.
+pub(crate) fn clean_text(s: &str, max: usize) -> Option<String> {
+    let t: String = s.chars().filter(|c| !c.is_control()).collect();
+    let t: String = t.trim().chars().take(max).collect();
+    let t = t.trim_end();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
 /// Coins that belong in the perp mids map. Spot pairs (`@107`, `PURR/USDC`)
 /// and outcome tokens (`#114910`) are left out.
 pub(crate) fn is_perp_coin(name: &str) -> bool {
@@ -287,6 +296,9 @@ struct RawCtx {
     #[serde(default)]
     mid_px: Option<Num>,
     day_ntl_vlm: Num,
+    /// Optional and informational: a bad value drops only this field.
+    #[serde(default)]
+    prev_day_px: Option<serde_json::Value>,
 }
 
 /// `metaAndAssetCtxs` for one dex. Delisted assets are skipped. Coins of a
@@ -313,7 +325,11 @@ pub(crate) fn parse_meta_and_ctxs(body: &[u8], dex: &str, now: Millis) -> Option
                 open_interest,
                 open_interest_usd: finite(open_interest * mark_px)?,
                 day_volume_usd: finite(c.day_ntl_vlm.0)?,
-                prev_day_px: None,
+                prev_day_px: c
+                    .prev_day_px
+                    .as_ref()
+                    .and_then(value_f64)
+                    .and_then(positive),
                 max_leverage: u.max_leverage.unwrap_or(0),
                 updated: now,
             })
@@ -686,9 +702,24 @@ pub(crate) mod tests {
         assert_eq!(btc.mid_px, Some(43_827.5));
         assert!((btc.open_interest_usd - 44_333.324_06 * 43_828.0).abs() < 1e-3);
         assert_eq!(btc.updated, 42);
+        assert_eq!(btc.prev_day_px, Some(44_725.0));
         let eth = &ctxs[1];
         assert_eq!(&*eth.coin, "ETH");
         assert_eq!(eth.mid_px, None);
+        assert_eq!(eth.prev_day_px, Some(2_000.0));
+    }
+
+    #[test]
+    fn prev_day_px_absent_null_or_bad_is_none() {
+        let body = r#"[{"universe":[{"name":"A"},{"name":"B"},{"name":"C"},{"name":"D"}]},[
+            {"funding":"0","openInterest":"1","dayNtlVlm":"1","oraclePx":"1","markPx":"1"},
+            {"funding":"0","openInterest":"1","dayNtlVlm":"1","oraclePx":"1","markPx":"1","prevDayPx":null},
+            {"funding":"0","openInterest":"1","dayNtlVlm":"1","oraclePx":"1","markPx":"1","prevDayPx":"0.0"},
+            {"funding":"0","openInterest":"1","dayNtlVlm":"1","oraclePx":"1","markPx":"1","prevDayPx":"x"}
+        ]]"#;
+        let ctxs = parse_meta_and_ctxs(body.as_bytes(), "", 1).expect("parse");
+        assert_eq!(ctxs.len(), 4);
+        assert!(ctxs.iter().all(|c| c.prev_day_px.is_none()));
     }
 
     #[test]

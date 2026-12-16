@@ -30,9 +30,8 @@
 //!
 //! Missed: market (book) liquidations of wallets we do not track, and
 //! tracked wallets that were not near liquidation at their last snapshot
-//! (e.g. a gap move within one poll interval). HIP-3 positions are not
-//! polled (snapshots cover the main dex only), so HIP-3 liquidations are
-//! seen only through the backstop vault, if at all.
+//! (e.g. a gap move within one poll interval). HIP-3 positions are part of a
+//! snapshot only for wallets seen trading HIP-3 coins (see [`crate::hip3`]).
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -47,9 +46,10 @@ use tokio::sync::watch;
 use crate::{
     SourceError,
     backoff::Backoff,
-    hl_ws::Universe,
+    hip3::{Hip3Wallets, merge_snapshots},
+    hl_ws::{Universe, UniverseRx},
     info::InfoClient,
-    parse::{Fill, liquidation_from_fill},
+    parse::{Fill, liquidation_from_fill, parse_clearinghouse},
     shutdown::{shutdown_signal, sleep_or_shutdown},
 };
 
@@ -62,15 +62,17 @@ pub(crate) const VAULT_POLL_EVERY: Duration = Duration::from_secs(30);
 /// A position this close to its liquidation price (in % of mark) is watched.
 pub(crate) const NEAR_LIQ_PCT: f64 = 10.0;
 
-const MAIN_EVERY: Duration = Duration::from_secs(10);
-const HIP3_EVERY: Duration = Duration::from_secs(60);
+// Intervals are sized so that this poller, the HLP poller and the funding
+// poller fit the `market_ctx` budget together (see `crate::BudgetSplit`).
+pub(crate) const MAIN_EVERY: Duration = Duration::from_secs(15);
+pub(crate) const HIP3_EVERY: Duration = Duration::from_secs(120);
 /// Dexes with no active coin change rarely.
-const IDLE_DEX_EVERY: Duration = Duration::from_secs(600);
-const DEXES_EVERY: Duration = Duration::from_secs(600);
-const TICK: Duration = Duration::from_secs(1);
+pub(crate) const IDLE_DEX_EVERY: Duration = Duration::from_secs(600);
+pub(crate) const DEXES_EVERY: Duration = Duration::from_secs(600);
+pub(crate) const TICK: Duration = Duration::from_secs(1);
 /// Failures in a row before a polling feed is reported as disconnected.
 const FAILS_TO_DISCONNECT: u32 = 3;
-const SNAPSHOT_WEIGHT: u32 = 2;
+const SNAPSHOT_WEIGHT: u32 = crate::info::W_LIGHT;
 /// Weight kept free each tick for the vault fills poll.
 const VAULT_RESERVE: u32 = 25;
 const MAX_SNAPSHOTS_PER_TICK: usize = 8;
@@ -80,21 +82,21 @@ const PREV_MAX: usize = 20_000;
 
 /// Tracks connected/disconnected for a polling feed.
 #[derive(Debug)]
-struct PollHealth {
+pub(crate) struct PollHealth {
     feed: &'static str,
-    healthy: bool,
+    pub(crate) healthy: bool,
     fails: u32,
 }
 
 impl PollHealth {
-    fn new(feed: &'static str) -> Self {
+    pub(crate) fn new(feed: &'static str) -> Self {
         Self {
             feed,
             healthy: false,
             fails: 0,
         }
     }
-    fn ok(&mut self, store: &Store) {
+    pub(crate) fn ok(&mut self, store: &Store) {
         self.fails = 0;
         if !self.healthy {
             self.healthy = true;
@@ -102,7 +104,7 @@ impl PollHealth {
         }
         store.feeds.message(self.feed, hldl_core::now_ms());
     }
-    fn fail(&mut self, store: &Store, err: &SourceError) {
+    pub(crate) fn fail(&mut self, store: &Store, err: &SourceError) {
         store.feeds.error(self.feed, &err.to_string());
         self.fails = self.fails.saturating_add(1);
         if self.healthy && self.fails >= FAILS_TO_DISCONNECT {
@@ -441,22 +443,89 @@ impl LiqDetector {
     }
 }
 
-/// Number of snapshots to request this tick given the remaining weight.
-fn snapshots_this_tick(remaining: u32) -> usize {
-    let usable = remaining.saturating_sub(VAULT_RESERVE) / SNAPSHOT_WEIGHT;
-    usize::try_from(usable)
-        .unwrap_or(usize::MAX)
-        .min(MAX_SNAPSHOTS_PER_TICK)
+/// One wallet snapshot to take: the wallet and the HIP-3 dexes to merge in.
+type SnapshotJob = (Address, Vec<Arc<str>>);
+
+/// Weight of one wallet snapshot: the main dex plus one call per HIP-3 dex.
+fn snapshot_weight(dexes: usize) -> u32 {
+    SNAPSHOT_WEIGHT.saturating_mul(u32::try_from(dexes.saturating_add(1)).unwrap_or(u32::MAX))
+}
+
+/// Snapshots to take this tick: the due wallets in priority order while their
+/// weight fits `remaining` minus the vault reserve, at most
+/// [`MAX_SNAPSHOTS_PER_TICK`]. Stops at the first wallet that does not fit so
+/// that a heavy wallet is not starved by lighter ones behind it.
+fn plan_snapshots(due: Vec<SnapshotJob>, remaining: u32) -> Vec<SnapshotJob> {
+    let mut usable = remaining.saturating_sub(VAULT_RESERVE);
+    let mut out = Vec::new();
+    for (addr, dexes) in due.into_iter().take(MAX_SNAPSHOTS_PER_TICK) {
+        let w = snapshot_weight(dexes.len());
+        if w > usable {
+            break;
+        }
+        usable -= w;
+        out.push((addr, dexes));
+    }
+    out
+}
+
+/// HIP-3 dexes to merge for `addr`: those it traded that still exist.
+fn hip3_dexes(
+    hip3: Option<&Hip3Wallets>,
+    known: &HashSet<String>,
+    addr: &Address,
+) -> Vec<Arc<str>> {
+    hip3.map(|h| {
+        h.dexes_of(addr)
+            .into_iter()
+            .filter(|d| known.contains(&**d))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Main-dex snapshot merged with the snapshot of every dex in `dexes`. Any
+/// failed call fails the whole snapshot: a partial one would look like closed
+/// positions.
+async fn wallet_snapshot(
+    info: &InfoClient,
+    addr: Address,
+    dexes: Vec<Arc<str>>,
+) -> Result<AccountSnapshot, SourceError> {
+    let main = info.account_snapshot(addr).await?;
+    let mut extra = Vec::with_capacity(dexes.len());
+    for dex in dexes {
+        let raw = info.clearinghouse_state(addr, &dex).await?;
+        let s = parse_clearinghouse(&raw, addr, hldl_core::now_ms()).ok_or(SourceError::Decode)?;
+        extra.push((dex, s));
+    }
+    Ok(merge_snapshots(main, extra))
+}
+
+/// What the whale poller needs besides the store and its client.
+#[derive(Debug)]
+pub(crate) struct WhaleOptions {
+    pub(crate) watchlist: Vec<Address>,
+    pub(crate) min_interval_ms: Millis,
+    /// HIP-3 traders; `None` = main-dex snapshots only.
+    pub(crate) hip3: Option<Arc<Hip3Wallets>>,
+    /// Current dexes (HIP-3 dexes not listed here are never queried).
+    pub(crate) universe: UniverseRx,
 }
 
 /// Poll tracked wallets and detect Hyperliquid liquidations.
 pub(crate) async fn run_whales(
     store: Arc<Store>,
     info: Arc<InfoClient>,
-    watchlist: Vec<Address>,
-    min_interval_ms: Millis,
+    opts: WhaleOptions,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let WhaleOptions {
+        watchlist,
+        min_interval_ms,
+        hip3,
+        universe,
+    } = opts;
     {
         let now = hldl_core::now_ms();
         let mut whales = store.whales.write();
@@ -476,8 +545,20 @@ pub(crate) async fn run_whales(
         if Instant::now() < pause_until {
             continue;
         }
+        let known: HashSet<String> = universe
+            .borrow()
+            .dexes
+            .keys()
+            .filter(|d| !d.is_empty())
+            .cloned()
+            .collect();
+        let ctx = RoundCtx {
+            min_interval_ms,
+            hip3: hip3.as_deref(),
+            known_dexes: &known,
+        };
         let round = tokio::select! {
-            r = whale_round(&store, &info, &mut det, min_interval_ms) => r,
+            r = whale_round(&store, &info, &mut det, &ctx) => r,
             () = shutdown_signal(&mut shutdown) => return,
         };
         match round {
@@ -508,11 +589,18 @@ enum Round {
     Failed(SourceError),
 }
 
+#[derive(Debug)]
+struct RoundCtx<'a> {
+    min_interval_ms: Millis,
+    hip3: Option<&'a Hip3Wallets>,
+    known_dexes: &'a HashSet<String>,
+}
+
 async fn whale_round(
     store: &Store,
     info: &InfoClient,
     det: &mut LiqDetector,
-    min_interval_ms: Millis,
+    ctx: &RoundCtx<'_>,
 ) -> Round {
     let mut any_ok = false;
     let mut last_err = None;
@@ -529,18 +617,26 @@ async fn whale_round(
             }
         }
     }
-    let n = snapshots_this_tick(info.budget_remaining());
-    if n == 0 {
+    let remaining = info.budget_remaining();
+    if remaining < VAULT_RESERVE + SNAPSHOT_WEIGHT {
         return finish(any_ok, last_err);
     }
     let now = hldl_core::now_ms();
-    let due = store.whales.read().due_for_poll(n, now, min_interval_ms);
-    if due.is_empty() {
+    let due = store
+        .whales
+        .read()
+        .due_for_poll(MAX_SNAPSHOTS_PER_TICK, now, ctx.min_interval_ms);
+    let due: Vec<SnapshotJob> = due
+        .into_iter()
+        .map(|a| (a, hip3_dexes(ctx.hip3, ctx.known_dexes, &a)))
+        .collect();
+    let jobs = plan_snapshots(due, remaining);
+    if jobs.is_empty() {
         return finish(any_ok, last_err);
     }
     let results: Vec<(Address, Result<AccountSnapshot, SourceError>)> =
-        futures_util::stream::iter(due)
-            .map(|a| async move { (a, info.account_snapshot(a).await) })
+        futures_util::stream::iter(jobs)
+            .map(|(a, dexes)| async move { (a, wallet_snapshot(info, a, dexes).await) })
             .buffer_unordered(SNAPSHOT_CONCURRENCY)
             .collect()
             .await;
@@ -708,11 +804,51 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_count_respects_budget() {
-        assert_eq!(snapshots_this_tick(0), 0);
-        assert_eq!(snapshots_this_tick(25), 0);
-        assert_eq!(snapshots_this_tick(29), 2);
-        assert_eq!(snapshots_this_tick(10_000), MAX_SNAPSHOTS_PER_TICK);
+    fn snapshot_plan_respects_budget_and_hip3_weight() {
+        let w = |n: u8| Address([n; 20]);
+        let plain = |n: usize| {
+            (0..n)
+                .map(|i| (w(u8::try_from(i).expect("small")), Vec::new()))
+                .collect::<Vec<_>>()
+        };
+        assert!(plan_snapshots(plain(4), 0).is_empty());
+        assert!(plan_snapshots(plain(4), 25).is_empty());
+        assert_eq!(plan_snapshots(plain(4), 29).len(), 2);
+        assert_eq!(
+            plan_snapshots(plain(20), 10_000).len(),
+            MAX_SNAPSHOTS_PER_TICK
+        );
+        // A wallet with two HIP-3 dexes costs 3 x 2 = 6.
+        let xyz: Arc<str> = Arc::from("xyz");
+        let flx: Arc<str> = Arc::from("flx");
+        assert_eq!(snapshot_weight(2), 6);
+        let due = vec![
+            (w(1), Vec::new()),
+            (w(2), vec![xyz.clone(), flx.clone()]),
+            (w(3), Vec::new()),
+        ];
+        // 25 reserved + 2 + 6 = 33: the third wallet (2 more) does not fit at 34.
+        assert_eq!(plan_snapshots(due.clone(), 33).len(), 2);
+        assert_eq!(plan_snapshots(due.clone(), 34).len(), 2);
+        assert_eq!(plan_snapshots(due.clone(), 35).len(), 3);
+        // Order is kept: a heavy wallet that does not fit blocks the rest.
+        assert_eq!(plan_snapshots(due, 31).len(), 1);
+    }
+
+    #[test]
+    fn hip3_dexes_only_for_known_dexes() {
+        let tracker = Hip3Wallets::new(10, 4);
+        let a = Address([1; 20]);
+        tracker.record(a, "xyz:TSLA");
+        tracker.record(a, "gone:X");
+        let known: HashSet<String> = ["xyz".to_owned(), "flx".to_owned()].into();
+        let d: Vec<String> = hip3_dexes(Some(&tracker), &known, &a)
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        assert_eq!(d, ["xyz"]);
+        assert!(hip3_dexes(None, &known, &a).is_empty());
+        assert!(hip3_dexes(Some(&tracker), &known, &Address([2; 20])).is_empty());
     }
 
     #[test]

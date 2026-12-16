@@ -33,6 +33,7 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
+    hip3::Hip3Wallets,
     parse::{WsEnvelope, parse_ws_mids, parse_ws_trades},
     ws::{Handled, WsHandler, shard_of, snippet},
 };
@@ -90,6 +91,8 @@ pub(crate) struct TradesShard {
     cap: usize,
     subscribed: HashSet<String>,
     dropped_warned: bool,
+    /// Records which wallets trade HIP-3 coins (when HIP-3 positions are polled).
+    hip3: Option<Arc<Hip3Wallets>>,
 }
 
 impl TradesShard {
@@ -103,7 +106,14 @@ impl TradesShard {
             cap: MAX_SUBS_PER_SHARD,
             subscribed: HashSet::new(),
             dropped_warned: false,
+            hip3: None,
         }
+    }
+
+    /// Also record the buyer and seller of every HIP-3 trade in `tracker`.
+    pub(crate) fn with_hip3(mut self, tracker: Option<Arc<Hip3Wallets>>) -> Self {
+        self.hip3 = tracker;
+        self
     }
 
     /// Subscription messages for coins of this shard not yet subscribed.
@@ -160,6 +170,11 @@ impl TradesShard {
                 let store = &self.store;
                 let (trades, bad) = parse_ws_trades(data, &mut |s| store.intern(s));
                 for t in trades {
+                    if let Some(h) = &self.hip3 {
+                        for user in [t.buyer, t.seller].into_iter().flatten() {
+                            h.record(user, &t.coin);
+                        }
+                    }
                     store.ingest_trade(t);
                 }
                 Handled {
@@ -358,6 +373,26 @@ mod tests {
         assert!(na.iter().chain(&nb).all(|m| m.contains("HYPE")));
         // Nothing changed: nothing new.
         assert!(rt.block_on(a.on_tick()).is_empty());
+    }
+
+    #[test]
+    fn hip3_traders_are_recorded() {
+        let store = Arc::new(Store::new(StoreConfig::default()));
+        let (_tx, rx) = watch::channel(universe(&["BTC"], &["xyz:TSLA"]));
+        let tracker = Arc::new(Hip3Wallets::new(10, 4));
+        let mut t =
+            TradesShard::new(store, "wss://x".into(), rx, 0).with_hip3(Some(tracker.clone()));
+        t.handle_text(
+            r#"{"channel":"trades","data":[
+                {"coin":"BTC","side":"A","px":"1","sz":"1","time":1,"hash":"0x1","tid":1,"users":["0x0000000000000000000000000000000000000003","0x0000000000000000000000000000000000000004"]},
+                {"coin":"xyz:TSLA","side":"B","px":"1","sz":"1","time":1,"hash":"0x2","tid":2,"users":["0x0000000000000000000000000000000000000001","0x0000000000000000000000000000000000000002"]}
+            ]}"#,
+        );
+        assert_eq!(tracker.len(), 2);
+        let buyer: hldl_core::Address = "0x0000000000000000000000000000000000000001"
+            .parse()
+            .expect("addr");
+        assert_eq!(tracker.dexes_of(&buyer).len(), 1);
     }
 
     #[test]

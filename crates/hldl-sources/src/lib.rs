@@ -6,12 +6,18 @@ mod backoff;
 mod budget;
 mod cex;
 mod config;
+mod funding;
+mod hip3;
 mod hl_poll;
 mod hl_ws;
+mod hlp;
 pub mod info;
+mod leaderboard;
 mod parse;
 mod polymarket;
 mod shutdown;
+#[cfg(test)]
+mod test_http;
 mod ws;
 
 use std::sync::Arc;
@@ -19,15 +25,20 @@ use std::sync::Arc;
 use hldl_core::{Address, Store};
 use tokio::{sync::watch, task::JoinHandle};
 
-pub use config::{BudgetSplit, ConfigError, HL_WEIGHT_LIMIT_PER_MIN, MARKET_CTX_SHARE};
+pub use config::{
+    BudgetSplit, ConfigError, HL_WEIGHT_LIMIT_PER_MIN, MARKET_CTX_SHARE, MAX_SMART_TOP_N,
+};
 pub use info::{InfoClient, UserFill};
 
 /// Stable feed names reported to `Store::feeds`.
-pub const FEED_NAMES: [&str; 8] = [
+pub const FEED_NAMES: [&str; 11] = [
     hl_ws::FEED_TRADES,
     hl_ws::FEED_MIDS,
     hl_poll::FEED_CTX,
     hl_poll::FEED_WHALES,
+    hlp::FEED,
+    leaderboard::FEED,
+    funding::FEED,
     cex::binance::FEED,
     cex::bybit::FEED,
     cex::okx::FEED,
@@ -129,32 +140,67 @@ pub fn spawn_all(
         proxy = split.proxy,
         "hyperliquid weight budget per minute"
     );
+    // Market contexts, HLP strategies and predicted funding share one budget.
     let ctx_client = Arc::new(info.sibling(split.market_ctx));
     let whale_client = Arc::new(info.sibling(split.whale_poll));
     let http = info.http().clone();
     let (universe_tx, universe_rx) = watch::channel(Arc::new(hl_ws::Universe::default()));
+    let hip3 = cfg.hip3_positions.then(|| {
+        Arc::new(hip3::Hip3Wallets::new(
+            hip3::MAX_WALLETS,
+            hip3::MAX_DEXES_PER_WALLET,
+        ))
+    });
     let mut handles = Vec::new();
 
     handles.push(tokio::spawn(hl_poll::run_market_ctx(
         store.clone(),
-        ctx_client,
+        ctx_client.clone(),
         universe_tx,
         shutdown.clone(),
     )));
     handles.push(tokio::spawn(hl_poll::run_whales(
         store.clone(),
         whale_client,
-        cfg.watchlist.clone(),
-        cfg.whale_poll_min_interval_ms,
+        hl_poll::WhaleOptions {
+            watchlist: cfg.watchlist.clone(),
+            min_interval_ms: cfg.whale_poll_min_interval_ms,
+            hip3: hip3.clone(),
+            universe: universe_rx.clone(),
+        },
         shutdown.clone(),
     )));
+    if cfg.hlp {
+        handles.push(tokio::spawn(hlp::run(
+            store.clone(),
+            ctx_client.clone(),
+            shutdown.clone(),
+        )));
+    }
+    if cfg.funding {
+        handles.push(tokio::spawn(funding::run(
+            store.clone(),
+            ctx_client,
+            shutdown.clone(),
+        )));
+    }
+    if cfg.smart_money {
+        handles.push(tokio::spawn(leaderboard::run(
+            store.clone(),
+            http.clone(),
+            leaderboard::URL.into(),
+            cfg.smart_top_n,
+            shutdown.clone(),
+        )));
+    }
     for shard in 0..hl_ws::TRADE_SHARDS {
         let h = hl_ws::TradesShard::new(
             store.clone(),
             cfg.hl_ws_url.clone(),
             universe_rx.clone(),
             shard,
-        );
+        )
+        .with_hip3(hip3.clone());
         handles.push(tokio::spawn(ws::run(store.clone(), h, shutdown.clone())));
     }
     let mids = hl_ws::MidsFeed::new(store.clone(), cfg.hl_ws_url.clone(), universe_rx);
@@ -184,4 +230,52 @@ pub fn spawn_all(
         )));
     }
     handles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feed_names_are_unique_and_include_new_feeds() {
+        let set: std::collections::HashSet<&str> = FEED_NAMES.iter().copied().collect();
+        assert_eq!(set.len(), FEED_NAMES.len());
+        for f in [
+            "hyperliquid_hlp",
+            "hyperliquid_leaderboard",
+            "hyperliquid_funding",
+        ] {
+            assert!(set.contains(f), "{f}");
+        }
+    }
+
+    /// Steady-state weight per minute paid from the `market_ctx` budget.
+    fn market_ctx_load(active_hip3: u32, idle_hip3: u32, hlp_children: u32) -> f64 {
+        use std::time::Duration;
+        let per_min = |every: Duration| 60.0 / every.as_secs_f64();
+        let std = f64::from(info::W_STANDARD);
+        let light = f64::from(info::W_LIGHT);
+        per_min(hl_poll::MAIN_EVERY) * std
+            + per_min(hl_poll::DEXES_EVERY) * std
+            + f64::from(active_hip3) * per_min(hl_poll::HIP3_EVERY) * std
+            + f64::from(idle_hip3) * per_min(hl_poll::IDLE_DEX_EVERY) * std
+            + f64::from(hlp_children) * per_min(hlp::POLL_EVERY) * light
+            + per_min(hlp::CHILDREN_EVERY) * std
+            + per_min(funding::POLL_EVERY) * std
+    }
+
+    #[test]
+    fn market_ctx_budget_fits_measured_load() {
+        let budget = f64::from(BudgetSplit::from_config(&SourcesConfig::default()).market_ctx);
+        assert!((budget - 200.0).abs() < 1e-9);
+        // Live counts: 4 active and 6 idle HIP-3 dexes, 7 HLP child vaults.
+        let load = market_ctx_load(4, 6, 7);
+        assert!((load - 182.666).abs() < 0.01, "{load}");
+        assert!(load <= budget);
+        // Plus one child name lookup per NAME_EVERY right after startup.
+        let names = 60.0 / hlp::NAME_EVERY.as_secs_f64() * f64::from(info::W_STANDARD);
+        assert!(load + names <= budget, "{}", load + names);
+        // Burst: one HLP round must fit the bucket at once.
+        assert!(7.0 * f64::from(info::W_LIGHT) <= budget / 2.0);
+    }
 }

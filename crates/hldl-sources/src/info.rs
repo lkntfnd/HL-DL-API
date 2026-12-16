@@ -5,8 +5,9 @@
 //!
 //! Weights per <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits>:
 //! `l2Book`, `allMids`, `clearinghouseState` cost 2; every other info type
-//! used here costs 20; `userFillsByTime` adds 1 per 20 returned items and
-//! `candleSnapshot` 1 per 60 returned items (charged after the response).
+//! used here costs 20; `userFillsByTime` and `fundingHistory` add 1 per 20
+//! returned items and `candleSnapshot` 1 per 60 returned items (charged after
+//! the response).
 //! The REST limit is 1200 weight per minute per IP.
 
 use std::{collections::HashMap, time::Duration};
@@ -28,6 +29,8 @@ pub const W_LIGHT: u32 = 2;
 pub const W_STANDARD: u32 = 20;
 /// `userFillsByTime` adds one weight unit per this many returned fills.
 pub const FILLS_ITEMS_PER_WEIGHT: usize = 20;
+/// `fundingHistory` adds one weight unit per this many returned rows.
+pub const FUNDING_ITEMS_PER_WEIGHT: usize = 20;
 /// `candleSnapshot` adds one weight unit per this many returned candles.
 pub const CANDLES_ITEMS_PER_WEIGHT: usize = 60;
 /// Most fills one `userFillsByTime` response holds.
@@ -376,14 +379,44 @@ impl InfoClient {
             .ok_or(SourceError::Decode)
     }
 
-    /// `fundingHistory` raw JSON for `[start_ms, end_ms]` (upstream caps the rows per call).
+    /// `fundingHistory` raw JSON for `[start_ms, end_ms]` (both inclusive).
+    /// Upstream returns at most 500 rows per call (oldest first); page by
+    /// using the last returned time + 1 as the next start. Costs 20 plus 1 per
+    /// 20 returned rows (charged after the response).
     pub async fn funding_history(
         &self,
-        _coin: &str,
-        _start_ms: Millis,
-        _end_ms: Millis,
+        coin: &str,
+        start_ms: Millis,
+        end_ms: Millis,
     ) -> Result<Bytes, SourceError> {
-        todo!()
+        let body = json!({
+            "type": "fundingHistory",
+            "coin": coin,
+            "startTime": start_ms,
+            "endTime": end_ms,
+        });
+        let raw = self.post(&body, W_STANDARD).await?;
+        self.budget.charge(items_weight(
+            parse::array_len(&raw),
+            FUNDING_ITEMS_PER_WEIGHT,
+        ));
+        Ok(raw)
+    }
+
+    /// `predictedFundings` raw JSON: per main-dex coin, the next funding rate
+    /// on Hyperliquid and on the CEX venues upstream compares against.
+    pub async fn predicted_fundings(&self) -> Result<Bytes, SourceError> {
+        self.post(&json!({"type": "predictedFundings"}), W_STANDARD)
+            .await
+    }
+
+    /// `vaultDetails` raw JSON (name, relationship, portfolio, followers).
+    pub async fn vault_details(&self, vault: Address) -> Result<Bytes, SourceError> {
+        self.post(
+            &json!({"type": "vaultDetails", "vaultAddress": vault.to_string()}),
+            W_STANDARD,
+        )
+        .await
     }
 
     /// Names of all HIP-3 perp dexes (excludes the main dex).
@@ -542,6 +575,63 @@ mod tests {
         ));
         assert!(matches!(
             c.perp_dexs().await,
+            Err(SourceError::BudgetExhausted)
+        ));
+    }
+
+    #[tokio::test]
+    async fn funding_history_charges_base_and_item_weight() {
+        let rows: Vec<String> = (0..500)
+            .map(|i| {
+                format!(
+                    r#"{{"coin":"BTC","fundingRate":"0.0000125","premium":"-0.0004","time":{}}}"#,
+                    1_700_000_000_000_i64 + i * 3_600_000
+                )
+            })
+            .collect();
+        let body = format!("[{}]", rows.join(","));
+        let (addr, server) = crate::test_http::serve(vec![
+            crate::test_http::Canned::ok(body.clone()),
+            crate::test_http::Canned::ok("[]"),
+        ]);
+        let cfg = SourcesConfig {
+            hl_info_url: format!("http://{addr}/info"),
+            ..SourcesConfig::default()
+        };
+        let c = InfoClient::with_budget(&cfg, 600).expect("client"); // capacity 300
+        let raw = c
+            .funding_history("BTC", 1_700_000_000_000, 1_701_800_000_000)
+            .await
+            .expect("history");
+        assert_eq!(&raw[..], body.as_bytes(), "raw passthrough");
+        // 20 base + 500 / 20 = 25 for the rows.
+        assert_eq!(c.budget_remaining(), 300 - 45);
+        c.funding_history("BTC", 0, 1).await.expect("empty");
+        assert_eq!(c.budget_remaining(), 300 - 45 - 20);
+        let seen = server.join().expect("server");
+        let req = &seen[0];
+        assert!(req.starts_with("POST /info "), "{req}");
+        let json_body = &req[req.find("\r\n\r\n").expect("body") + 4..];
+        let v: serde_json::Value = serde_json::from_str(json_body).expect("json");
+        assert_eq!(
+            v,
+            json!({"type": "fundingHistory", "coin": "BTC", "startTime": 1_700_000_000_000_i64, "endTime": 1_701_800_000_000_i64})
+        );
+    }
+
+    #[tokio::test]
+    async fn funding_history_respects_budget() {
+        let cfg = SourcesConfig {
+            hl_info_url: "http://127.0.0.1:9/info".into(),
+            ..SourcesConfig::default()
+        };
+        let c = InfoClient::with_budget(&cfg, 10).expect("client");
+        assert!(matches!(
+            c.funding_history("BTC", 0, 1).await,
+            Err(SourceError::BudgetExhausted)
+        ));
+        assert!(matches!(
+            c.predicted_fundings().await,
             Err(SourceError::BudgetExhausted)
         ));
     }

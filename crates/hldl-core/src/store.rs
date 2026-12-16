@@ -327,6 +327,10 @@ impl Store {
         }
         self.hlp.write().upsert_strategy(s);
     }
+    /// Keep only the given HLP strategy vaults (after a child-list refresh).
+    pub fn retain_hlp_strategies(&self, current: &[Address]) {
+        self.hlp.write().retain_strategies(current);
+    }
     /// Replace leaderboard rankings and retag the ranked wallets in the
     /// registry (`SMART` / `DUMB`) so their positions are polled.
     pub fn set_smart_rankings(&self, r: SmartRankings) {

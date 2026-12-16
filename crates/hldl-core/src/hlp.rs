@@ -123,6 +123,10 @@ impl HlpState {
     pub fn upsert_strategy(&mut self, s: HlpStrategy) {
         self.strategies.insert(s.address, s);
     }
+    /// Drop strategies that are no longer HLP children.
+    pub fn retain_strategies(&mut self, current: &[Address]) {
+        self.strategies.retain(|a, _| current.contains(a));
+    }
     /// All known strategies, sorted by address.
     #[must_use]
     pub fn strategies(&self) -> Vec<HlpStrategy> {
@@ -655,5 +659,31 @@ mod tests {
             (none.samples, none.mean_usd, none.percentile),
             (0, 0.0, 0.0)
         );
+    }
+}
+
+#[cfg(test)]
+mod retain_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn strategy(n: u8) -> HlpStrategy {
+        HlpStrategy {
+            address: Address([n; 20]),
+            name: None,
+            account_value: 1.0,
+            positions: Vec::new(),
+            updated: 0,
+        }
+    }
+
+    #[test]
+    fn retain_drops_former_children() {
+        let mut h = HlpState::new(60_000);
+        h.upsert_strategy(strategy(1));
+        h.upsert_strategy(strategy(2));
+        h.retain_strategies(&[Address([2; 20])]);
+        let left: Vec<Address> = h.strategies().into_iter().map(|s| s.address).collect();
+        assert_eq!(left, vec![Address([2; 20])]);
     }
 }
