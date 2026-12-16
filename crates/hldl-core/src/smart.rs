@@ -57,6 +57,14 @@ pub struct SmartSignal {
     pub signal: &'static str,
 }
 
+/// One per-minute cohort positioning sample in persisted form.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmartSampleRecord {
+    pub time: Millis,
+    pub smart: HashMap<Coin, CohortNet>,
+    pub dumb: HashMap<Coin, CohortNet>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Sample {
     time: Millis,
@@ -207,6 +215,59 @@ impl SmartMoney {
         });
         out
     }
+    /// Positioning history, oldest first.
+    #[must_use]
+    pub fn export_history(&self) -> Vec<SmartSampleRecord> {
+        let finite = |m: &HashMap<Coin, CohortNet>| {
+            m.values()
+                .all(|n| n.long_usd.is_finite() && n.short_usd.is_finite())
+        };
+        self.history
+            .iter()
+            .filter(|s| finite(&s.smart) && finite(&s.dumb))
+            .map(|s| SmartSampleRecord {
+                time: s.time,
+                smart: s.smart.clone(),
+                dumb: s.dumb.clone(),
+            })
+            .collect()
+    }
+    /// Merge persisted samples. A minute already present keeps its current
+    /// sample. Samples outside retention at `now`, stamped after `max_time` or
+    /// not aligned to a minute are skipped. Returns `(imported, skipped)`.
+    pub fn import_history(
+        &mut self,
+        mut samples: Vec<SmartSampleRecord>,
+        now: Millis,
+        max_time: Millis,
+    ) -> (usize, usize) {
+        let cutoff = now.saturating_sub(self.retention_ms);
+        if !samples.is_sorted_by_key(|s| s.time) {
+            samples.sort_by_key(|s| s.time);
+        }
+        let (mut imported, mut skipped) = (0, 0);
+        for s in samples {
+            if s.time < cutoff || s.time > max_time || s.time.rem_euclid(60_000) != 0 {
+                skipped += 1;
+                continue;
+            }
+            let idx = self.history.partition_point(|x| x.time < s.time);
+            if self.history.get(idx).is_some_and(|x| x.time == s.time) {
+                skipped += 1;
+                continue;
+            }
+            self.history.insert(
+                idx,
+                Sample {
+                    time: s.time,
+                    smart: s.smart,
+                    dumb: s.dumb,
+                },
+            );
+            imported += 1;
+        }
+        (imported, skipped)
+    }
     #[must_use]
     pub fn is_smart(&self, addr: &Address) -> bool {
         self.rankings.smart.iter().any(|t| &t.address == addr)
@@ -287,6 +348,29 @@ mod tests {
             long_wallets: lw,
             short_wallets: sw,
         }
+    }
+
+    #[test]
+    fn history_export_import_round_trip_feeds_signals() {
+        let mut s = SmartMoney::new(60 * M);
+        s.set_rankings(rankings(&[1], &[2]));
+        let mut book = PositionBook::new();
+        put(&mut book, 1, vec![pos(1, "BTC", Side::Long, 100.0)]);
+        s.sample(10 * M, &book);
+        put(&mut book, 1, vec![pos(1, "BTC", Side::Long, 300.0)]);
+        s.sample(15 * M, &book);
+        let exported = s.export_history();
+        assert_eq!(exported.len(), 2);
+        let json = serde_json::to_string(&exported).unwrap();
+        let back: Vec<SmartSampleRecord> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, exported);
+
+        let mut r = SmartMoney::new(60 * M);
+        assert_eq!(r.import_history(back.clone(), 15 * M, 15 * M), (2, 0));
+        assert_eq!(r.signals(Window::M5, 15 * M), s.signals(Window::M5, 15 * M));
+        assert_eq!(r.import_history(back.clone(), 15 * M, 15 * M), (0, 2));
+        let mut bounded = SmartMoney::new(2 * M);
+        assert_eq!(bounded.import_history(back, 15 * M, 14 * M), (0, 2));
     }
 
     #[test]

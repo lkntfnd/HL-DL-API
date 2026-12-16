@@ -176,6 +176,140 @@ impl BarStore {
     }
 }
 
+/// One 1-minute bar in persisted form, with the trade times that decided its
+/// open (`first_t`) and close (`last_t`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BarRecord {
+    pub time: Millis,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub volume_usd: f64,
+    pub trades: u32,
+    pub first_t: Millis,
+    pub last_t: Millis,
+}
+
+impl BarRecord {
+    fn valid(&self) -> bool {
+        let px = [self.open, self.high, self.low, self.close];
+        px.iter().all(|x| x.is_finite() && *x > 0.0)
+            && self.high >= self.low
+            && [self.volume, self.volume_usd]
+                .iter()
+                .all(|x| x.is_finite() && *x >= 0.0)
+            && minute_of(self.time) == self.time
+            && minute_of(self.first_t) == self.time
+            && minute_of(self.last_t) == self.time
+            && self.first_t <= self.last_t
+    }
+}
+
+/// All 1-minute bars of one coin, oldest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CoinBars {
+    pub coin: Coin,
+    pub bars: Vec<BarRecord>,
+}
+
+impl BarStore {
+    /// Every 1-minute bar, by coin (sorted) and time (oldest first).
+    #[must_use]
+    pub fn export(&self) -> Vec<CoinBars> {
+        let mut out: Vec<CoinBars> = self
+            .by_coin
+            .iter()
+            .map(|(coin, slots)| CoinBars {
+                coin: Arc::clone(coin),
+                bars: slots
+                    .iter()
+                    .map(|s| BarRecord {
+                        time: s.bar.time,
+                        open: s.bar.open,
+                        high: s.bar.high,
+                        low: s.bar.low,
+                        close: s.bar.close,
+                        volume: s.bar.volume,
+                        volume_usd: s.bar.volume_usd,
+                        trades: s.bar.trades,
+                        first_t: s.first_t,
+                        last_t: s.last_t,
+                    })
+                    .filter(BarRecord::valid)
+                    .collect(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.coin.cmp(&b.coin));
+        out
+    }
+    /// Merge persisted bars. A minute already present is combined as if the
+    /// record's trades had been recorded into it. Bars outside retention at
+    /// `now`, stamped after `max_time` or inconsistent are skipped.
+    /// Returns `(imported, skipped)`.
+    pub fn import(
+        &mut self,
+        coins: Vec<CoinBars>,
+        now: Millis,
+        max_time: Millis,
+    ) -> (usize, usize) {
+        let cutoff = now.saturating_sub(self.retention_ms);
+        let (mut imported, mut skipped) = (0, 0);
+        for CoinBars { coin, mut bars } in coins {
+            let before = bars.len();
+            bars.retain(|b| b.valid() && b.time >= cutoff && b.time <= max_time);
+            skipped += before - bars.len();
+            if bars.is_empty() {
+                continue;
+            }
+            bars.sort_by_key(|b| b.time);
+            let slots = self.by_coin.entry(coin).or_default();
+            for r in bars {
+                let idx = match slots.back() {
+                    Some(last) if last.bar.time < r.time => slots.len(),
+                    _ => slots.partition_point(|s| s.bar.time < r.time),
+                };
+                imported += 1;
+                let Some(slot) = slots.get_mut(idx).filter(|s| s.bar.time == r.time) else {
+                    slots.insert(
+                        idx,
+                        Slot {
+                            bar: Bar {
+                                time: r.time,
+                                open: r.open,
+                                high: r.high,
+                                low: r.low,
+                                close: r.close,
+                                volume: r.volume,
+                                volume_usd: r.volume_usd,
+                                trades: r.trades,
+                            },
+                            first_t: r.first_t,
+                            last_t: r.last_t,
+                        },
+                    );
+                    continue;
+                };
+                if r.first_t < slot.first_t {
+                    slot.first_t = r.first_t;
+                    slot.bar.open = r.open;
+                }
+                if r.last_t > slot.last_t {
+                    slot.last_t = r.last_t;
+                    slot.bar.close = r.close;
+                }
+                slot.bar.high = slot.bar.high.max(r.high);
+                slot.bar.low = slot.bar.low.min(r.low);
+                slot.bar.volume += r.volume;
+                slot.bar.volume_usd += r.volume_usd;
+                slot.bar.trades = slot.bar.trades.saturating_add(r.trades);
+            }
+        }
+        (imported, skipped)
+    }
+}
+
 /// Open interest, funding and mark price sampled at most once per minute.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OiPoint {
@@ -303,6 +437,73 @@ impl OiHistory {
         });
         out
     }
+}
+
+/// Open-interest history of one coin, oldest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CoinOiHistory {
+    pub coin: Coin,
+    pub points: Vec<OiPoint>,
+}
+
+impl OiHistory {
+    /// Every point, by coin (sorted) and time (oldest first).
+    #[must_use]
+    pub fn export(&self) -> Vec<CoinOiHistory> {
+        let mut out: Vec<CoinOiHistory> = self
+            .by_coin
+            .iter()
+            .map(|(coin, points)| CoinOiHistory {
+                coin: Arc::clone(coin),
+                points: points.iter().copied().filter(oi_point_valid).collect(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.coin.cmp(&b.coin));
+        out
+    }
+    /// Merge persisted points. A minute already present keeps its current
+    /// point. Points outside retention at `now`, stamped after `max_time`,
+    /// not aligned to a minute or non-finite are skipped.
+    /// Returns `(imported, skipped)`.
+    pub fn import(
+        &mut self,
+        coins: Vec<CoinOiHistory>,
+        now: Millis,
+        max_time: Millis,
+    ) -> (usize, usize) {
+        let cutoff = now.saturating_sub(self.retention_ms);
+        let (mut imported, mut skipped) = (0, 0);
+        for CoinOiHistory { coin, mut points } in coins {
+            let before = points.len();
+            points.retain(|p| oi_point_valid(p) && p.time >= cutoff && p.time <= max_time);
+            skipped += before - points.len();
+            if points.is_empty() {
+                continue;
+            }
+            points.sort_by_key(|p| p.time);
+            let dest = self.by_coin.entry(coin).or_default();
+            for p in points {
+                let idx = match dest.back() {
+                    Some(last) if last.time < p.time => dest.len(),
+                    _ => dest.partition_point(|x| x.time < p.time),
+                };
+                if dest.get(idx).is_some_and(|x| x.time == p.time) {
+                    skipped += 1;
+                } else {
+                    dest.insert(idx, p);
+                    imported += 1;
+                }
+            }
+        }
+        (imported, skipped)
+    }
+}
+
+fn oi_point_valid(p: &OiPoint) -> bool {
+    minute_of(p.time) == p.time
+        && [p.open_interest, p.open_interest_usd, p.funding, p.mark_px]
+            .iter()
+            .all(|x| x.is_finite())
 }
 
 /// Funding of one coin on one venue, normalised to an hourly rate.
@@ -496,6 +697,60 @@ mod tests {
         assert_eq!(s.bars("BTC", 1, 0, 30 * M, 10).len(), 1);
         s.prune(10_000 * M);
         assert!(s.coins().is_empty());
+    }
+
+    #[test]
+    fn bars_export_import_round_trip_and_merge() {
+        let mut s = BarStore::new(100 * M);
+        s.record(&trade("BTC", 100.0, 1.0, 50 * M + 10_000));
+        s.record(&trade("BTC", 110.0, 1.0, 50 * M + 20_000));
+        s.record(&trade("ETH", 5.0, 2.0, 51 * M));
+        s.record(&trade("OLD", 5.0, 2.0, 0));
+        let exported = s.export();
+        let mut r = BarStore::new(100 * M);
+        // `OLD` is outside retention at 120m.
+        assert_eq!(r.import(exported.clone(), 120 * M, 120 * M), (2, 1));
+        assert_eq!(r.coins().len(), 2);
+        assert_eq!(
+            r.bars("BTC", 1, 0, 200 * M, 10),
+            s.bars("BTC", 1, 0, 200 * M, 10)
+        );
+        // A live bar in the same minute merges with the persisted one.
+        let mut live = BarStore::new(100 * M);
+        live.record(&trade("BTC", 90.0, 1.0, 50 * M + 30_000));
+        live.import(exported, 60 * M, 60 * M);
+        let b = live.bars("BTC", 1, 0, 200 * M, 10)[0];
+        assert_eq!((b.open, b.close, b.high, b.low), (100.0, 90.0, 110.0, 90.0));
+        assert_eq!(b.trades, 3);
+        // Inconsistent records are skipped.
+        let mut bad = s.export();
+        bad[0].bars[0].first_t += 2 * M;
+        bad[0].bars[0].high = f64::NAN;
+        let mut e = BarStore::new(100 * M);
+        assert_eq!(e.import(bad, 60 * M, 60 * M).1, 1);
+    }
+
+    #[test]
+    fn oi_export_import_keeps_live_points() {
+        let mut h = OiHistory::new(100 * M);
+        for i in 0..5 {
+            h.record(&ctx("BTC", 50 * M + i * M, 10.0 + 1.0, 1.0));
+        }
+        let exported = h.export();
+        let mut live = OiHistory::new(100 * M);
+        live.record(&ctx("BTC", 54 * M, 999.0, 1.0));
+        // 50m sits exactly on the retention cutoff (kept); 54m is already present (live kept).
+        let (imported, skipped) = live.import(exported, 150 * M, 150 * M);
+        assert_eq!((imported, skipped), (4, 1));
+        let pts = live.series("BTC", 0, 200 * M);
+        assert_eq!(pts.len(), 5);
+        assert!((pts[4].open_interest_usd - 999.0).abs() < 1e-9);
+        let mut fresh = OiHistory::new(100 * M);
+        fresh.import(h.export(), 60 * M, 60 * M);
+        assert_eq!(fresh.export(), h.export());
+        // A future point is skipped.
+        let mut future = OiHistory::new(100 * M);
+        assert_eq!(future.import(h.export(), 60 * M, 52 * M), (3, 2));
     }
 
     fn ctx(coin: &str, updated: Millis, oi_usd: f64, mark: f64) -> AssetCtx {

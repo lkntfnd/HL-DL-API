@@ -94,6 +94,13 @@ const TOP_COINS: usize = 20;
 /// Fewest samples for which a z-score is reported.
 const MIN_Z_SAMPLES: usize = 30;
 
+fn sorted_by_time<T>(mut items: Vec<T>, time: impl Fn(&T) -> Millis) -> Vec<T> {
+    if !items.is_sorted_by_key(&time) {
+        items.sort_by_key(&time);
+    }
+    items
+}
+
 fn finite_or_zero(x: f64) -> f64 {
     if x.is_finite() { x } else { 0.0 }
 }
@@ -260,6 +267,72 @@ impl HlpState {
     pub fn flips(&self, n: usize) -> Vec<HlpFlip> {
         self.flips.iter().rev().take(n).cloned().collect()
     }
+    /// Delta history and flips, oldest first (strategies are re-polled, not exported).
+    #[must_use]
+    pub fn export(&self) -> (Vec<HlpDeltaPoint>, Vec<HlpFlip>) {
+        let finite = |x: &f64| x.is_finite();
+        let history = self
+            .history
+            .iter()
+            .filter(|p| p.net_delta_usd.is_finite() && p.coins.iter().all(|(_, v)| finite(v)))
+            .cloned()
+            .collect();
+        let flips = self
+            .flips
+            .iter()
+            .filter(|f| f.from_delta_usd.is_finite() && f.to_delta_usd.is_finite())
+            .cloned()
+            .collect();
+        (history, flips)
+    }
+    /// Merge persisted samples and flips. A minute already present keeps its
+    /// current sample or flip. Samples outside retention at `now`, samples and
+    /// flips stamped after `max_time` or not aligned to a minute are skipped;
+    /// flips keep the newest 1,000. Returns `(samples, flips, skipped)`.
+    pub fn import(
+        &mut self,
+        history: Vec<HlpDeltaPoint>,
+        flips: Vec<HlpFlip>,
+        now: Millis,
+        max_time: Millis,
+    ) -> (usize, usize, usize) {
+        let cutoff = now.saturating_sub(self.retention_ms);
+        let aligned = |t: Millis| t.rem_euclid(MINUTE_MS) == 0;
+        let (mut samples, mut skipped) = (0, 0);
+        for p in sorted_by_time(history, |p| p.time) {
+            if p.time < cutoff || p.time > max_time || !aligned(p.time) {
+                skipped += 1;
+                continue;
+            }
+            let idx = self.history.partition_point(|x| x.time < p.time);
+            if self.history.get(idx).is_some_and(|x| x.time == p.time) {
+                skipped += 1;
+            } else {
+                self.history.insert(idx, p);
+                samples += 1;
+            }
+        }
+        let mut kept_flips: usize = 0;
+        for f in sorted_by_time(flips, |f| f.time) {
+            if f.time > max_time || !aligned(f.time) {
+                skipped += 1;
+                continue;
+            }
+            let idx = self.flips.partition_point(|x| x.time < f.time);
+            if self.flips.get(idx).is_some_and(|x| x.time == f.time) {
+                skipped += 1;
+            } else {
+                self.flips.insert(idx, f);
+                kept_flips += 1;
+            }
+        }
+        while self.flips.len() > MAX_FLIPS {
+            self.flips.pop_front();
+            kept_flips = kept_flips.saturating_sub(1);
+            skipped += 1;
+        }
+        (samples, kept_flips, skipped)
+    }
     /// Sentiment over the last `window_hours` of samples; `None` without a summary.
     ///
     /// With no samples in the window, mean, std and percentile are 0.
@@ -359,6 +432,44 @@ mod tests {
 
     fn set_delta(s: &mut HlpState, delta: f64) {
         s.upsert_strategy(strat(1, 10.0, 5, vec![pos("BTC", Side::Long, 1.0, delta)]));
+    }
+
+    #[test]
+    fn export_import_round_trip_keeps_live_samples_and_caps_flips() {
+        let mut s = state_with_delta(100.0);
+        for (i, d) in [100.0, -50.0, 70.0, -20.0].into_iter().enumerate() {
+            set_delta(&mut s, d);
+            #[allow(clippy::cast_possible_wrap)]
+            s.sample(10 * M + i as Millis * M, None, Some(3.0));
+        }
+        let (history, flips) = s.export();
+        assert_eq!((history.len(), flips.len()), (4, 3));
+        let mut r = HlpState::new(1_000 * M);
+        assert_eq!(
+            r.import(history.clone(), flips.clone(), 20 * M, 20 * M),
+            (4, 3, 0)
+        );
+        assert_eq!(r.export(), (history.clone(), flips.clone()));
+        assert!(r.summary().is_none(), "strategies are not persisted");
+        // Re-import is idempotent; retention and future bounds skip samples.
+        assert_eq!(
+            r.import(history.clone(), flips.clone(), 20 * M, 20 * M),
+            (0, 0, 7)
+        );
+        let mut short = HlpState::new(2 * M);
+        let (n, _, skipped) = short.import(history, Vec::new(), 13 * M, 12 * M);
+        assert_eq!((n, skipped), (2, 2), "10m expired, 13m in the future");
+        // Flips keep the newest MAX_FLIPS.
+        let many: Vec<HlpFlip> = (0..(MAX_FLIPS as Millis + 5))
+            .map(|i| HlpFlip {
+                time: i * M,
+                ..flips[0].clone()
+            })
+            .collect();
+        let mut capped = HlpState::new(M);
+        capped.import(Vec::new(), many, 0, Millis::MAX);
+        assert_eq!(capped.flips(usize::MAX).len(), MAX_FLIPS);
+        assert_eq!(capped.flips(1)[0].time, (MAX_FLIPS as Millis + 4) * M);
     }
 
     #[test]

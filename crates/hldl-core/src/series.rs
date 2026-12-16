@@ -92,6 +92,34 @@ impl<T: Timestamped> RingWindow<T> {
     pub fn max_len(&self) -> usize {
         self.max_len
     }
+    /// Every item, oldest first.
+    pub fn items(&self) -> impl DoubleEndedIterator<Item = &T> + ExactSizeIterator + '_ {
+        self.items.iter()
+    }
+    /// Push many items, sorted by timestamp first so each lands with a cheap
+    /// append or a short shift. Caps apply as with [`Self::push`]; retention
+    /// is not applied (call [`Self::prune`]).
+    pub fn extend<I: IntoIterator<Item = T>>(&mut self, items: I) {
+        let mut items: Vec<T> = items.into_iter().collect();
+        if !items.is_sorted_by_key(Timestamped::ts) {
+            items.sort_by_key(Timestamped::ts);
+        }
+        // Anything older than the newest `max_len` incoming items is evicted anyway.
+        let skip = items.len().saturating_sub(self.max_len);
+        for item in items.into_iter().skip(skip) {
+            self.push(item);
+        }
+    }
+}
+
+impl<T: Timestamped + Clone> RingWindow<T> {
+    /// A copy of every item, oldest first.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<T> {
+        let mut out = Vec::with_capacity(self.items.len());
+        out.extend(self.items.iter().cloned());
+        out
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +212,21 @@ mod tests {
         assert_eq!(w.since(31).count(), 0);
         assert_eq!(w.since(0).count(), 3);
         assert_eq!(w.since(10).next_back().map(|i| i.0), Some(30));
+    }
+
+    #[test]
+    fn extend_sorts_merges_and_caps() {
+        let mut w = RingWindow::new(1_000, 4);
+        w.push(Item(50, 0));
+        w.extend([Item(30, 1), Item(10, 1), Item(60, 1), Item(20, 1)]);
+        assert_eq!(times(&w), [20, 30, 50, 60], "oldest dropped by the cap");
+        assert_eq!(w.items().len(), 4);
+        let mut big = RingWindow::new(1_000, 2);
+        big.extend((0..100).map(|t| Item(t, 0)));
+        assert_eq!(times(&big), [98, 99]);
+        let mut none = RingWindow::new(1_000, 0);
+        none.extend([Item(1, 0)]);
+        assert!(none.is_empty());
     }
 
     #[test]

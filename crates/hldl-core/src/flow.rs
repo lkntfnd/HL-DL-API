@@ -152,6 +152,94 @@ impl FlowBuckets {
     }
 }
 
+/// One per-minute flow bucket in persisted form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FlowBucketRecord {
+    pub minute: Millis,
+    pub buy_usd: f64,
+    pub sell_usd: f64,
+    pub buy_count: u32,
+    pub sell_count: u32,
+}
+
+/// All flow buckets of one coin, oldest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CoinFlowBuckets {
+    pub coin: Coin,
+    pub buckets: Vec<FlowBucketRecord>,
+}
+
+impl FlowBuckets {
+    /// Every bucket, by coin (sorted) and minute (oldest first).
+    #[must_use]
+    pub fn export(&self) -> Vec<CoinFlowBuckets> {
+        let mut out: Vec<CoinFlowBuckets> = self
+            .by_coin
+            .iter()
+            .map(|(coin, buckets)| CoinFlowBuckets {
+                coin: Coin::clone(coin),
+                buckets: buckets
+                    .iter()
+                    .filter(|b| b.buy_usd.is_finite() && b.sell_usd.is_finite())
+                    .map(|b| FlowBucketRecord {
+                        minute: b.minute,
+                        buy_usd: b.buy_usd,
+                        sell_usd: b.sell_usd,
+                        buy_count: b.buy_count,
+                        sell_count: b.sell_count,
+                    })
+                    .collect(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.coin.cmp(&b.coin));
+        out
+    }
+    /// Merge persisted buckets: a minute already present is summed with the
+    /// record. Records outside retention at `now`, stamped after `max_time`,
+    /// not aligned to a minute or with negative or non-finite sums are skipped.
+    /// Returns `(imported, skipped)`.
+    pub fn import(
+        &mut self,
+        coins: Vec<CoinFlowBuckets>,
+        now: Millis,
+        max_time: Millis,
+    ) -> (usize, usize) {
+        let min_minute = now
+            .saturating_sub(self.retention_ms)
+            .saturating_sub(MINUTE_MS - 1);
+        let (mut imported, mut skipped) = (0, 0);
+        for CoinFlowBuckets { coin, mut buckets } in coins {
+            buckets.sort_by_key(|b| b.minute);
+            let valid = |b: &FlowBucketRecord| {
+                b.minute >= min_minute
+                    && b.minute <= max_time
+                    && b.minute.rem_euclid(MINUTE_MS) == 0
+                    && [b.buy_usd, b.sell_usd]
+                        .iter()
+                        .all(|x| x.is_finite() && *x >= 0.0)
+            };
+            let before = buckets.len();
+            buckets.retain(valid);
+            skipped += before - buckets.len();
+            if buckets.is_empty() {
+                continue;
+            }
+            let dest = self.by_coin.entry(coin).or_default();
+            for r in buckets {
+                let Some(b) = bucket_mut(dest, r.minute) else {
+                    continue;
+                };
+                b.buy_usd += r.buy_usd;
+                b.sell_usd += r.sell_usd;
+                b.buy_count = b.buy_count.saturating_add(r.buy_count);
+                b.sell_count = b.sell_count.saturating_add(r.sell_count);
+                imported += 1;
+            }
+        }
+        (imported, skipped)
+    }
+}
+
 const MINUTE_MS: Millis = 60_000;
 
 /// Index of the first bucket whose minute overlaps `[start, ..)`.
@@ -362,6 +450,53 @@ mod tests {
         let pts = f.cvd("BTC", Window::M5, 20 * M);
         assert_eq!(pts.len(), 1);
         assert!(approx(pts[0].cvd, 5.0));
+    }
+
+    #[test]
+    fn export_import_round_trip_merges_and_skips_invalid() {
+        let mut f = FlowBuckets::new(60 * M);
+        f.record(&trade("BTC", TradeSide::Buy, 10.0, 100 * M));
+        f.record(&trade("BTC", TradeSide::Sell, 4.0, 101 * M));
+        f.record(&trade("ETH", TradeSide::Buy, 7.0, 101 * M));
+        let exported = f.export();
+        assert_eq!(
+            exported.iter().map(|c| &*c.coin).collect::<Vec<_>>(),
+            ["BTC", "ETH"]
+        );
+        let mut g = FlowBuckets::new(60 * M);
+        assert_eq!(g.import(exported.clone(), 101 * M, 101 * M), (3, 0));
+        assert_eq!(g.export(), exported);
+        // Same minute again: summed.
+        g.import(exported, 101 * M, 101 * M);
+        assert!(approx(
+            g.summary(Window::H1, 101 * M, Some(&["BTC"])).total.buy_usd,
+            20.0
+        ));
+        let bad = vec![CoinFlowBuckets {
+            coin: Coin::from("SOL"),
+            buckets: vec![
+                FlowBucketRecord {
+                    minute: 10 * M, // expired
+                    buy_usd: 1.0,
+                    ..FlowBucketRecord::default()
+                },
+                FlowBucketRecord {
+                    minute: 100 * M + 1, // not aligned
+                    ..FlowBucketRecord::default()
+                },
+                FlowBucketRecord {
+                    minute: 100 * M,
+                    buy_usd: -1.0,
+                    ..FlowBucketRecord::default()
+                },
+                FlowBucketRecord {
+                    minute: 200 * M, // future
+                    ..FlowBucketRecord::default()
+                },
+            ],
+        }];
+        assert_eq!(g.import(bad, 101 * M, 101 * M), (0, 4));
+        assert!(g.cvd("SOL", Window::H24, 101 * M).is_empty());
     }
 
     #[test]

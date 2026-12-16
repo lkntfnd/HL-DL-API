@@ -255,6 +255,65 @@ impl WhaleRegistry {
         });
         all
     }
+    /// Merge persisted wallets. Pinned wallets go first, then the rest by
+    /// `volume_usd` descending; unpinned wallets respect `max` (one evicts the
+    /// current eviction victim only when it has more volume). `WATCHLIST` is
+    /// dropped from persisted tags (the configured watchlist is the source) and
+    /// `pinned` is recomputed from the tags. A wallet already present is merged:
+    /// volumes and trade counts add up, seen times widen, tags unite. Wallets
+    /// left with no tags and no trades are skipped. Returns `(imported, skipped)`.
+    pub fn import(&mut self, wallets: Vec<WhaleInfo>) -> (usize, usize) {
+        let mut wallets: Vec<WhaleInfo> = wallets
+            .into_iter()
+            .map(|mut w| {
+                w.tags = w.tags.without(Tags::WATCHLIST);
+                w.pinned = w.tags.intersects(Tags::PINNING);
+                if !w.volume_usd.is_finite() || w.volume_usd < 0.0 {
+                    w.volume_usd = 0.0;
+                }
+                w
+            })
+            .collect();
+        wallets.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.volume_usd.total_cmp(&a.volume_usd))
+                .then_with(|| b.last_seen.cmp(&a.last_seen))
+                .then_with(|| a.address.cmp(&b.address))
+        });
+        let (mut imported, mut skipped) = (0, 0);
+        for w in wallets {
+            if w.tags == Tags::empty() && w.trades == 0 {
+                skipped += 1;
+                continue;
+            }
+            if let Some(cur) = self.wallets.get_mut(&w.address) {
+                cur.first_seen = cur.first_seen.min(w.first_seen);
+                cur.last_seen = cur.last_seen.max(w.last_seen);
+                cur.volume_usd += w.volume_usd;
+                cur.trades = cur.trades.saturating_add(w.trades);
+                cur.tags = cur.tags.union(w.tags);
+                cur.pinned = cur.tags.intersects(Tags::PINNING);
+                cur.last_polled = cur.last_polled.max(w.last_polled);
+                imported += 1;
+                continue;
+            }
+            if !w.pinned && self.wallets.len() >= self.max {
+                let victim = self.eviction_victim().and_then(|v| {
+                    let v = self.wallets.get(&v)?;
+                    (v.volume_usd < w.volume_usd).then_some(v.address)
+                });
+                let Some(victim) = victim else {
+                    skipped += 1;
+                    continue;
+                };
+                self.wallets.remove(&victim);
+            }
+            self.wallets.insert(w.address, w);
+            imported += 1;
+        }
+        (imported, skipped)
+    }
     #[must_use]
     pub fn contains(&self, addr: &Address) -> bool {
         self.wallets.contains_key(addr)
@@ -637,6 +696,67 @@ mod tests {
         r.observe(addr(5), 1.0, 10);
         assert!(!r.contains(&addr(4)), "lowest volume goes next");
         assert_eq!(r.len(), 3);
+    }
+
+    #[test]
+    fn import_respects_max_keeps_pinned_and_merges() {
+        let mut src = registry_with(10, &[(1, 50.0, 1), (2, 10.0, 5), (3, 30.0, 2), (4, 5.0, 3)]);
+        src.tag(addr(5), Tags::SMART, 7);
+        src.pin(addr(6), 8);
+        src.mark_polled(addr(1), 42);
+        let exported = src.list();
+
+        // Max 2: the SMART wallet stays pinned; WATCHLIST is dropped (config re-pins it), so
+        // addr(6) has no tags left. One slot remains for the largest unpinned wallet.
+        let mut dst = WhaleRegistry::new(2);
+        let (imported, skipped) = dst.import(exported.clone());
+        assert!(dst.contains(&addr(5)), "pinned wallet kept");
+        assert!(dst.tags_of(&addr(5)).contains(Tags::SMART));
+        assert!(dst.contains(&addr(1)), "largest unpinned wallet kept");
+        assert_eq!(dst.len(), 2);
+        assert!(
+            !dst.contains(&addr(6)),
+            "watchlist-only wallet is not restored"
+        );
+        assert_eq!((imported, skipped), (2, 4));
+        assert_eq!(
+            dst.list()
+                .iter()
+                .find(|w| w.address == addr(1))
+                .unwrap()
+                .last_polled,
+            Some(42)
+        );
+
+        // Large enough: everything but the watchlist-only wallet round-trips.
+        let mut all = WhaleRegistry::new(10);
+        all.import(exported.clone());
+        let mut expected: Vec<WhaleInfo> = exported
+            .iter()
+            .filter(|w| w.address != addr(6))
+            .cloned()
+            .collect();
+        expected.sort_by(|a, b| {
+            b.volume_usd
+                .total_cmp(&a.volume_usd)
+                .then(a.address.cmp(&b.address))
+        });
+        assert_eq!(all.list(), expected);
+
+        // A live wallet merges with its persisted record; a larger import evicts a smaller live one.
+        let mut live = WhaleRegistry::new(2);
+        live.observe(addr(1), 5.0, 100);
+        live.observe(addr(9), 1.0, 100);
+        live.import(exported);
+        let w = live
+            .list()
+            .into_iter()
+            .find(|w| w.address == addr(1))
+            .unwrap();
+        assert!((w.volume_usd - 55.0).abs() < 1e-9);
+        assert_eq!((w.first_seen, w.last_seen, w.trades), (1, 100, 2));
+        assert!(!live.contains(&addr(9)), "smaller live wallet evicted");
+        assert!(live.contains(&addr(5)), "pinned wallet may exceed max");
     }
 
     #[test]
