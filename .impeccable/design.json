@@ -1,37 +1,375 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-17T00:00:00Z",
+  "generatedAt": "2026-12-17T12:00:00Z",
   "title": "Design System: HL-DL-API Terminal",
   "extensions": {
     "colorMeta": {
-      "amber": { "role": "primary", "displayName": "Terminal Amber", "canonical": "#ffb000", "tonalRamp": ["#3d2a00", "#664500", "#8f6100", "#b87c00", "#e09a00", "#ffb000", "#ffd480", "#fff0d1"] },
-      "amber-wash": { "role": "primary", "displayName": "Amber Wash", "canonical": "#2a2112", "tonalRamp": ["#0c0a07", "#15120d", "#1e1912", "#2a2112", "#3a3226", "#5a4210", "#6e624c", "#968b76"] },
-      "ground": { "role": "neutral", "displayName": "Ground", "canonical": "#0c0a07", "tonalRamp": ["#0c0a07", "#15120d", "#1e1912", "#3a3226", "#6e624c", "#968b76", "#b9ad95", "#ece4d2"] },
-      "panel": { "role": "neutral", "displayName": "Panel", "canonical": "#15120d", "tonalRamp": ["#0c0a07", "#15120d", "#1e1912", "#3a3226", "#6e624c", "#968b76", "#b9ad95", "#ece4d2"] },
-      "text": { "role": "neutral", "displayName": "Data Off-White", "canonical": "#ece4d2", "tonalRamp": ["#3a3226", "#6e624c", "#968b76", "#b9ad95", "#d3c9b3", "#ece4d2", "#f5f0e4", "#fcfaf5"] },
-      "up": { "role": "semantic", "displayName": "Up Green", "canonical": "#3ee08f", "tonalRamp": ["#123222", "#1a5236", "#22724b", "#2b9361", "#33b678", "#3ee08f", "#8aeeb9", "#d2f9e4"] },
-      "down": { "role": "semantic", "displayName": "Down Red", "canonical": "#ff6b5e", "tonalRamp": ["#3a1712", "#5e231c", "#832f26", "#a83b30", "#d44f43", "#ff6b5e", "#ffa49b", "#ffdcd8"] },
-      "link-cyan": { "role": "secondary", "displayName": "Link Cyan", "canonical": "#3dd8e8", "tonalRamp": ["#0e3338", "#16505a", "#1f6e7b", "#298d9d", "#32b0c2", "#3dd8e8", "#8be8f1", "#d3f7fa"] },
-      "link-magenta": { "role": "secondary", "displayName": "Link Magenta", "canonical": "#ff6ad5", "tonalRamp": ["#3d1634", "#612257", "#872e7a", "#ad3a9d", "#d44fc0", "#ff6ad5", "#ffa5e6", "#ffdcf5"] },
-      "link-lime": { "role": "secondary", "displayName": "Link Lime", "canonical": "#c8f031", "tonalRamp": ["#2f380b", "#4a5810", "#667a16", "#829c1c", "#a2c225", "#c8f031", "#dff77f", "#f2fccc"] },
-      "heat-1": { "role": "heat", "displayName": "Heat Ramp Start", "canonical": "#93361a", "tonalRamp": ["#93361a", "#b54b19", "#d46316", "#f39205", "#ffb000", "#ffd480"] }
+      "amber": {
+        "role": "primary",
+        "displayName": "Accent (Amber default)",
+        "canonical": "#ffb000",
+        "tonalRamp": [
+          "#3d2a00",
+          "#664500",
+          "#8f6100",
+          "#b87c00",
+          "#e09a00",
+          "#ffb000",
+          "#ffd480",
+          "#fff0d1"
+        ]
+      },
+      "amber-wash": {
+        "role": "primary",
+        "displayName": "Accent Wash",
+        "canonical": "#2a2112",
+        "tonalRamp": [
+          "#0c0a07",
+          "#15120d",
+          "#1e1912",
+          "#2a2112",
+          "#3a3226",
+          "#5a4210",
+          "#786c55",
+          "#9e937d"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Ground",
+        "canonical": "#0c0a07",
+        "tonalRamp": [
+          "#0c0a07",
+          "#15120d",
+          "#1e1912",
+          "#3a3226",
+          "#786c55",
+          "#9e937d",
+          "#b9ad95",
+          "#ece4d2"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel",
+        "canonical": "#15120d",
+        "tonalRamp": [
+          "#0c0a07",
+          "#15120d",
+          "#1e1912",
+          "#3a3226",
+          "#786c55",
+          "#9e937d",
+          "#b9ad95",
+          "#ece4d2"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Data Off-White",
+        "canonical": "#ece4d2",
+        "tonalRamp": [
+          "#3a3226",
+          "#786c55",
+          "#9e937d",
+          "#b9ad95",
+          "#d3c9b3",
+          "#ece4d2",
+          "#f5f0e4",
+          "#fcfaf5"
+        ]
+      },
+      "up": {
+        "role": "semantic",
+        "displayName": "Up Green",
+        "canonical": "#3ee08f",
+        "tonalRamp": [
+          "#123222",
+          "#1a5236",
+          "#22724b",
+          "#2b9361",
+          "#33b678",
+          "#3ee08f",
+          "#8aeeb9",
+          "#d2f9e4"
+        ]
+      },
+      "down": {
+        "role": "semantic",
+        "displayName": "Down Red",
+        "canonical": "#ff6b5e",
+        "tonalRamp": [
+          "#3a1712",
+          "#5e231c",
+          "#832f26",
+          "#a83b30",
+          "#d44f43",
+          "#ff6b5e",
+          "#ffa49b",
+          "#ffdcd8"
+        ]
+      },
+      "link-cyan": {
+        "role": "secondary",
+        "displayName": "Link Cyan",
+        "canonical": "#3dd8e8",
+        "tonalRamp": [
+          "#0e3338",
+          "#16505a",
+          "#1f6e7b",
+          "#298d9d",
+          "#32b0c2",
+          "#3dd8e8",
+          "#8be8f1",
+          "#d3f7fa"
+        ]
+      },
+      "link-magenta": {
+        "role": "secondary",
+        "displayName": "Link Magenta",
+        "canonical": "#ff6ad5",
+        "tonalRamp": [
+          "#3d1634",
+          "#612257",
+          "#872e7a",
+          "#ad3a9d",
+          "#d44fc0",
+          "#ff6ad5",
+          "#ffa5e6",
+          "#ffdcf5"
+        ]
+      },
+      "link-lime": {
+        "role": "secondary",
+        "displayName": "Link Lime",
+        "canonical": "#c8f031",
+        "tonalRamp": [
+          "#2f380b",
+          "#4a5810",
+          "#667a16",
+          "#829c1c",
+          "#a2c225",
+          "#c8f031",
+          "#dff77f",
+          "#f2fccc"
+        ]
+      },
+      "heat-1": {
+        "role": "heat",
+        "displayName": "Heat Ramp Start",
+        "canonical": "#93361a",
+        "tonalRamp": [
+          "#a7482c",
+          "#c45929",
+          "#e06d26",
+          "#ed8e09",
+          "#fcaf06",
+          "#ffd480"
+        ]
+      },
+      "link-amber": {
+        "role": "secondary",
+        "displayName": "Link Amber (follows accent)",
+        "canonical": "#ffb000",
+        "tonalRamp": [
+          "#3d2a00",
+          "#664500",
+          "#8f6100",
+          "#b87c00",
+          "#e09a00",
+          "#ffb000",
+          "#ffd480",
+          "#fff0d1"
+        ]
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "Focus Ring",
+        "canonical": "#ffb000",
+        "tonalRamp": [
+          "#3d2a00",
+          "#664500",
+          "#8f6100",
+          "#b87c00",
+          "#e09a00",
+          "#ffb000",
+          "#ffd480",
+          "#fff0d1"
+        ]
+      }
     },
     "typographyMeta": {
-      "title": { "displayName": "Title", "purpose": "Mnemonics, command input, active tab, key table cells. 700 weight." },
-      "body": { "displayName": "Body", "purpose": "Document default and panel text." },
-      "label": { "displayName": "Label", "purpose": "Toolbars, table cells and headers, status line. Most used size." },
-      "caption": { "displayName": "Caption", "purpose": "Dense secondary readouts and scale ticks." }
+      "title": {
+        "displayName": "Title",
+        "purpose": "Mnemonics, command input, active tab, key table cells. 700 weight."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Document default and panel text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Toolbars, table cells and headers, status line. Most used size."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Dense secondary readouts and scale ticks."
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Settings section headings and wallet summary values. 700 weight, 15px."
+      }
     },
     "shadows": [],
     "motion": [
-      { "name": "row-print", "value": "1.4s ease-out", "purpose": "New table row fades from amber-wash to transparent." },
-      { "name": "tick", "value": "900ms ease-out", "purpose": "Up or down tick flash on a changed value." },
-      { "name": "linked-flash", "value": "700ms, title bar fill text", "purpose": "Large print flashes the title bar of every panel linked to that coin." },
-      { "name": "reduced-motion", "value": "0.01ms", "purpose": "All animation and transition durations collapse under prefers-reduced-motion." }
+      {
+        "name": "row-print",
+        "value": "1.4s ease-out",
+        "purpose": "New table row fades from amber-wash to transparent."
+      },
+      {
+        "name": "tick",
+        "value": "900ms ease-out",
+        "purpose": "Up or down tick flash on a changed value."
+      },
+      {
+        "name": "linked-flash",
+        "value": "700ms, title bar fill text",
+        "purpose": "Large print flashes the title bar of every panel linked to that coin."
+      },
+      {
+        "name": "tab-slide",
+        "value": "260ms quintOut, translateX 6%",
+        "purpose": "Workspace or Settings switch slides in the direction of tab order; instant during a running slide and under reduced motion."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0.01ms",
+        "purpose": "All animation and transition durations collapse under prefers-reduced-motion."
+      },
+      {
+        "name": "theme-switch",
+        "value": "transitions off for two frames",
+        "purpose": "data-theme-switching suppresses every themed transition while a theme changes."
+      }
     ],
     "breakpoints": [
-      { "name": "compact", "value": "max-width 899px" }
-    ]
+      {
+        "name": "compact",
+        "value": "max-width 899px"
+      },
+      {
+        "name": "coarse-pointer",
+        "value": "pointer: coarse, controls 44px"
+      }
+    ],
+    "themes": {
+      "contract": "All 30 tokens plus color-scheme per theme, #rrggbb; text pairs 4.5:1, UI pairs 3:1, heat ramp monotonic in OKLab lightness (themes.test.ts).",
+      "default": "amber",
+      "storage": "localStorage hldl.prefs.theme, applied by public/theme-boot.js before first paint",
+      "items": [
+        {
+          "id": "amber",
+          "scheme": "dark",
+          "ground": "#0c0a07",
+          "accent": "#ffb000",
+          "onAccent": "#100c06",
+          "text": "#ece4d2",
+          "up": "#3ee08f",
+          "down": "#ff6b5e"
+        },
+        {
+          "id": "phosphor",
+          "scheme": "dark",
+          "ground": "#050b07",
+          "accent": "#4dff88",
+          "onAccent": "#021006",
+          "text": "#d6f5df",
+          "up": "#6cd4ff",
+          "down": "#ff7a7a"
+        },
+        {
+          "id": "ice",
+          "scheme": "dark",
+          "ground": "#06090e",
+          "accent": "#7cc8ff",
+          "onAccent": "#04101c",
+          "text": "#e2ebf5",
+          "up": "#3ee08f",
+          "down": "#ff6b6b"
+        },
+        {
+          "id": "graphite",
+          "scheme": "dark",
+          "ground": "#111112",
+          "accent": "#ededed",
+          "onAccent": "#111112",
+          "text": "#d8d8dc",
+          "up": "#4cd98a",
+          "down": "#ff6f61"
+        },
+        {
+          "id": "solarized",
+          "scheme": "dark",
+          "ground": "#002b36",
+          "accent": "#e0b030",
+          "onAccent": "#002b36",
+          "text": "#eee8d5",
+          "up": "#b0c63a",
+          "down": "#ff8a80"
+        },
+        {
+          "id": "nord",
+          "scheme": "dark",
+          "ground": "#2e3440",
+          "accent": "#8fc8d8",
+          "onAccent": "#2e3440",
+          "text": "#eceff4",
+          "up": "#c4f5ac",
+          "down": "#ffa8b2"
+        },
+        {
+          "id": "mono",
+          "scheme": "dark",
+          "ground": "#000000",
+          "accent": "#ffffff",
+          "onAccent": "#000000",
+          "text": "#ffffff",
+          "up": "#66ffa3",
+          "down": "#ff8f8f"
+        },
+        {
+          "id": "okabe",
+          "scheme": "dark",
+          "ground": "#0b0b0d",
+          "accent": "#f0e442",
+          "onAccent": "#0b0b0d",
+          "text": "#ececec",
+          "up": "#56b4e9",
+          "down": "#e69f00"
+        },
+        {
+          "id": "paper",
+          "scheme": "light",
+          "ground": "#efe8da",
+          "accent": "#8a5300",
+          "onAccent": "#fffaf0",
+          "text": "#1e1910",
+          "up": "#0b6e3a",
+          "down": "#b3261e"
+        },
+        {
+          "id": "daylight",
+          "scheme": "light",
+          "ground": "#e9ebee",
+          "accent": "#1d5fbf",
+          "onAccent": "#ffffff",
+          "text": "#15181d",
+          "up": "#0a7a3d",
+          "down": "#c22a20"
+        }
+      ]
+    }
   },
   "components": [
     {
@@ -72,7 +410,7 @@
       "refersTo": "toolbar-toggle",
       "description": "Small outlined filter toggle; pressed state is amber on amber wash.",
       "html": "<div class=\"ds-group\"><button class=\"ds-tog\" aria-pressed=\"true\">ALL</button><button class=\"ds-tog\" aria-pressed=\"false\">LONG</button></div>",
-      "css": ".ds-group{display:flex;gap:2px;font-family:'Iosevka Term',ui-monospace,monospace;font-size:12px}.ds-tog{min-width:24px;height:16px;padding:0 6px;background:transparent;border:1px solid var(--rule-strong,#6e624c);color:var(--text-3,#968b76);font:inherit}.ds-tog:hover{color:var(--text,#ece4d2)}.ds-tog[aria-pressed='true']{border-color:var(--amber,#ffb000);background:var(--amber-wash,#2a2112);color:var(--amber,#ffb000)}.ds-tog:focus-visible{outline:2px solid var(--amber,#ffb000);outline-offset:-2px}"
+      "css": ".ds-group{display:flex;gap:2px;font-family:'Iosevka Term',ui-monospace,monospace;font-size:12px}.ds-tog{min-width:24px;height:16px;padding:0 6px;background:transparent;border:1px solid var(--rule-strong,#786c55);color:var(--text-3,#9e937d);font:inherit}.ds-tog:hover{color:var(--text,#ece4d2)}.ds-tog[aria-pressed='true']{border-color:var(--amber,#ffb000);background:var(--amber-wash,#2a2112);color:var(--amber,#ffb000)}.ds-tog:focus-visible{outline:2px solid var(--amber,#ffb000);outline-offset:-2px}"
     },
     {
       "name": "Heat Tape Row",
@@ -80,7 +418,7 @@
       "refersTo": "table-row-selected",
       "description": "Table row with a size bar whose length and heat step encode USD notional.",
       "html": "<table class=\"ds-t\"><thead><tr><th>COIN</th><th>SIDE</th><th class=\"n\">NOTIONAL</th><th></th></tr></thead><tbody><tr><td class=\"s\">BTC</td><td>SHORT</td><td class=\"n\">$41.9K</td><td><span class=\"ds-b\" style=\"width:70%;background:var(--heat-4,#f39205)\"></span></td></tr><tr class=\"sel\"><td class=\"s\">ZEC</td><td>SHORT</td><td class=\"n\">$12.1K</td><td><span class=\"ds-b\" style=\"width:20%;background:var(--heat-2,#b54b19)\"></span></td></tr></tbody></table>",
-      "css": ".ds-t{width:100%;border-collapse:collapse;table-layout:fixed;font-family:'Iosevka Term',ui-monospace,monospace;font-size:12px;font-variant-numeric:tabular-nums slashed-zero}.ds-t th{height:20px;padding:0 6px;background:var(--panel,#15120d);border-bottom:1px solid var(--rule,#3a3226);color:var(--text-3,#968b76);font-weight:400;text-align:left}.ds-t td{height:20px;padding:0 6px;color:var(--text-2,#b9ad95);white-space:nowrap}.ds-t .n{text-align:right}.ds-t .s{color:var(--text,#ece4d2);font-weight:700}.ds-t tr:hover td{background:var(--panel-raised,#1e1912)}.ds-t tr.sel td{background:var(--amber-wash,#2a2112)}.ds-b{display:block;height:8px}"
+      "css": ".ds-t{width:100%;border-collapse:collapse;table-layout:fixed;font-family:'Iosevka Term',ui-monospace,monospace;font-size:12px;font-variant-numeric:tabular-nums slashed-zero}.ds-t th{height:20px;padding:0 6px;background:var(--panel,#15120d);border-bottom:1px solid var(--rule,#3a3226);color:var(--text-3,#9e937d);font-weight:400;text-align:left}.ds-t td{height:20px;padding:0 6px;color:var(--text-2,#b9ad95);white-space:nowrap}.ds-t .n{text-align:right}.ds-t .s{color:var(--text,#ece4d2);font-weight:700}.ds-t tr:hover td{background:var(--panel-raised,#1e1912)}.ds-t tr.sel td{background:var(--amber-wash,#2a2112)}.ds-b{display:block;height:8px}"
     },
     {
       "name": "Status Line",
@@ -88,48 +426,91 @@
       "refersTo": "status-line",
       "description": "One-line footer with stream state, rates and budget; ok items amber, warnings underlined.",
       "html": "<div class=\"ds-sl\"><span class=\"ok\">STREAM LIVE</span><span class=\"warn\">FEEDS DOWN BINANCE LIQ</span><span>3.2 EV/S</span><span class=\"r\">? KEYS</span></div>",
-      "css": ".ds-sl{display:flex;align-items:center;gap:16px;height:24px;padding:0 8px;background:var(--ground,#0c0a07);border-top:1px solid var(--rule,#3a3226);color:var(--text-2,#b9ad95);font-family:'Iosevka Term',ui-monospace,monospace;font-size:12px;white-space:nowrap}.ok{color:var(--amber,#ffb000)}.warn{color:var(--text,#ece4d2);text-decoration:underline;text-decoration-color:var(--amber,#ffb000);text-underline-offset:3px}.r{margin-left:auto;color:var(--text-3,#968b76)}"
+      "css": ".ds-sl{display:flex;align-items:center;gap:16px;height:24px;padding:0 8px;background:var(--ground,#0c0a07);border-top:1px solid var(--rule,#3a3226);color:var(--text-2,#b9ad95);font-family:'Iosevka Term',ui-monospace,monospace;font-size:12px;white-space:nowrap}.ok{color:var(--amber,#ffb000)}.warn{color:var(--text,#ece4d2);text-decoration:underline;text-decoration-color:var(--amber,#ffb000);text-underline-offset:3px}.r{margin-left:auto;color:var(--text-3,#9e937d)}"
+    },
+    {
+      "name": "Menu",
+      "kind": "nav",
+      "refersTo": "menu",
+      "description": "Header menu: bordered trigger and a raised list with an accent border; selected item is solid accent.",
+      "html": "<div class=\"ds-menu-wrap\"><button class=\"ds-menu-trigger\">MENU</button><div class=\"ds-menu\"><button class=\"ds-mi ds-mi-on\">Settings</button><button class=\"ds-mi\">Help</button></div></div>",
+      "css": ".ds-menu-wrap{font-family:'Iosevka Term',ui-monospace,monospace;font-size:13px;display:inline-block}.ds-menu-trigger{min-width:24px;min-height:24px;padding:0 8px;background:transparent;border:1px solid var(--rule,#3a3226);color:var(--text-2,#b9ad95);font:inherit}.ds-menu-trigger:hover{border-color:var(--amber-dim,#c98a00);color:var(--amber,#ffb000)}.ds-menu{margin-top:2px;min-width:max-content;background:var(--panel-raised,#1e1912);border:1px solid var(--amber,#ffb000)}.ds-mi{display:block;width:100%;min-height:24px;padding:0 8px;background:transparent;border:0;color:var(--text,#ece4d2);font:inherit;text-align:left;line-height:1.25rem}.ds-mi:hover,.ds-mi-on{background:var(--amber,#ffb000);color:var(--on-amber,#100c06)}.ds-mi:focus-visible{outline:2px solid var(--focus,#ffb000);outline-offset:-2px}"
     }
   ],
   "narrative": {
     "northStar": "The Function Terminal",
-    "overview": "The terminal is a classic financial workstation for Hyperliquid traders. A warm near-black ground carries off-white data, and amber marks every piece of chrome: the command line, the function bars, focus, the cursor. Panels tile edge to edge on 1px rules and follow one coin through colored link groups. It is built to sit on a second monitor for a whole session, so density is high and ornament is absent.\n\nAmber means \"the terminal\" (chrome, labels, selection, focus). Green and red mean market direction only and always come with a sign or a word. Everything is one narrow monospace face with tabular, slashed-zero figures. Corners are square, depth is a border, and nothing glows. The one signature is the heat tape: row size bars step from burnt red to pale amber by USD notional, and a large print flashes the title bar of every panel linked to that coin.\n\nIt rejects the category default of a sidebar dashboard of rounded dark cards with pastel charts.",
+    "overview": "The terminal is a classic financial workstation for Hyperliquid traders. A near-black ground carries off-white data, and one accent marks every piece of chrome: the command line, the function bars, focus, the cursor. Panels tile edge to edge on 1px rules and follow one coin through colored link groups. It sits on a second monitor for a whole session, so density is high and ornament is absent.\n\nThe user picks one of ten themes in Settings (default Amber, saved in `hldl.prefs`). A theme changes color values only; structure, type, spacing and rules are identical in all of them. Hex values in the frontmatter and in Colors are the Amber default.\n\nThe accent means \"the terminal\" (chrome, labels, selection, focus). The up and down colors mean market direction only and always come with a sign or a word. Everything is one narrow monospace face with tabular, slashed-zero figures. Corners are square, depth is a border, nothing glows. The signature is the heat ramp: row size bars and liquidation-map bands step through six heat colors by USD notional, and a large print flashes the title bar of every panel linked to that coin.\n\nIt rejects the category default of a sidebar dashboard of rounded dark cards with pastel charts.",
     "keyCharacteristics": [
-      "Warm near-black ground, amber chrome, off-white data text.",
-      "Green and red carry direction only, never decoration.",
-      "One monospace face, tabular figures, four sizes in practice.",
+      "Near-black (or, in two themes, light) ground, one accent for chrome, off-white data text.",
+      "Up and down carry direction only, never decoration.",
+      "One monospace face, tabular figures, no display size.",
       "1px rules, 0 radius, no shadows, no glow.",
-      "Title bars are the loudest element: filled amber when focused, amber wash otherwise.",
-      "Tiled panels; rows and bars are 20 to 24px high.",
-      "Every state (loading, warming up, stale, reconnecting, error) is stated in words in the title bar."
+      "Title bars are the loudest element: filled accent when focused, accent wash otherwise.",
+      "Tiled panels; rows and bars are 20 to 24px high, 44px controls on coarse pointers.",
+      "Every state (loading, warming up, stale, reconnecting, error) is stated in words."
     ],
     "rules": [
-      { "name": "The Amber Is Chrome Rule", "body": "Amber marks the terminal's own surfaces and state. It never encodes market direction.", "section": "colors" },
-      { "name": "The Direction Only Rule", "body": "Green and red appear only for up/down or long/short, and never without a sign or label beside them.", "section": "colors" },
-      { "name": "The Ink On Amber Rule", "body": "Text on any filled amber, off-white or link-colored surface is on-amber. Text never keeps its normal color on those fills.", "section": "colors" },
-      { "name": "The One Face Rule", "body": "One monospace family everywhere, including inputs, buttons and the chart axes. No second face.", "section": "typography" },
-      { "name": "The Tabular Rule", "body": "Numbers use tabular, slashed-zero figures and right-align in columns.", "section": "typography" },
-      { "name": "The Flat Rule", "body": "Hierarchy comes from tone, border and fill. A new surface adds no shadow.", "section": "elevation" },
-      { "name": "The Fill Is Focus Rule", "body": "A filled amber title bar means the panel has keyboard focus; a text-colored bar is the 700ms flash for a large linked print.", "section": "elevation" }
+      {
+        "name": "The Accent Is Chrome Rule",
+        "body": "In each theme the accent (`amber`) marks the terminal's own surfaces and state. It never encodes market direction, and no theme may set `amber` equal to `up` or `down`.",
+        "section": "colors"
+      },
+      {
+        "name": "The Direction Only Rule",
+        "body": "`up` and `down` appear only for up/down or long/short, and never without a sign or label beside them. This holds for the blue/orange pairs of Phosphor and Okabe.",
+        "section": "colors"
+      },
+      {
+        "name": "The Ink On Accent Rule",
+        "body": "Text on any filled accent, `text` or link-colored surface is `on-amber`. Text never keeps its normal color on those fills.",
+        "section": "colors"
+      },
+      {
+        "name": "The Floors Rule",
+        "body": "A theme ships only if every pair in the contrast table passes. Widen a value, never the test.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Face Rule",
+        "body": "One monospace family everywhere, including inputs, buttons and the chart axes. No second face.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tabular Rule",
+        "body": "Numbers use tabular, slashed-zero figures and right-align in columns.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Rule",
+        "body": "Hierarchy comes from tone, border and fill. A new surface adds no shadow.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Fill Is Focus Rule",
+        "body": "A filled accent title bar means the panel has keyboard focus; a `text`-colored bar is the 700ms flash for a large linked print.",
+        "section": "elevation"
+      }
     ],
     "dos": [
-      "Do read colors in components from the CSS custom properties; the chart reads the same tokens at runtime.",
-      "Do pair green and red with a sign, word or shape (LONG/SHORT, +/-, a crossed dot for a down feed).",
-      "Do use on-amber text on every amber, text or link-colored fill.",
-      "Do state data conditions in words in the title bar: loading, warming up, stale with age, reconnecting, refused, error.",
-      "Do give every control a keyboard path and a visible 2px focus ring (--focus, flipped to on-amber on filled bars).",
-      "Do let one-line rows drop items whole with data-fit and {@attach fit} instead of truncating.",
-      "Do keep touch targets at least 24px with an extended hit area (::after inset -4px) when the visible control is 16px.",
-      "Do respect reduced motion; the base stylesheet already collapses animation and transition durations."
+      "Do read colors from the CSS custom properties, never literals; the chart reads the same tokens at runtime.",
+      "Do define all 30 tokens and `color-scheme` in any new theme, add it to `themes.ts`, to the light list in `theme-boot.js` if light, and pass `themes.test.ts`.",
+      "Do pair `up` and `down` with a sign, word or shape (LONG/SHORT, `+`/`-`, a crossed dot for a down feed).",
+      "Do use `on-amber` text on every accent, `text` or link-colored fill.",
+      "Do state data conditions in words in the title bar.",
+      "Do give every control a keyboard path and a visible 2px `--focus` ring (`on-amber` on filled bars).",
+      "Do let one-line rows drop items whole with `data-fit` and `{@attach fit}` instead of truncating.",
+      "Do keep fine-pointer targets at least 24px (extended `::after` hit area when the visible control is 16px) and coarse-pointer targets at 44px.",
+      "Do respect reduced motion; the base stylesheet collapses animation and transition durations and the tab slide goes instant."
     ],
     "donts": [
       "Don't add radius, shadows, gradients, glow or blur to a new surface.",
       "Don't introduce a second typeface or a display size.",
-      "Don't use green or red as accent, status-ok or decoration.",
-      "Don't use amber to mean market direction.",
+      "Don't use `up` or `down` as accent, status-ok or decoration.",
+      "Don't use the accent to mean market direction.",
       "Don't build a sidebar of rounded cards or use pastel chart palettes.",
       "Don't load fonts, scripts or images from external hosts.",
-      "Don't let a value or state show as an empty cell; show the warm-up or outage state instead."
+      "Don't let a value or state show as an empty cell; show the warm-up or outage state instead.",
+      "Don't paint chart heat bands below the heat floor."
     ]
   }
 }
