@@ -269,7 +269,7 @@ sudo rm -rf /opt/hldl/terminal && sudo install -d -m 0755 -o root -g root /opt/h
 sudo cp -R "hldl-${VERSION}-${TARGET}/terminal" /opt/hldl/terminal && sudo chown -R root:root /opt/hldl/terminal && sudo chmod -R u=rwX,go=rX /opt/hldl/terminal
 ```
 
-**Build from source.** Needs Rust 1.85 or newer. A release build uses fat LTO and one codegen unit. It takes several minutes and a lot of memory; if the build is killed, add swap.
+**Build from source.** Needs Rust 1.87 or newer. A release build uses fat LTO and one codegen unit. It takes several minutes and a lot of memory; if the build is killed, add swap.
 
 ```bash
 sudo apt-get install -y build-essential pkg-config git curl
@@ -895,7 +895,7 @@ Compose update: run `git fetch --tags && git checkout <new-tag>` in the clone, t
 
 ### Client tools
 
-The release tarballs contain `hldl-server`, `hldl-monitor` and the `hldl` command-line client. To use `hldl` on a workstation, copy it from the tarball into your `PATH`, or build it from a clone with Rust 1.85 or newer (it installs to `~/.cargo/bin`).
+The release tarballs contain `hldl-server`, `hldl-monitor` and the `hldl` command-line client. To use `hldl` on a workstation, copy it from the tarball into your `PATH`, or build it from a clone with Rust 1.87 or newer (it installs to `~/.cargo/bin`).
 
 ```bash
 git clone --branch v0.1.0 https://github.com/lkntfnd/HL-DL-API.git && cd HL-DL-API

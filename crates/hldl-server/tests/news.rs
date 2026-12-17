@@ -25,7 +25,7 @@ fn news_item(n: u32, category: NewsCategory, published: i64) -> NewsItem {
         title: Arc::from(format!("Headline {n}")),
         url: Arc::from(format!("https://example.com/{n}")),
         published,
-        summary: (n % 2 == 0).then(|| Arc::from("Summary")),
+        summary: n.is_multiple_of(2).then(|| Arc::from("Summary")),
     }
 }
 
