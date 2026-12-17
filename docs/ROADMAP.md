@@ -47,11 +47,29 @@ Needs a full Hyperliquid node or an indexer: positions of all wallets, HyperEVM 
 | Command line with mnemonics and completions, keyboard focus model, help sheet | `terminal/src/lib/command`, `terminal/src/lib/shell` |
 | Tiled, resizable workspaces with presets, saved in the browser; link groups that make panels follow one coin | `terminal/src/lib/state` |
 | Panels: chart with liquidation map, liquidation map, liquidation tape and totals, whale positions, position changes, whale trades, near liquidation, order flow and CVD, order book, open interest, funding matrix, movers, HLP, smart money, wallet inspector, Polymarket, alerts, quote monitor | `terminal/src/lib/panels` |
+| Ten colour themes (dark, light, high contrast, colour-blind safe), applied before first paint | `terminal/src/styles/themes.css`, `terminal/public/theme-boot.js` |
+| Settings: themes, Telegram and Discord alert setup with an admin key, alert rule templates, keyboard, workspaces, account | `terminal/src/lib/settings` |
+| First-run guide; Custom workspaces filled from an add-panel catalog | `terminal/src/lib/onboarding`, `terminal/src/lib/shell/PanelCatalog.svelte` |
+| Workspace tabs: create, rename, reorder, close with undo, export and import as JSON; direction-aware slide between tabs | `terminal/src/lib/shell/WorkspaceTabs.svelte`, `terminal/src/App.svelte` |
+| Price buckets (buy and sell volume by price) on the chart and in a volume profile panel; liquidation-band hover with size, side and positions | `terminal/src/lib/panels/chart`, `terminal/src/lib/panels/vprof` |
+| Click a liquidation band, whale print or marker to list the wallets behind it and open them | `terminal/src/lib/panels/_market` |
+| News (crypto and markets RSS) and X posts ranked by engagement, as panels and a News workspace | `terminal/src/lib/panels/news`, `terminal/src/lib/panels/xfeed` |
 | Phone layout (stacked panels), WCAG 2.2 AA contrast, keyboard paths, reduced motion | |
 | CI, Docker image and release tarballs include the built terminal | `.github/workflows`, `Dockerfile` |
 
 ### Next
 
-- Rename, close and reorder workspace tabs; export and import layouts as JSON.
-- Per-panel alert previews from the server's rules (still view-only).
-- Desktop wrapper, if users ask for one.
+Compared with leading terminals (Bloomberg, TradingView, Coinglass, Velo), the gaps that fit this project:
+
+| Gap | Fit | Needs |
+|---|---|---|
+| Price alerts set from the chart (click a level, get Telegram or Discord) | High: the alerts engine exists | A `price_cross` rule kind and a chart gesture |
+| Order-book liquidity heatmap over time | High for scalpers | Server-side book snapshots and storage |
+| Screener: filter coins by funding, OI change, volume, liquidation pressure | High | A query endpoint over existing data |
+| Drawing tools (levels, trend lines) saved per coin | Medium | Client only |
+| Compare coins on one chart | Medium | Client only |
+| Shareable workspace links | Medium | Encode the export JSON in a URL fragment |
+| Pop-out panels to a second window or monitor | Medium | Client only |
+| Desktop wrapper | Low | Only if users ask |
+
+Out of scope by decision: order entry, wallet keys, anything that trades.
