@@ -276,13 +276,16 @@ describe('presets', () => {
       'NWS',
     ]);
     expect(shortName('my desk')).toBe('MYD');
-    expect(shortNames(['Main', 'Main 2', 'Liquidations', 'Liq desk', 'Main'])).toEqual([
+    expect(shortNames(['Main', 'Main 2', 'Liquidations', 'Liq desk', 'Main 10'])).toEqual([
       'MAI',
       'MA2',
-      'LIQ',
       'LI2',
+      'LIQ',
       'MA3',
     ]);
+    const names = ['Workspace', 'Workspace 2', 'Workspace 7'];
+    expect(shortNames(names)).toEqual(['WOR', 'WO2', 'WO3']);
+    expect(shortNames([names[2]!, names[0]!, names[1]!])).toEqual(['WO3', 'WOR', 'WO2']);
   });
 
   it('finds presets by key or display name', () => {

@@ -1,6 +1,9 @@
 export const HEAT_STEPS = 6;
 export const HEAT_DECADES = 3;
 
+// Bands below this share of the largest one are not painted on the chart, so a full map stays a heat map and not stripes.
+export const HEAT_FLOOR_SHARE = 0.025;
+
 export interface HeatScale {
   max: number;
   floor: number;

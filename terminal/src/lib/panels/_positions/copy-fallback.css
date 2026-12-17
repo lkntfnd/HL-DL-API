@@ -15,6 +15,7 @@
 .copy-fallback input {
   min-width: 0;
   height: var(--bar-h);
+  min-height: 24px;
   padding: 0 var(--space-3);
   background: var(--ground);
   border: 1px solid var(--amber);

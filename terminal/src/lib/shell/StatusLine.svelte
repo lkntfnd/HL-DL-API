@@ -38,9 +38,14 @@
   );
   async function undo() {
     const id = workspaces.undoClose();
-    if (id === null) return;
     await tick();
-    document.getElementById(`tab-${id}`)?.focus();
+    if (id === null) ui.focusCommand();
+    else document.getElementById(`tab-${id}`)?.focus();
+  }
+
+  function dismiss() {
+    workspaces.dismissNotice();
+    ui.focusCommand();
   }
 
   const budget = $derived.by(() => {
@@ -93,23 +98,23 @@
   {#if status.data}
     <span class="item">SERVER {status.data.status.toUpperCase()} v{status.data.version}</span>
   {/if}
-  <span
+  <div
     class="item notice"
-    data-tone="warn"
-    role="status"
+    class:visually-hidden={!workspaces.notice}
+    role="presentation"
     onmouseenter={() => workspaces.pauseNotice()}
     onmouseleave={() => workspaces.resumeNotice()}
     onfocusin={() => workspaces.pauseNotice()}
     onfocusout={() => workspaces.resumeNotice()}
   >
+    <span class="text" data-tone="warn" role="status">{workspaces.notice ?? ''}</span>
     {#if workspaces.notice}
-      {workspaces.notice}
       {#if workspaces.undoable}
         <button type="button" onclick={undo}>Undo</button>
       {/if}
-      <button type="button" onclick={() => workspaces.dismissNotice()}>Dismiss</button>
+      <button type="button" onclick={dismiss}>Dismiss</button>
     {/if}
-  </span>
+  </div>
   <a
     class="item attribution"
     href="https://www.tradingview.com/"
@@ -196,8 +201,14 @@
     text-decoration-color: var(--amber);
     text-underline-offset: 3px;
   }
-  .notice:empty {
-    display: none;
+  .notice {
+    display: flex;
+    align-items: center;
+  }
+  .notice .text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   button {
     min-height: 24px;
@@ -205,6 +216,7 @@
     color: inherit;
   }
   .notice button {
+    flex: 0 0 auto;
     margin-left: var(--space-3);
     padding: 0 var(--space-3);
     border: 1px solid var(--rule-strong);

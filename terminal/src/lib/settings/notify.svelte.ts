@@ -44,6 +44,7 @@ export async function attempt<T>(
   set: (state: ActionState) => void,
   run: () => Promise<T>,
   success: (result: T) => string,
+  onError?: (error: unknown) => void,
 ): Promise<T | null> {
   set({ phase: 'busy', what });
   try {
@@ -52,6 +53,7 @@ export async function attempt<T>(
     return result;
   } catch (error) {
     set({ phase: 'failed', message: explainNotifyError(error) });
+    onError?.(error);
     return null;
   }
 }

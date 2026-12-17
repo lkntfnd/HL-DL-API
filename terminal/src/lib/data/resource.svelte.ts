@@ -52,6 +52,8 @@ interface Entry {
 
 const MAX_BACKOFF_MS = 5 * 60_000;
 export const EVICT_AFTER_MS = 60_000;
+/** A panel that remounts within this window keeps its in-flight request instead of starting a second one. */
+export const ABORT_GRACE_MS = 1_000;
 
 export class ResourcePool {
   #entries = new Map<string, Entry>();
@@ -140,12 +142,15 @@ export class ResourcePool {
     }
     if (entry.timer !== null) clearTimeout(entry.timer);
     entry.timer = null;
-    entry.controller?.abort();
-    entry.controller = null;
-    entry.resource.loading = false;
     entry.evictTimer = setTimeout(() => {
-      if (entry.leases.size === 0) this.#entries.delete(url);
-    }, EVICT_AFTER_MS);
+      if (entry.leases.size > 0) return;
+      entry.controller?.abort();
+      entry.controller = null;
+      entry.resource.loading = false;
+      entry.evictTimer = setTimeout(() => {
+        if (entry.leases.size === 0) this.#entries.delete(url);
+      }, EVICT_AFTER_MS);
+    }, ABORT_GRACE_MS);
   }
 
   #schedule(entry: Entry, delay: number): void {

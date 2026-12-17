@@ -24,7 +24,9 @@ import { LiqMapPrimitive, type HeatBand } from './liqmap';
 import { displayFactor, ProfileOverlay, type ProfileColors } from './profile-overlay';
 
 const INITIAL_BARS = 160;
-const VOLUME_ALPHA = 0.45;
+const VOLUME_ALPHA = 0.75;
+// Bars reach 3:1 against the panel in every theme; sell is hatched and the value area gets a strip.
+const PROFILE_ALPHA = 0.75;
 const VOLUME_TOP = 0.84;
 const MARKER_MARGIN_PX = 3;
 
@@ -48,10 +50,10 @@ export interface CandleChartEvents {
 const heatFills = (p: Palette) => p.heat.map((c, i) => withAlpha(c, bandAlpha(i + 1)));
 
 const profileColors = (p: Palette): ProfileColors => ({
-  buy: withAlpha(p.up, 0.5),
-  sell: withAlpha(p.down, 0.5),
-  buyDim: withAlpha(p.up, 0.28),
-  sellDim: withAlpha(p.down, 0.28),
+  buy: withAlpha(p.up, PROFILE_ALPHA),
+  sell: withAlpha(p.down, PROFILE_ALPHA),
+  cue: p.panel,
+  strip: p.text3,
   poc: p.amber,
   active: p.text,
 });

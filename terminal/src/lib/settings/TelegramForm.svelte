@@ -13,6 +13,7 @@
   import { tick } from 'svelte';
   import './settings.css';
 
+  const FIX = 'Fix the marked field.';
   let { config }: { config: NotifyConfig } = $props();
 
   const tg = $derived(config.telegram);
@@ -43,6 +44,11 @@
       : chatId !== '' && !PATTERNS.chatId.test(chatId.trim())
         ? 'A chat ID is a whole number; groups start with a minus sign.'
         : null,
+  );
+  const note = $derived(
+    action.phase === 'failed' && action.message === FIX && !tokenError && !chatError
+      ? IDLE
+      : action,
   );
   const chatOptions = $derived.by(() => {
     const list = [...(chats ?? [])];
@@ -84,7 +90,7 @@
     if (busy || locked) return;
     tried = true;
     if (tokenError || chatError) {
-      action = { phase: 'failed', message: 'Fix the marked field.' };
+      action = { phase: 'failed', message: FIX };
       void focusFirstError();
       return;
     }
@@ -192,7 +198,7 @@
         id="tg-chat"
         class="settings-select"
         aria-required="true"
-        aria-disabled={locked}
+        disabled={locked}
         aria-invalid={chatError !== null}
         aria-describedby={chatError ? 'tg-chat-error' : undefined}
         bind:value={chatId}
@@ -252,7 +258,7 @@
           phase: 'ask',
           message: 'Press Confirm remove to delete the saved bot token. Moving away cancels.',
         }
-      : action}
+      : note}
   />
 </form>
 

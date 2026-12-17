@@ -158,3 +158,25 @@
 .settings-state b {
   color: var(--amber);
 }
+
+@media (pointer: coarse) {
+  .settings-input,
+  .settings-select {
+    height: 44px;
+  }
+
+  .settings-btn {
+    min-height: 44px;
+  }
+
+  .settings-check {
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .settings-check input,
+  .settings-form input[type='checkbox'] {
+    width: 24px;
+    height: 24px;
+  }
+}

@@ -29,32 +29,44 @@
   type Action = 'rename' | 'left' | 'right' | 'close';
 
   const codes = $derived(shortNames(workspaces.workspaces.map((w) => w.name)));
-  /** Fit step per tab: inactive tabs from the right shorten first, the active tab last. */
+  /** The tab kept longest when space runs out; frozen while the pointer is on the strip so a click does not move the tabs. */
+  let pointerOver = $state(false);
+  let fitFor = $state(workspaces.activeId);
+  $effect(() => {
+    if (!pointerOver) fitFor = workspaces.activeId;
+  });
+  /** Fit step per tab: inactive tabs from the right shorten first, the kept tab last. */
   const fitSteps = $derived.by(() => {
     const ids = workspaces.workspaces.map((w) => w.id);
-    const order = [
-      ...ids.filter((id) => id !== workspaces.activeId).reverse(),
-      workspaces.activeId,
-    ];
+    const order = [...ids.filter((id) => id !== fitFor).reverse(), fitFor];
     return new Map(order.map((id, i) => [id, i + 1]));
   });
+  const hover = (e: PointerEvent, over: boolean) => {
+    if (e.pointerType !== 'touch') pointerOver = over;
+  };
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const activeIndex = $derived(
     workspaces.workspaces.findIndex((w) => w.id === workspaces.activeId),
   );
   const actionItems = $derived<MenuItem<Action>[]>([
-    { id: 'rename', label: 'Rename', detail: 'F2' },
-    { id: 'left', label: 'Move left', detail: 'Alt+Shift+Left', disabled: activeIndex <= 0 },
+    { id: 'rename', label: 'Rename', detail: 'F2', disabled: ui.settingsOpen },
+    {
+      id: 'left',
+      label: 'Move left',
+      detail: 'Alt+Shift+Left',
+      disabled: ui.settingsOpen || activeIndex <= 0,
+    },
     {
       id: 'right',
       label: 'Move right',
       detail: 'Alt+Shift+Right',
-      disabled: activeIndex >= workspaces.workspaces.length - 1,
+      disabled: ui.settingsOpen || activeIndex >= workspaces.workspaces.length - 1,
     },
     {
       id: 'close',
       label: 'Close',
       detail: 'CLOSE WS',
-      disabled: workspaces.workspaces.length <= 1,
+      disabled: ui.settingsOpen || workspaces.workspaces.length <= 1,
     },
   ]);
   let scrollable = $state({ left: false, right: false });
@@ -105,7 +117,10 @@
   });
 
   function scrollTabs(direction: 1 | -1) {
-    tabRow?.scrollBy({ left: direction * tabRow.clientWidth * 0.8, behavior: 'smooth' });
+    tabRow?.scrollBy({
+      left: direction * tabRow.clientWidth * 0.8,
+      behavior: reducedMotion() ? 'instant' : 'smooth',
+    });
   }
 
   async function startRename(id: string) {
@@ -270,7 +285,15 @@
 
 <div class="tabbar">
   <div class="tablist" role="tablist" aria-label="Workspaces and settings">
-    <div class="tabs" role="presentation" bind:this={tabRow} onscroll={measure} {@attach fit}>
+    <div
+      class="tabs"
+      role="presentation"
+      bind:this={tabRow}
+      onscroll={measure}
+      onpointerenter={(e) => hover(e, true)}
+      onpointerleave={(e) => hover(e, false)}
+      {@attach fit}
+    >
       {#each workspaces.workspaces as ws, i (ws.id)}
         <div
           class="tab"
@@ -300,7 +323,7 @@
               id="tab-{ws.id}"
               aria-selected={selected(ws.id)}
               aria-controls="workspace"
-              aria-label={ws.name}
+              aria-label="{ws.name}, {codes[i]}"
               aria-keyshortcuts="F2 Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"
               title="{ws.name}. F2 renames. Alt+Shift+Left or Right moves. Middle-click closes."
               tabindex={selected(ws.id) ? 0 : -1}
@@ -348,10 +371,12 @@
     </button>
   </div>
   {#if scrollable.left || scrollable.right}
-    <span class="scroll" aria-hidden="true">
+    <span class="scroll">
       <button
         type="button"
         tabindex="-1"
+        aria-label="Scroll tabs left"
+        title="Scroll tabs left"
         disabled={!scrollable.left}
         onclick={() => scrollTabs(-1)}
       >
@@ -359,6 +384,8 @@
       </button><button
         type="button"
         tabindex="-1"
+        aria-label="Scroll tabs right"
+        title="Scroll tabs right"
         disabled={!scrollable.right}
         onclick={() => scrollTabs(1)}
       >
@@ -366,7 +393,7 @@
       </button>
     </span>
   {/if}
-  <MenuButton label="Workspace actions" items={actionItems} onpick={act}>
+  <MenuButton label="Actions for {workspaces.active.name}" items={actionItems} onpick={act}>
     <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
       <path d="M1.5 5h2v2h-2zM5 5h2v2H5zM8.5 5h2v2h-2z" fill="currentColor" />
     </svg>
@@ -490,7 +517,8 @@
     flex: 0 0 auto;
   }
   .scroll button {
-    min-width: 16px;
+    min-width: 24px;
+    min-height: 24px;
     padding: 0;
     background: transparent;
     border: 1px solid var(--rule);

@@ -195,7 +195,10 @@ class WorkspaceStore {
     if (!removed.ok) return removed.error;
     this.workspaces = removed.workspaces;
     this.activeId = removed.activeId;
-    this.#show(`Closed workspace ${removed.removed.workspace.name}.`, removed.removed);
+    this.#show(
+      `Closed workspace ${removed.removed.workspace.name}. UNDO within 10 seconds.`,
+      removed.removed,
+    );
     this.#save();
     return null;
   }

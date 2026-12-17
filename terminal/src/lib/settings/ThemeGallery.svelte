@@ -120,7 +120,7 @@
     max-width: 72rem;
   }
   .gallery.compact {
-    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
     gap: var(--space-4);
   }
   .gallery:focus {
@@ -128,7 +128,8 @@
   }
   .card {
     display: grid;
-    grid-template-rows: auto auto auto;
+    grid-template-rows: auto auto 1fr;
+    align-content: start;
     gap: var(--space-2);
     padding: var(--space-2);
     background: transparent;

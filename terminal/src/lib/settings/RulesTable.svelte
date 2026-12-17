@@ -26,15 +26,16 @@
     const checked = checkRows(rows);
     return checked.ok ? new Map<RuleKind, RowErrors>() : checked.errors;
   });
+  const FIX = 'Fix the marked cells, then save again.';
+  const note = $derived(
+    action.phase === 'failed' && action.message === FIX && errors.size === 0 ? IDLE : action,
+  );
   const FIELDS = ['minUsd', 'coins', 'distance', 'cooldown'] as const;
   const cellId = (kind: RuleKind, field: keyof RowErrors) => `rule-${kind}-${field}`;
 
   const CHANNEL_NAME = { telegram: 'Telegram', discord: 'Discord' } as const;
   const errorId = (kind: RuleKind, field: keyof RowErrors) => `rule-${kind}-${field}-error`;
   const locked = $derived(!config.editable);
-  const holdWhenLocked = (e: MouseEvent) => {
-    if (locked) e.preventDefault();
-  };
   const noChannel = $derived(!config.telegram.configured && !config.discord.configured);
 
   async function save(e: SubmitEvent) {
@@ -43,7 +44,7 @@
     const checked = checkRows(rows);
     if (!checked.ok) {
       tried = true;
-      action = { phase: 'failed', message: 'Fix the marked cells, then save again.' };
+      action = { phase: 'failed', message: FIX };
       await tick();
       const first = rows.flatMap((r) =>
         FIELDS.filter((f) => checked.errors.get(r.kind)?.[f]).map((f) => cellId(r.kind, f)),
@@ -101,8 +102,7 @@
               <input
                 type="checkbox"
                 aria-label="{label} on"
-                aria-disabled={locked}
-                onclick={holdWhenLocked}
+                disabled={locked}
                 bind:checked={row.enabled}
               />
             </td>
@@ -170,8 +170,7 @@
                 <input
                   type="checkbox"
                   aria-label="{label} to {CHANNEL_NAME[channel]}"
-                  aria-disabled={locked}
-                  onclick={holdWhenLocked}
+                  disabled={locked}
                   bind:checked={row.channels[channel]}
                 />
               </td>
@@ -199,7 +198,7 @@
       Save rules
     </button>
   </div>
-  <ActionNote state={action} />
+  <ActionNote state={note} />
 </form>
 
 <style>
@@ -270,6 +269,19 @@
   .cell:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -1px;
+  }
+  @media (pointer: coarse) {
+    .cell {
+      height: 44px;
+    }
+    td input[type='checkbox'] {
+      width: 24px;
+      height: 24px;
+    }
+    th,
+    td {
+      height: 52px;
+    }
   }
   .na {
     color: var(--text-3);

@@ -20,8 +20,8 @@ type Target = Parameters<IPrimitivePaneRenderer['draw']>[0];
 export interface ProfileColors {
   buy: string;
   sell: string;
-  buyDim: string;
-  sellDim: string;
+  cue: string;
+  strip: string;
   poc: string;
   active: string;
 }
@@ -113,6 +113,8 @@ export class ProfileOverlay implements ISeriesPrimitive<Time> {
         const floor = Math.round(bitmapSize.height * this.#clipTop);
         const right = bitmapSize.width;
         const span = Math.min(bitmapSize.width * MAX_SHARE, MAX_PX * horizontalPixelRatio);
+        let areaTop = Infinity;
+        let areaBottom = -Infinity;
         profile.rows.forEach((row, i) => {
           const top = series.priceToCoordinate(row.price + profile.bucketSize);
           const bottom = series.priceToCoordinate(row.price);
@@ -124,11 +126,15 @@ export class ProfileOverlay implements ISeriesPrimitive<Time> {
           const total = row.buyUsd + row.sellUsd;
           const len = (total / stats.maxRow) * span;
           const buyLen = total > 0 ? (row.buyUsd / total) * len : 0;
-          const inArea = i >= stats.vaLow && i <= stats.vaHigh;
-          context.fillStyle = inArea ? c.buy : c.buyDim;
+          if (i >= stats.vaLow && i <= stats.vaHigh) {
+            areaTop = Math.min(areaTop, y);
+            areaBottom = Math.max(areaBottom, y + inner);
+          }
+          context.fillStyle = c.buy;
           context.fillRect(right - buyLen, y, buyLen, inner);
-          context.fillStyle = inArea ? c.sell : c.sellDim;
+          context.fillStyle = c.sell;
           context.fillRect(right - len, y, len - buyLen, inner);
+          hatch(context, right - len, y, len - buyLen, inner, c.cue, horizontalPixelRatio);
           if (i === stats.poc || i === active) {
             context.strokeStyle = i === active ? c.active : c.poc;
             context.lineWidth = Math.max(1, Math.round(horizontalPixelRatio));
@@ -141,7 +147,38 @@ export class ProfileOverlay implements ISeriesPrimitive<Time> {
             );
           }
         });
+        if (areaBottom > areaTop) {
+          const strip = Math.max(2, Math.round(3 * horizontalPixelRatio));
+          context.fillStyle = c.strip;
+          context.fillRect(right - span - strip - 2, areaTop, strip, areaBottom - areaTop);
+        }
       },
     );
   }
+}
+
+function hatch(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color: string,
+  ratio: number,
+): void {
+  if (w < 2 || h < 2) return;
+  const step = Math.max(3, Math.round(4 * ratio));
+  context.save();
+  context.beginPath();
+  context.rect(x, y, w, h);
+  context.clip();
+  context.strokeStyle = color;
+  context.lineWidth = Math.max(1, Math.round(ratio));
+  context.beginPath();
+  for (let sx = Math.floor((x - h) / step) * step; sx < x + w; sx += step) {
+    context.moveTo(sx, y + h);
+    context.lineTo(sx + h, y);
+  }
+  context.stroke();
+  context.restore();
 }

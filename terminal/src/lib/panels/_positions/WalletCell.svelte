@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { copyText } from './clipboard';
+  import { announceCopy, COPY_BLOCKED_NOTICE, copyText } from './clipboard';
   import { badges, shortAddress, type Identity } from './wallet';
 
   interface Props {
@@ -17,6 +17,7 @@
   async function copy(e: MouseEvent) {
     e.stopPropagation();
     copied = (await copyText(address)) ? 'ok' : 'failed';
+    announceCopy(copied === 'ok' ? 'Address copied' : COPY_BLOCKED_NOTICE);
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => (copied = null), 1_200);
   }
@@ -59,7 +60,7 @@
     class="copy"
     tabindex={tabbable ? 0 : -1}
     aria-label="Copy address {address}"
-    title={copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy address'}
+    title={copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Copy blocked' : 'Copy address'}
     data-state={copied}
     onclick={copy}
   >
@@ -71,9 +72,6 @@
       </svg>
     {/if}
   </button>
-  <span class="visually-hidden" role="status">
-    {copied === 'ok' ? 'Address copied' : copied === 'failed' ? 'Copy failed' : ''}
-  </span>
 </span>
 
 <style>

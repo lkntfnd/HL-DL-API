@@ -86,6 +86,7 @@
 
   function onSectionKey(e: KeyboardEvent) {
     if (e.key !== 'Escape') return;
+    if (mode === 'inline' && text === '') return;
     e.preventDefault();
     e.stopPropagation();
     if (mode === 'sheet') ui.catalog = null;
@@ -137,7 +138,7 @@
       spellcheck="false"
       placeholder="Mnemonic, name or topic: liq, funding, news"
       aria-autocomplete="list"
-      aria-expanded="true"
+      aria-expanded={flat.length > 0}
       aria-controls="catalog-list"
       aria-activedescendant={current ? optionId(current.kind) : undefined}
       aria-describedby="catalog-hint"

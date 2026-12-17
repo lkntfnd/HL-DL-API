@@ -42,3 +42,12 @@ export function isThemeId(id: unknown): id is string {
 export function themeName(id: string): string {
   return THEMES.find((t) => t.id === id)?.name ?? id;
 }
+
+export function schemeOf(id: string): ThemeDef['scheme'] {
+  return THEMES.find((t) => t.id === id)?.scheme ?? 'dark';
+}
+
+/** Keeps the browser's own controls and scrollbars in step with the theme. */
+export function applyScheme(id: string): void {
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', schemeOf(id));
+}

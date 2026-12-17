@@ -7,6 +7,7 @@ import {
   type StreamEventName,
 } from '../../api/stream.svelte';
 import { errorMessage } from '../frame';
+import { BackfillGate } from './backfill-gate';
 import { learnIdentities, NO_IDENTITY, type Identity } from './wallet';
 
 export interface FeedRow<E> {
@@ -75,22 +76,12 @@ export class LiveFeed<N extends StreamEventName, E> {
       stream.on(name, (data) => this.#enqueue(this.spec.fromStream(name, data))),
     );
     const topics = this.spec.events.map((name) => TOPIC_OF_EVENT[name]);
-    let openedAt: number | null = null;
-    let filledOffline = false;
-    // One backfill per stream connection that carries these events, and one if it fails to come up.
+    const gate = new BackfillGate(topics);
     const offStatus = $effect.root(() => {
       $effect(() => {
         const s = stream.status;
         untrack(() => {
-          if (s.phase === 'open') {
-            if (s.since === openedAt || !topics.every((t) => t === null || s.topics.includes(t)))
-              return;
-            openedAt = s.since;
-            void this.#backfill();
-          } else if ((s.phase === 'waiting' || s.phase === 'unauthorized') && !filledOffline) {
-            filledOffline = true;
-            void this.#backfill();
-          }
+          if (gate.shouldBackfill(s)) void this.#backfill();
         });
       });
     });

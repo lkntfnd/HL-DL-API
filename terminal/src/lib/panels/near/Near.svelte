@@ -10,7 +10,7 @@
   import PanelFrame from '../PanelFrame.svelte';
   import type { PosRow } from '../pos/rows';
   import { openWallet } from '../../command/open-wallet';
-  import { copyText } from '../_positions/clipboard';
+  import { COPY_BLOCKED_NOTICE, copyText } from '../_positions/clipboard';
   import { proximity, proximityStep } from '../_positions/distance';
   import SortHeader from '../_positions/SortHeader.svelte';
   import { ariaSort, nextSort, rowTarget } from '../_positions/table';
@@ -138,7 +138,7 @@
   }
 
   async function copy(row: PosRow) {
-    notice = (await copyText(row.address)) ? 'ADDRESS COPIED' : 'COPY FAILED';
+    notice = (await copyText(row.address)) ? 'ADDRESS COPIED' : COPY_BLOCKED_NOTICE;
     setTimeout(() => (notice = ''), 1_500);
   }
 

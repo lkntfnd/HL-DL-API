@@ -1,5 +1,24 @@
 import './copy-fallback.css';
 
+export const COPY_BLOCKED_NOTICE = 'Copy blocked. Press Cmd/Ctrl+C in the box.';
+
+let region: HTMLElement | null = null;
+let clearTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function announceCopy(message: string): void {
+  if (!region?.isConnected) {
+    region = document.createElement('div');
+    region.className = 'visually-hidden';
+    region.setAttribute('role', 'status');
+    document.body.append(region);
+  }
+  region.textContent = '';
+  const target = region;
+  queueMicrotask(() => (target.textContent = message));
+  if (clearTimer !== null) clearTimeout(clearTimer);
+  clearTimer = setTimeout(() => (target.textContent = ''), 3_000);
+}
+
 export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);

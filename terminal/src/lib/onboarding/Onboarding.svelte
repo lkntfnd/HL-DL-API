@@ -225,6 +225,13 @@
   footer p {
     font-size: var(--fs-2);
   }
+  @media (pointer: coarse) {
+    .btn,
+    .link,
+    header button {
+      min-height: 44px;
+    }
+  }
   @media (max-width: 899px) {
     .sheet {
       width: 100%;

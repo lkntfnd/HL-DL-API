@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { ApiError } from '../api/client';
   import { PATTERNS, removeDiscord, saveDiscord, sendTest, type NotifyConfig } from '../api/notify';
   import ActionNote from './ActionNote.svelte';
   import { attempt, IDLE, notifySettings, type ActionState } from './notify.svelte';
   import { tick } from 'svelte';
   import './settings.css';
 
+  const FIX = 'Fix the marked field.';
   let { config }: { config: NotifyConfig } = $props();
 
   const dc = $derived(config.discord);
@@ -13,6 +15,7 @@
   let action = $state<ActionState>(IDLE);
   let confirmRemove = $state(false);
   let tried = $state(false);
+  let rejected = $state<{ field: 'url' | 'mention'; message: string } | null>(null);
   let mentionSeeded = false;
 
   $effect.pre(() => {
@@ -25,23 +28,33 @@
   const locked = $derived(!config.editable);
   const urlError = $derived(
     url !== '' && !PATTERNS.webhookUrl.test(url.trim())
-      ? 'Use the webhook URL Discord copies: https://discord.com/api/webhooks/<id>/<token>.'
+      ? 'This is not a Discord webhook URL. Copy it from Discord: https://discord.com/api/webhooks/<id>/<token>.'
       : tried && url === '' && !dc.configured
         ? 'Paste the webhook URL first.'
-        : null,
+        : rejected?.field === 'url'
+          ? rejected.message
+          : null,
   );
   const mentionError = $derived(
     mention.trim() !== '' && !PATTERNS.mentionId.test(mention.trim())
       ? 'A Discord user ID is 15 to 22 digits.'
-      : null,
+      : rejected?.field === 'mention'
+        ? rejected.message
+        : null,
+  );
+  const note = $derived(
+    action.phase === 'failed' && action.message === FIX && !urlError && !mentionError
+      ? IDLE
+      : action,
   );
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
     if (busy || locked) return;
     tried = true;
+    rejected = null;
     if (urlError || mentionError) {
-      action = { phase: 'failed', message: 'Fix the marked field.' };
+      action = { phase: 'failed', message: FIX };
       await tick();
       document.getElementById(urlError ? 'dc-url' : 'dc-mention')?.focus();
       return;
@@ -54,6 +67,13 @@
         c.discord.mention_user_id
           ? `Saved. Alerts mention user ${c.discord.mention_user_id}.`
           : 'Saved. Alerts post to the webhook channel.',
+      (error) => {
+        if (!(error instanceof ApiError) || error.status !== 400) return;
+        rejected = { field: url.trim() ? 'url' : 'mention', message: error.message };
+        void tick().then(() =>
+          document.getElementById(rejected?.field === 'url' ? 'dc-url' : 'dc-mention')?.focus(),
+        );
+      },
     );
     if (!saved) return;
     url = '';
@@ -135,6 +155,7 @@
         : 'https://discord.com/api/webhooks/...'}
       aria-invalid={urlError !== null}
       aria-describedby={urlError ? 'dc-url-error' : undefined}
+      oninput={() => (rejected = null)}
       bind:value={url}
     />
     {#if urlError}<p class="settings-error" id="dc-url-error">{urlError}</p>{/if}
@@ -151,6 +172,7 @@
       placeholder="Empty: no mention"
       aria-invalid={mentionError !== null}
       aria-describedby={mentionError ? 'dc-mention-error dc-mention-help' : 'dc-mention-help'}
+      oninput={() => (rejected = null)}
       bind:value={mention}
     />
     {#if mentionError}<p class="settings-error" id="dc-mention-error">{mentionError}</p>{/if}
@@ -191,7 +213,7 @@
           phase: 'ask',
           message: 'Press Confirm remove to delete the saved webhook. Moving away cancels.',
         }
-      : action}
+      : note}
   />
 </form>
 

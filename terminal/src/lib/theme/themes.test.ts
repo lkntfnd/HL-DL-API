@@ -185,4 +185,10 @@ describe('theme-boot.js', () => {
     expect(pattern).toBeDefined();
     for (const t of THEMES) expect(t.id).toMatch(new RegExp(pattern!));
   });
+
+  it('lists exactly the light themes', () => {
+    const list = /var light = \[([^\]]*)\]/.exec(bootScript)?.[1] ?? '';
+    const ids = list.split(',').map((x) => x.trim().replace(/'/g, ''));
+    expect(ids).toEqual(THEMES.filter((t) => t.scheme === 'light').map((t) => t.id));
+  });
 });

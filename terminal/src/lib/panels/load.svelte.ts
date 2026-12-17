@@ -1,5 +1,6 @@
 import type { Component } from 'svelte';
 import type { PanelProps, Settings } from './define';
+import { RELOAD_KEY, reloadOnce } from './reload-once';
 import { panelDef, type PanelKind } from './registry';
 
 type AnyPanelComponent = Component<PanelProps<string, Settings>>;
@@ -15,10 +16,16 @@ class PanelComponents {
     panelDef(kind)
       .component()
       .then((module) => {
+        try {
+          window.sessionStorage.removeItem(RELOAD_KEY);
+        } catch {
+          /* storage unavailable */
+        }
         this.loaded = { ...this.loaded, [kind]: module.default as AnyPanelComponent };
         this.failed = { ...this.failed, [kind]: undefined };
       })
       .catch(() => {
+        if (reloadOnce(window.sessionStorage, () => window.location.reload())) return;
         this.failed = {
           ...this.failed,
           [kind]: 'This function could not be loaded. Reload the page to try again.',

@@ -56,11 +56,18 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <form
   class="settings"
   id={formId}
   aria-label="Settings"
   novalidate
+  onkeydown={(e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onclose();
+  }}
   onsubmit={(e) => {
     e.preventDefault();
     done();
@@ -152,12 +159,20 @@
     max-width: 36rem;
   }
   .row {
-    display: grid;
-    grid-template-columns: minmax(10rem, 16rem) minmax(8rem, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-4);
+    gap: var(--space-2) var(--space-4);
+  }
+  .row > label {
+    flex: 1 1 10rem;
+    max-width: 16rem;
+  }
+  .row > :is(input, select) {
+    flex: 1 1 8rem;
   }
   fieldset {
+    min-width: 0;
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2) var(--space-5);
@@ -196,7 +211,7 @@
     border-color: var(--down);
   }
   .problem {
-    grid-column: 2;
+    flex: 1 1 100%;
     color: var(--text);
   }
   input[type='checkbox'] {
@@ -223,5 +238,20 @@
   button:focus-visible {
     outline-color: var(--text);
     outline-offset: 1px;
+  }
+  @media (pointer: coarse) {
+    input[type='number'],
+    input[type='text'],
+    select,
+    button {
+      height: 44px;
+    }
+    .check {
+      min-height: 44px;
+    }
+    input[type='checkbox'] {
+      width: 24px;
+      height: 24px;
+    }
   }
 </style>

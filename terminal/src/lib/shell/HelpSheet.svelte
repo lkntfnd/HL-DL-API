@@ -3,6 +3,7 @@
   import { KEYWORDS, type Keyword } from '../command/parse';
   import { PANEL_KINDS, panelDef } from '../panels/registry';
   import { workspaces } from '../state/workspaces.svelte';
+  import { modal } from './modal';
   import { ui } from './ui.svelte';
 
   let sheet = $state<HTMLElement>();
@@ -11,15 +12,16 @@
   onMount(() => {
     const opener = document.activeElement;
     closeButton?.focus();
-    return () => {
-      const current = document.activeElement;
-      if (current !== null && current !== document.body && !sheet?.contains(current)) return;
-      if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) {
-        opener.focus();
-      } else {
-        ui.focusPanel(workspaces.active.focused);
-      }
-    };
+    return () =>
+      queueMicrotask(() => {
+        const current = document.activeElement;
+        if (current !== null && current !== document.body && !sheet?.contains(current)) return;
+        if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body) {
+          opener.focus();
+        } else {
+          ui.focusPanel(workspaces.active.focused);
+        }
+      });
   });
 
   const keys: [string, string][] = [
@@ -63,7 +65,14 @@
   ];
 </script>
 
-<div class="sheet" role="dialog" aria-modal="false" aria-labelledby="help-title" bind:this={sheet}>
+<div
+  class="sheet"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="help-title"
+  bind:this={sheet}
+  {@attach modal}
+>
   <header>
     <h2 id="help-title">Keys and functions</h2>
     <button type="button" bind:this={closeButton} onclick={() => (ui.helpOpen = false)}>

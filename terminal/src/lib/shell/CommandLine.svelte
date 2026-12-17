@@ -31,6 +31,16 @@
   const expanded = $derived(completions.length > 0);
   const optionId = (i: number) => `cmd-option-${i}`;
 
+  let spoken = $state('');
+  $effect(() => {
+    const r = result;
+    const text = r ? (r.ok ? `Done: ${r.message}` : r.message) : '';
+    spoken = '';
+    if (text === '') return;
+    const timer = setTimeout(() => (spoken = text), 60);
+    return () => clearTimeout(timer);
+  });
+
   onMount(() => {
     ui.commandInput = input ?? null;
     return () => {
@@ -50,12 +60,14 @@
     if (!parsed.ok) {
       result = { ok: false, message: parsed.error };
       open = false;
+      input?.select();
       return;
     }
     result = runCommand(parsed.command);
     open = false;
     active = -1;
     if (result.ok) value = '';
+    else input?.select();
   }
 
   function enter() {
@@ -181,7 +193,7 @@
       {completions.length === 1 ? 'completion' : 'completions'}. Up and Down to choose.{/if}
   </p>
   <p id="command-result" class="visually-hidden" aria-live="polite">
-    {#if result}{result.ok ? `Done: ${result.message}` : result.message}{/if}
+    {spoken}
   </p>
   {#if result && !result.ok && !expanded}
     <p class="result" aria-hidden="true">{result.message}</p>

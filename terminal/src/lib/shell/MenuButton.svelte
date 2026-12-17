@@ -15,12 +15,17 @@
   let root = $state<HTMLElement>();
   let trigger = $state<HTMLButtonElement>();
   let menu = $state<HTMLElement>();
+  let flip = $state(false);
 
   const itemEls = () => [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
 
   async function show(last = false) {
     open = true;
+    flip = false;
     await tick();
+    if (menu && menu.getBoundingClientRect().right > document.documentElement.clientWidth) {
+      flip = true;
+    }
     const els = itemEls();
     (last ? els.at(-1) : els[0])?.focus();
   }
@@ -55,7 +60,7 @@
       hide(true);
       return;
     } else if (e.key === 'Tab') {
-      hide(false);
+      hide(true);
       return;
     }
     if (next === null) return;
@@ -87,6 +92,7 @@
   {#if open}
     <div
       class="menu"
+      class:flip
       role="menu"
       aria-label={label}
       tabindex="-1"
@@ -140,6 +146,10 @@
     background: var(--panel-raised);
     border: 1px solid var(--amber);
   }
+  .menu.flip {
+    right: 0;
+    left: auto;
+  }
   .menu button {
     display: flex;
     gap: var(--space-5);
@@ -163,6 +173,15 @@
     color: var(--on-amber);
     outline-color: var(--on-amber);
     outline-offset: -2px;
+  }
+  @media (pointer: coarse) {
+    .trigger {
+      min-width: 44px;
+      min-height: 44px;
+    }
+    .menu button {
+      min-height: 44px;
+    }
   }
   @media (forced-colors: active) {
     .menu button:focus-visible {

@@ -8,7 +8,7 @@ import type {
   Time,
 } from 'lightweight-charts';
 import type { components } from '../../api/schema';
-import { heatScale, type HeatScale } from '../_market/heat';
+import { HEAT_FLOOR_SHARE, heatScale, type HeatScale } from '../_market/heat';
 
 type Target = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
@@ -23,7 +23,9 @@ export function heatBands(levels: readonly components['schemas']['LiqLevel'][]):
   scale: HeatScale;
 } {
   const scale = heatScale(Math.max(0, ...levels.map((l) => l.long_usd + l.short_usd)));
+  const floor = scale.max * HEAT_FLOOR_SHARE;
   const bands = levels
+    .filter((l) => l.long_usd + l.short_usd >= floor)
     .map((l) => ({
       low: l.price_low,
       high: l.price_high,

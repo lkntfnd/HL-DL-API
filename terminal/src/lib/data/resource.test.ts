@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
 import { clock } from './clock.svelte';
-import { EVICT_AFTER_MS, ResourcePool } from './resource.svelte';
+import { ABORT_GRACE_MS, EVICT_AFTER_MS, ResourcePool } from './resource.svelte';
 
 interface Call {
   url: string;
@@ -91,8 +91,33 @@ describe('ResourcePool', () => {
     const again = pool.acquire('/api/prices', 1_000);
     expect(again.resource.data).toEqual({ v: 1 });
     again.release();
-    await vi.advanceTimersByTimeAsync(EVICT_AFTER_MS);
+    await vi.advanceTimersByTimeAsync(ABORT_GRACE_MS + EVICT_AFTER_MS);
     expect(pool.stats('/api/prices')).toBeNull();
+  });
+
+  it('keeps the in-flight request when the only subscriber remounts', async () => {
+    const { pool, calls } = setup();
+    const first = pool.acquire('/api/alerts/recent.json', 10_000);
+    await settle();
+    first.release();
+    const second = pool.acquire('/api/alerts/recent.json', 10_000);
+    await vi.advanceTimersByTimeAsync(ABORT_GRACE_MS);
+    expect(calls).toHaveLength(1);
+    calls[0]!.resolve({ items: [] });
+    await settle();
+    expect(second.resource.data).toEqual({ items: [] });
+  });
+
+  it('aborts the request once the grace period passes with no subscriber', async () => {
+    const { pool, calls } = setup();
+    const lease = pool.acquire('/api/alerts/recent.json', 10_000);
+    await settle();
+    lease.release();
+    await vi.advanceTimersByTimeAsync(ABORT_GRACE_MS);
+    expect(lease.resource.loading).toBe(false);
+    pool.acquire('/api/alerts/recent.json', 10_000);
+    await settle();
+    expect(calls).toHaveLength(2);
   });
 
   it('backs off exponentially on errors and honours Retry-After', async () => {

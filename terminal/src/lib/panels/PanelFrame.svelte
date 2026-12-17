@@ -445,4 +445,9 @@
   .retry:hover:focus-visible {
     outline-color: var(--on-amber);
   }
+  @media (pointer: coarse) {
+    .retry {
+      height: 44px;
+    }
+  }
 </style>

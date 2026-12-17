@@ -6,6 +6,9 @@
     var id = prefs && prefs.theme;
     if (typeof id === 'string' && /^[a-z]{1,24}$/.test(id)) {
       document.documentElement.setAttribute('data-theme', id);
+      var light = ['paper', 'daylight'].indexOf(id) !== -1;
+      var meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.setAttribute('content', light ? 'light' : 'dark');
     }
   } catch (e) {
     // Storage blocked or unreadable: the default theme applies.

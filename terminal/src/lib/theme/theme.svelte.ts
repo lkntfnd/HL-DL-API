@@ -1,5 +1,5 @@
 import { writePrefs } from '../state/prefs';
-import { DEFAULT_THEME, isThemeId } from './themes';
+import { applyScheme, DEFAULT_THEME, isThemeId } from './themes';
 
 export { THEMES, type ThemeDef } from './themes';
 
@@ -32,6 +32,7 @@ function apply(): void {
   // Without this every themed colour transition would run at once.
   el.toggleAttribute('data-theme-switching', true);
   el.dataset['theme'] = next;
+  applyScheme(next);
   theme.revision += 1;
   requestAnimationFrame(() =>
     requestAnimationFrame(() => el.toggleAttribute('data-theme-switching', false)),

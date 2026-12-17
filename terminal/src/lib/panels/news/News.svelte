@@ -169,6 +169,7 @@
                 target="_blank"
                 rel="noopener noreferrer"
                 data-id={item.id}
+                title={item.title}
                 tabindex={i === activeIndex ? 0 : -1}
                 aria-describedby={item.summary ? `${panel.id}-sum-${i}` : undefined}
                 onkeydown={(e) => onItemKey(e, i)}
@@ -177,7 +178,7 @@
                 {item.title}<span class="visually-hidden">, {item.source}, opens in a new tab</span>
               </a>
               {#if item.summary}
-                <p class="summary" id="{panel.id}-sum-{i}">{item.summary}</p>
+                <p class="summary" id="{panel.id}-sum-{i}" aria-hidden="true">{item.summary}</p>
               {/if}
             </li>
           {/each}

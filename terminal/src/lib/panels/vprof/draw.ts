@@ -9,7 +9,7 @@ const PAD_RIGHT = 40;
 const VA_STRIP = 3;
 const FONT_PX = 11;
 // Outside the value area, still at least 3:1 against the panel in every theme.
-const DIM_ALPHA = 0.7;
+const DIM_ALPHA = 0.75;
 const HATCH_PX = 4;
 
 export interface Geometry {

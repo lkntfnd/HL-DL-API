@@ -16,7 +16,7 @@
     proximityStep,
   } from '../_positions/distance';
   import { openWallet } from '../../command/open-wallet';
-  import { copyText } from '../_positions/clipboard';
+  import { COPY_BLOCKED_NOTICE, copyText } from '../_positions/clipboard';
   import SortHeader from '../_positions/SortHeader.svelte';
   import { ariaSort, nextSort, rowTarget } from '../_positions/table';
   import WalletCell from '../_positions/WalletCell.svelte';
@@ -186,7 +186,7 @@
   }
 
   async function copy(row: PosRow) {
-    notice = (await copyText(row.address)) ? 'ADDRESS COPIED' : 'COPY FAILED';
+    notice = (await copyText(row.address)) ? 'ADDRESS COPIED' : COPY_BLOCKED_NOTICE;
     setTimeout(() => (notice = ''), 1_500);
   }
 

@@ -54,7 +54,7 @@
         key and the hash to configure. The key is sent only to {origin} in the
         <code>X-API-Key</code> header.
       </p>
-      {#if notice && !changing}
+      {#if notice && !changing && !problem}
         <p class="notice" role="status">{notice}</p>
       {/if}
       <label for="api-key">API key</label>
@@ -151,7 +151,7 @@
     color: var(--amber);
   }
   #api-key:focus-visible {
-    outline: 1px solid var(--amber);
+    outline: 2px solid var(--amber);
     border-color: var(--amber);
   }
   #api-key[aria-invalid='true'] {

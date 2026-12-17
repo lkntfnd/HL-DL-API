@@ -11,7 +11,7 @@
   import PanelFrame from '../PanelFrame.svelte';
   import type { FeedRow } from '../_positions/feed.svelte';
   import { openWallet } from '../../command/open-wallet';
-  import { copyText } from '../_positions/clipboard';
+  import { COPY_BLOCKED_NOTICE, copyText } from '../_positions/clipboard';
   import { rowTarget } from '../_positions/table';
   import WalletCell from '../_positions/WalletCell.svelte';
   import '../_positions/table.css';
@@ -142,7 +142,7 @@
   }
 
   async function copy(row: Row) {
-    notice = (await copyText(row.event.address)) ? 'ADDRESS COPIED' : 'COPY FAILED';
+    notice = (await copyText(row.event.address)) ? 'ADDRESS COPIED' : COPY_BLOCKED_NOTICE;
     setTimeout(() => (notice = ''), 1_500);
   }
 

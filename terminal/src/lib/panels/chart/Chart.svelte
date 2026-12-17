@@ -16,7 +16,7 @@
   import { bandAt, buildLadder, describeBand, levelsQuery, type Band } from '../_market/bands';
   import BucketReadout from '../_market/BucketReadout.svelte';
   import { CURSOR_KEYS } from '../_market/cursor';
-  import { bandAlpha, HEAT_STEPS } from '../_market/heat';
+  import { bandAlpha, HEAT_FLOOR_SHARE, HEAT_STEPS } from '../_market/heat';
   import { EMPTY_BAND, Notice } from '../_market/notice.svelte';
   import NoticeLine from '../_market/NoticeLine.svelte';
   import type { Palette } from '../_market/palette';
@@ -628,7 +628,8 @@
                 {/each}
               </span>
               <span class="note">
-                {usd(overlay.scale.floor)} to {usd(overlay.scale.max)} per band, longs below, shorts above
+                {usd(overlay.scale.max * HEAT_FLOOR_SHARE)} to {usd(overlay.scale.max)} per band, longs
+                below, shorts above
               </span>
             </span>
           {/if}
@@ -658,7 +659,7 @@
             {@attach mount}
           ></div>
           <NoticeLine {notice} />
-          {#if (hoverBand || hoverBucket) && !pop}
+          {#if (hoverBand || hoverBucket) && !pop && !notice.text}
             <div class="hover" aria-hidden="true">
               {#if hoverBand}
                 <div class="line" {@attach fit}>

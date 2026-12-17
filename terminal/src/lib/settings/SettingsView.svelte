@@ -315,6 +315,17 @@
       outline-offset: -2px;
     }
   }
+  @media (pointer: coarse) {
+    .bar,
+    .bar button {
+      min-height: 44px;
+    }
+    nav a {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+    }
+  }
   @media (max-width: 899px) {
     .layout {
       grid-template-columns: minmax(0, 1fr);

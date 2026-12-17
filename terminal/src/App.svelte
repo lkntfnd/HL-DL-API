@@ -51,7 +51,10 @@
       if (!readPrefs().onboarded) ui.onboardingOpen = true;
     }
     if (leaving && !ui.onboardingOpen) {
-      void tick().then(() => ui.focusPanel(workspaces.active.focused));
+      void tick().then(() => {
+        ui.focusCommand();
+        if (document.activeElement === document.body) ui.focusPanel(workspaces.active.focused);
+      });
     }
   });
 
@@ -116,7 +119,7 @@
     if (e.defaultPrevented || gated) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      ui.focusCommand();
+      ui.focusCommand(true);
       return;
     }
     if (e.key === 'Escape' && ui.helpOpen) {

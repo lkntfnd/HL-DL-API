@@ -45,8 +45,9 @@ class Ui {
     return width >= height * 1.2 ? 'row' : 'col';
   }
 
-  focusCommand(): void {
+  focusCommand(selectText = false): void {
     this.commandInput?.focus();
+    if (selectText) this.commandInput?.select();
   }
 
   /** Focuses a panel body, or the add-panel search of an empty workspace. */
