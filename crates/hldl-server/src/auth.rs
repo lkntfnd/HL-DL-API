@@ -8,7 +8,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use rand::{TryRngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -132,9 +132,9 @@ pub fn parse_hash_hex(s: &str) -> Option<[u8; 32]> {
 }
 
 /// A new random key: `hldl_` followed by 64 hex characters (32 bytes from the OS RNG).
-pub fn generate_key() -> Result<String, rand::rand_core::OsError> {
+pub fn generate_key() -> Result<String, rand::rngs::SysError> {
     let mut bytes = [0u8; 32];
-    OsRng.try_fill_bytes(&mut bytes)?;
+    SysRng.try_fill_bytes(&mut bytes)?;
     Ok(format!("{KEY_PREFIX}{}", hex::encode(bytes)))
 }
 

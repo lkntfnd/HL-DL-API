@@ -4,7 +4,7 @@ A self-hosted Hyperliquid data layer written in Rust, and a keyboard-driven web 
 
 [![CI](https://img.shields.io/github/actions/workflow/status/lkntfnd/HL-DL-API/ci.yml?branch=main&label=CI)](https://github.com/lkntfnd/HL-DL-API/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
-[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.87%2B-orange)](https://www.rust-lang.org)
 
 Whales can see your positions on Hyperliquid. With HL-DL-API you see theirs. The server finds large wallets in the public trade tape, tracks their open positions and shows which ones are closest to liquidation.
 
@@ -58,7 +58,7 @@ Sign in with an API key from your server. The key stays in the browser and is se
 
 ## Quick start
 
-Requirements: Rust 1.85 or newer.
+Requirements: Rust 1.87 or newer.
 
 Build the workspace:
 
