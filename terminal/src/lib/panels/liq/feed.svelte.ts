@@ -3,6 +3,7 @@ import { errorMessage } from '../frame';
 import { ApiError, get, isAbort } from '../../api/client';
 import type { components } from '../../api/schema';
 import { stream } from '../../api/stream.svelte';
+import { BackfillGate } from '../_feeds/backfill-gate';
 
 export type Liquidation = components['schemas']['Liquidation'];
 
@@ -15,6 +16,7 @@ export interface TapeRow {
 
 export const FEED_CAPACITY = 1000;
 const BACKFILL_LIMIT = 500;
+const REFRESH_MS = 60_000;
 
 function keyOf(l: Liquidation): string {
   return `${l.exchange}|${l.coin}|${l.time}|${l.side}|${l.px}|${l.sz}`;
@@ -51,14 +53,22 @@ class LiquidationFeed {
 
   #start(): void {
     const offEvent = stream.on('liquidation', (liq) => this.#enqueue(liq));
+    const gate = new BackfillGate(['liquidations']);
     const offStatus = $effect.root(() => {
       $effect(() => {
-        if (stream.status.phase === 'open') untrack(() => void this.#backfill());
+        const s = stream.status;
+        untrack(() => {
+          if (gate.shouldBackfill(s)) void this.#backfill();
+        });
       });
     });
+    const timer = setInterval(() => {
+      if (stream.status.phase === 'open') void this.#backfill();
+    }, REFRESH_MS);
     this.#stop = () => {
       offEvent();
       offStatus();
+      clearInterval(timer);
     };
   }
 

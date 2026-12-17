@@ -7,7 +7,7 @@ import {
   type StreamEventName,
 } from '../../api/stream.svelte';
 import { errorMessage } from '../frame';
-import { BackfillGate } from './backfill-gate';
+import { BackfillGate } from '../_feeds/backfill-gate';
 import { learnIdentities, NO_IDENTITY, type Identity } from './wallet';
 
 export interface FeedRow<E> {
