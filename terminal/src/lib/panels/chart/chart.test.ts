@@ -202,14 +202,14 @@ describe('liquidation heat bands', () => {
       level(100, 0, 0),
       level(110, 60_000, 40_000),
       level(120, 0, 500),
-      level(130, 24_999, 0),
-      level(140, 15_000, 10_000),
+      level(130, 99_999, 0),
+      level(140, 60_000, 40_000),
     ]);
     expect(scale.max).toBe(1_000_000);
     expect(bands).toEqual([
       { low: 90, high: 100, step: 6 },
       { low: 110, high: 120, step: 4 },
-      { low: 140, high: 150, step: 3 },
+      { low: 140, high: 150, step: 4 },
     ]);
   });
 });
