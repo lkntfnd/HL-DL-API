@@ -12,6 +12,7 @@ use crate::{
     deliver::{Outgoing, send_once},
     engine::FiredAlert,
     format::{Message, clean},
+    price::{PriceAlert, check_price_alerts},
     secret::Secret,
 };
 
@@ -22,8 +23,8 @@ pub const MAX_UI_RULES: usize = 6;
 pub const MAX_UI_COINS: usize = 50;
 /// A terminal `funding` rule fires at |hourly funding| of 0.05 % or more.
 pub const UI_FUNDING_MIN_ABS_HOURLY: f64 = 0.0005;
-/// Largest `notify.json` read.
-pub const MAX_STORE_BYTES: u64 = 64 * 1024;
+/// Largest `notify.json` read; room for 200 price alerts with full notes.
+pub const MAX_STORE_BYTES: u64 = 256 * 1024;
 
 const TELEGRAM_API: &str = "https://api.telegram.org";
 const DISCORD_HOSTS: [&str; 2] = ["https://discord.com", "https://discordapp.com"];
@@ -284,6 +285,8 @@ pub struct UiSettings {
     pub telegram: Option<UiTelegram>,
     pub discord: Option<UiDiscord>,
     pub rules: Vec<UiRule>,
+    /// Newest first.
+    pub price_alerts: Vec<PriceAlert>,
 }
 
 /// `notify.json` could not be used. The text names fields and positions, never values.
@@ -307,6 +310,8 @@ struct Stored {
     discord: Option<StoredDiscord>,
     #[serde(default)]
     rules: Vec<UiRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    price_alerts: Vec<PriceAlert>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -375,10 +380,12 @@ impl UiSettings {
             }
         };
         check_rules(&s.rules).map_err(StoreError::Field)?;
+        check_price_alerts(&s.price_alerts).map_err(StoreError::Field)?;
         Ok(Self {
             telegram,
             discord,
             rules: s.rules,
+            price_alerts: s.price_alerts,
         })
     }
 
@@ -397,6 +404,7 @@ impl UiSettings {
                 mention_user_id: d.mention_user_id.clone(),
             }),
             rules: self.rules.clone(),
+            price_alerts: self.price_alerts.clone(),
         };
         let mut out = serde_json::to_vec_pretty(&stored).unwrap_or_default();
         out.push(b'\n');
@@ -904,6 +912,7 @@ mod tests {
                 },
                 rule(UiRuleKind::Funding),
             ],
+            price_alerts: Vec::new(),
         }
     }
 
@@ -1107,6 +1116,76 @@ mod tests {
         assert!(e.starts_with("not valid notify settings JSON"), "{e}");
         let dbg = format!("{s:?}");
         assert!(!dbg.contains(TOKEN) && !dbg.contains("abcdefghij"), "{dbg}");
+    }
+
+    #[test]
+    fn price_alerts_round_trip_with_triggered_fields() {
+        use crate::price::{Direction, PriceAlertState, tests::alert};
+        let mut s = settings();
+        let armed = PriceAlert {
+            note: Some("breakout".to_owned()),
+            channels: vec![UiChannel::Discord],
+            ..alert("0123456789abcdef", "BTC", 45_000.0, Direction::Above)
+        };
+        let fired = PriceAlert {
+            state: PriceAlertState::Triggered,
+            triggered_ms: Some(1_700_000_000_123),
+            triggered_px: Some(42_999.5),
+            channels: vec![],
+            ..alert("fedcba9876543210", "xyz:TSLA", 43_000.0, Direction::Below)
+        };
+        s.price_alerts = vec![armed, fired];
+        let bytes = s.to_json();
+        assert_eq!(UiSettings::from_json(&bytes).unwrap(), s);
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["price_alerts"][1]["state"], "triggered");
+        assert_eq!(v["price_alerts"][1]["triggered_ms"], 1_700_000_000_123_i64);
+        assert_eq!(v["price_alerts"][1]["triggered_px"], 42_999.5);
+        assert_eq!(
+            v["price_alerts"][0]["triggered_px"],
+            serde_json::Value::Null
+        );
+        assert_eq!(v["price_alerts"][0]["direction"], "above");
+        assert_eq!(v["version"], 1);
+
+        let none = settings().to_json();
+        assert!(
+            !String::from_utf8(none).unwrap().contains("price_alerts"),
+            "files without price alerts keep their shape"
+        );
+        let bad = String::from_utf8(bytes)
+            .unwrap()
+            .replace("fedcba9876543210", "FEDCBA9876543210");
+        let e = UiSettings::from_json(bad.as_bytes()).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "price_alerts[1].id: must be 16 lowercase hex characters"
+        );
+    }
+
+    #[test]
+    fn two_hundred_full_price_alerts_fit_the_store_limit() {
+        use crate::price::{Direction, MAX_PRICE_ALERTS, PriceAlertState, tests::alert};
+        let mut s = settings();
+        s.price_alerts = (0..MAX_PRICE_ALERTS)
+            .map(|i| PriceAlert {
+                note: Some("\u{1F680}".repeat(80)),
+                state: PriceAlertState::Triggered,
+                triggered_ms: Some(1_700_000_000_123),
+                triggered_px: Some(123_456.789_012),
+                created_ms: 1_700_000_000_000,
+                armed_ms: 1_700_000_000_000,
+                ..alert(
+                    &format!("{i:016x}"),
+                    "abcdefghijklmnopqrst:ABCDEFGHIJKLMNOPQRST",
+                    123_456.789_012,
+                    Direction::Above,
+                )
+            })
+            .collect();
+        let bytes = s.to_json();
+        assert!((bytes.len() as u64) < MAX_STORE_BYTES, "{}", bytes.len());
+        assert_eq!(UiSettings::from_json(&bytes).unwrap(), s);
     }
 
     #[test]

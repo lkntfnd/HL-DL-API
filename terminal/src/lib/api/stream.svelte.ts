@@ -2,6 +2,7 @@ import { ApiError, authHeaders, buildUrl, errorFromResponse, notifyUnauthorized 
 import type { components, operations } from './schema';
 import { SseParser } from './sse';
 import { backoffDelay, RateMeter } from './backoff';
+import type { PriceAlert } from './price-alerts';
 
 type S = components['schemas'];
 
@@ -19,6 +20,8 @@ export interface StreamEventMap {
   mids: { time: number; mids: Record<string, number> };
   news: S['NewsItem'];
   x_post: S['XPost'];
+  price_alert: { alert: PriceAlert; px: number; time: number };
+  price_alerts_changed: { time: number };
   lagged: { skipped: number };
 }
 
@@ -34,6 +37,8 @@ export const TOPIC_OF_EVENT: { readonly [E in StreamEventName]: Topic | null } =
   mids: 'mids',
   news: 'news',
   x_post: 'x',
+  price_alert: 'price_alerts',
+  price_alerts_changed: 'price_alerts',
   lagged: null,
 };
 
@@ -52,6 +57,18 @@ const SILENCE_LIMIT_MS = 45_000;
 /** One id per tab: the server lets a tab's new stream take over its old one's slot at once. */
 const CLIENT_ID = crypto.randomUUID().replaceAll('-', '');
 
+/** The topics an `invalid_topic` error lists as known ("...subset of: a, b"), or null. */
+export function knownTopics(message: string): Set<string> | null {
+  const at = message.indexOf('subset of:');
+  if (at < 0) return null;
+  const names = message
+    .slice(at + 'subset of:'.length)
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name !== '');
+  return names.length === 0 ? null : new Set(names);
+}
+
 export class StreamHub {
   status = $state.raw<StreamStatus>({ phase: 'idle' });
   eventsPerSecond = $state(0);
@@ -67,6 +84,8 @@ export class StreamHub {
   #rateTimer: ReturnType<typeof setInterval> | null = null;
   #meter = new RateMeter(5);
   #attempt = 0;
+  /** Topics an older server refused; left out until the stream is enabled again. */
+  #unsupported = new Set<Topic>();
 
   on<E extends StreamEventName>(event: E, handler: Handler<E>): () => void {
     let set = this.#handlers.get(event);
@@ -83,6 +102,7 @@ export class StreamHub {
   setEnabled(enabled: boolean): void {
     this.#enabled = enabled;
     this.#attempt = 0;
+    this.#unsupported.clear();
     this.#teardown();
     this.status = { phase: 'idle' };
     if (enabled) this.#scheduleReconcile();
@@ -92,7 +112,7 @@ export class StreamHub {
     const topics = new Set<Topic>();
     for (const event of this.#handlers.keys()) {
       const topic = TOPIC_OF_EVENT[event];
-      if (topic) topics.add(topic);
+      if (topic && !this.#unsupported.has(topic)) topics.add(topic);
     }
     return [...topics].sort();
   }
@@ -144,6 +164,7 @@ export class StreamHub {
       reason: 'The stream ended.',
       retryAfterMs: null,
     };
+    let dropped = false;
     try {
       resetSilence();
       const response = await fetch(
@@ -161,6 +182,7 @@ export class StreamHub {
           this.#unauthorized(error);
           return;
         }
+        if (error.code === 'invalid_topic') dropped = this.#dropUnknown(topics, error.message);
         failure = { reason: error.message, retryAfterMs: error.retryAfterMs };
       } else {
         this.status = { phase: 'open', since: Date.now(), topics };
@@ -180,7 +202,23 @@ export class StreamHub {
     }
     if (this.#controller !== controller) return;
     this.#controller = null;
+    if (dropped) {
+      const next = this.topics();
+      if (next.length === 0) this.status = { phase: 'idle' };
+      else void this.#connect(next);
+      return;
+    }
     this.#retry(failure.reason, failure.retryAfterMs);
+  }
+
+  #dropUnknown(topics: readonly Topic[], message: string): boolean {
+    const known = knownTopics(message);
+    if (known === null) return false;
+    const unknown = topics.filter((topic) => !known.has(topic));
+    for (const topic of unknown) this.#unsupported.add(topic);
+    if (unknown.length > 0)
+      console.warn(`the server does not know the topics ${unknown.join(', ')}`);
+    return unknown.length > 0;
   }
 
   async #read(

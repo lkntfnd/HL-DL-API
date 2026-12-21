@@ -1,7 +1,7 @@
 //! Event and periodic loops, cooldowns, the recent-alert ring, counters and per-channel queues.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -20,6 +20,8 @@ use tokio::{
 use crate::{
     config::{AlertsConfig, ChannelConfig, ChannelKind, Filters, Rule, RuleKind},
     deliver::{Counters, Outgoing, RetryPolicy, http_client, run_channel, shutdown_signal},
+    format::Message,
+    price::{PRICE_INTERVAL, PRICE_RULE, PriceAlert, PriceAlertState, PriceFire},
     rules::{Candidate, eval_event, eval_periodic},
 };
 
@@ -186,6 +188,20 @@ impl Active {
     }
 }
 
+/// One arming of one alert: a re-arm moves `armed_ms`, so it is a new key.
+type Generation = (String, Millis);
+
+fn generation(a: &PriceAlert) -> Generation {
+    (a.id.clone(), a.armed_ms)
+}
+
+#[derive(Debug, Default)]
+struct PriceBook {
+    armed: Vec<PriceAlert>,
+    /// Fired here but maybe not yet saved as triggered; never armed again.
+    fired: HashSet<Generation>,
+}
+
 /// What a reconfigure needs to start workers for new channels.
 #[derive(Debug)]
 struct Spawner {
@@ -220,6 +236,10 @@ pub(crate) struct Engine {
     events: AtomicU64,
     periodic_runs: AtomicU64,
     handles: Mutex<Vec<JoinHandle<()>>>,
+    prices: Mutex<PriceBook>,
+    /// Dropped when the price loop stops, which ends the receiver after the last fire.
+    price_tx: Mutex<Option<mpsc::UnboundedSender<PriceFire>>>,
+    price_rx: Mutex<Option<mpsc::UnboundedReceiver<PriceFire>>>,
 }
 
 fn load(c: &AtomicU64) -> u64 {
@@ -234,6 +254,7 @@ impl Engine {
     /// One new channel per entry of `cfg.channels`, same order.
     pub(crate) fn new(cfg: &AlertsConfig) -> (Self, Vec<NewChannel>) {
         let (active, fresh) = Active::build(cfg, &[]);
+        let (price_tx, price_rx) = mpsc::unbounded_channel();
         let engine = Self {
             active: RwLock::new(Arc::new(active)),
             spawner: None,
@@ -246,6 +267,9 @@ impl Engine {
             events: AtomicU64::new(0),
             periodic_runs: AtomicU64::new(0),
             handles: Mutex::new(Vec::new()),
+            prices: Mutex::new(PriceBook::default()),
+            price_tx: Mutex::new(Some(price_tx)),
+            price_rx: Mutex::new(Some(price_rx)),
         };
         (engine, fresh)
     }
@@ -332,6 +356,113 @@ impl Engine {
                         tracing::warn!(channel = %ch.cfg.name, rule = %out.alert.rule, "alert queue full or closed; alert dropped");
                     }
                 }
+            }
+        }
+    }
+
+    /// Arms the armed alerts of `list`, except generations that already fired.
+    pub(crate) fn set_price_alerts(&self, list: &[PriceAlert]) {
+        let mut book = self.prices.lock();
+        let live: HashSet<Generation> = list
+            .iter()
+            .filter(|a| a.is_armed())
+            .map(generation)
+            .collect();
+        book.fired.retain(|g| live.contains(g));
+        let armed = list
+            .iter()
+            .filter(|a| a.is_armed() && !book.fired.contains(&generation(a)))
+            .cloned()
+            .collect();
+        book.armed = armed;
+    }
+
+    fn has_price_alerts(&self) -> bool {
+        !self.prices.lock().armed.is_empty()
+    }
+
+    /// Fires every armed alert whose level the mid reached; each generation fires once.
+    pub(crate) fn run_prices(&self, store: &Store, now: Millis) {
+        let due: Vec<(PriceAlert, f64)> = {
+            let mut book = self.prices.lock();
+            if book.armed.is_empty() {
+                return;
+            }
+            let mut due = Vec::new();
+            {
+                let mids = store.mids.read();
+                book.armed.retain(|a| {
+                    let mid = mids
+                        .get(a.coin.as_str())
+                        .copied()
+                        .filter(|m| m.is_finite() && *m > 0.0);
+                    match mid {
+                        Some(px) if a.direction.reached(a.price, px) => {
+                            due.push((a.clone(), px));
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+            }
+            for (a, _) in &due {
+                book.fired.insert(generation(a));
+            }
+            due
+        };
+        if due.is_empty() {
+            return;
+        }
+        let active = self.snapshot();
+        for (mut a, px) in due {
+            let message = Message {
+                title: a.text(px),
+                lines: Vec::new(),
+            };
+            a.state = PriceAlertState::Triggered;
+            a.triggered_ms = Some(now);
+            a.triggered_px = Some(px);
+            tracing::debug!(coin = %a.coin, "price alert fired");
+            let targets: Vec<&Arc<ChannelHandle>> = a
+                .channels
+                .iter()
+                .filter_map(|c| {
+                    active
+                        .channels
+                        .iter()
+                        .find(|h| h.cfg.name == c.channel_name())
+                })
+                .collect();
+            if !targets.is_empty() {
+                let out = Arc::new(Outgoing::new(
+                    FiredAlert {
+                        id: self.next_id.fetch_add(1, Ordering::Relaxed),
+                        rule: PRICE_RULE.to_owned(),
+                        kind: RuleKind::PriceAlert,
+                        time: now,
+                        subject: a.coin.clone(),
+                        text: message.plain(),
+                        data: serde_json::Value::Null,
+                        channels: targets.iter().map(|h| h.cfg.name.clone()).collect(),
+                    },
+                    message,
+                ));
+                for ch in targets {
+                    match ch.tx.try_send(Arc::clone(&out)) {
+                        Ok(()) => add(&ch.counters.enqueued, 1),
+                        Err(_) => {
+                            add(&ch.counters.dropped, 1);
+                            tracing::warn!(channel = %ch.cfg.name, "alert queue full or closed; price alert dropped");
+                        }
+                    }
+                }
+            }
+            if let Some(tx) = self.price_tx.lock().as_ref() {
+                let _ = tx.send(PriceFire {
+                    alert: a,
+                    px,
+                    time: now,
+                });
             }
         }
     }
@@ -449,11 +580,25 @@ impl Alerts {
     pub fn stats(&self) -> AlertStats {
         self.engine.stats()
     }
+
+    /// Replaces the price alerts the engine watches. A generation that already fired is never
+    /// armed again, even while its `triggered` state is not yet saved.
+    pub fn set_price_alerts(&self, list: &[PriceAlert]) {
+        self.engine.set_price_alerts(list);
+    }
+
+    /// Every fired price alert, in order; it ends once the price loop stopped on shutdown and
+    /// every fire was read. The first call on any clone takes it.
+    #[must_use]
+    pub fn take_price_fires(&self) -> Option<mpsc::UnboundedReceiver<PriceFire>> {
+        self.engine.price_rx.lock().take()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Timing {
     pub periodic: Duration,
+    pub price: Duration,
     pub retry: RetryPolicy,
 }
 
@@ -461,6 +606,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             periodic: PERIODIC_INTERVAL,
+            price: PRICE_INTERVAL,
             retry: RetryPolicy::default(),
         }
     }
@@ -506,6 +652,12 @@ pub(crate) fn spawn_with(
         Arc::clone(&engine),
         Arc::clone(&store),
         timing.periodic,
+        shutdown.clone(),
+    )));
+    handles.push(tokio::spawn(price_loop(
+        Arc::clone(&engine),
+        Arc::clone(&store),
+        timing.price,
         shutdown,
     )));
     {
@@ -566,6 +718,27 @@ async fn periodic_loop(
             tracing::error!(error = %err, "alerts: periodic evaluation panicked");
         }
     }
+}
+
+async fn price_loop(
+    engine: Arc<Engine>,
+    store: Arc<Store>,
+    period: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut tick = tokio::time::interval(period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown_signal(&mut shutdown) => break,
+            _ = tick.tick() => {}
+        }
+        if engine.has_price_alerts() {
+            engine.run_prices(&store, now_ms());
+        }
+    }
+    engine.price_tx.lock().take();
 }
 
 #[cfg(test)]
@@ -747,6 +920,7 @@ mod tests {
     fn fast_timing() -> Timing {
         Timing {
             periodic: Duration::from_millis(50),
+            price: Duration::from_millis(20),
             retry: RetryPolicy {
                 attempts: 2,
                 base: Duration::from_millis(5),
@@ -787,8 +961,8 @@ mod tests {
         let handles = alerts.clone().handles();
         assert_eq!(
             handles.len(),
-            3,
-            "one channel worker, the event loop and the periodic loop"
+            4,
+            "one channel worker, the event, periodic and price loops"
         );
         assert!(alerts.clone().handles().is_empty(), "taken once");
         tx.send(true).unwrap();
@@ -865,8 +1039,8 @@ mod tests {
         let handles = alerts.clone().handles();
         assert_eq!(
             handles.len(),
-            5,
-            "three channel workers, the event loop and the periodic loop"
+            6,
+            "three channel workers, the event, periodic and price loops"
         );
         drop(tx);
         for h in handles {
@@ -926,6 +1100,7 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let timing = Timing {
             periodic: Duration::from_secs(60),
+            price: Duration::from_secs(1),
             retry: RetryPolicy {
                 attempts: 2,
                 base: Duration::from_secs(30),
@@ -948,5 +1123,163 @@ mod tests {
         assert_eq!(st.enqueued, 4);
         assert_eq!(st.dropped, 4, "in-flight one plus three queued");
         assert_eq!(st.delivered + st.failed, 0);
+    }
+
+    fn btc_eth() -> (PriceAlert, PriceAlert) {
+        use crate::price::{Direction, tests::alert};
+        (
+            alert("0123456789abcdef", "BTC", 45_000.0, Direction::Above),
+            alert("1111111111111111", "ETH", 3_000.0, Direction::Below),
+        )
+    }
+
+    #[test]
+    fn price_alert_fires_once_at_the_level_and_never_on_the_wrong_side() {
+        use hldl_core::Coin;
+        let (e, _rx) = Engine::new(&AlertsConfig::default());
+        let mut fires = e.price_rx.lock().take().unwrap();
+        let s = store();
+        let (btc, eth) = btc_eth();
+        e.set_price_alerts(&[btc.clone(), eth.clone()]);
+        s.set_mids([(Coin::from("BTC"), 44_999.5), (Coin::from("ETH"), 3_000.5)]);
+        e.run_prices(&s, 10);
+        assert!(fires.try_recv().is_err(), "neither level reached");
+
+        s.set_mids([(Coin::from("BTC"), 45_000.0), (Coin::from("ETH"), 3_500.0)]);
+        e.run_prices(&s, 20);
+        let f = fires.try_recv().unwrap();
+        assert_eq!(
+            (f.alert.id.as_str(), f.px, f.time),
+            ("0123456789abcdef", 45_000.0, 20)
+        );
+        assert_eq!(f.alert.state, PriceAlertState::Triggered);
+        assert_eq!(
+            (f.alert.triggered_ms, f.alert.triggered_px),
+            (Some(20), Some(45_000.0))
+        );
+        assert!(fires.try_recv().is_err(), "ETH moved away from its level");
+
+        s.set_mids([(Coin::from("BTC"), 46_000.0)]);
+        e.run_prices(&s, 30);
+        e.set_price_alerts(&[btc.clone(), eth.clone()]);
+        e.run_prices(&s, 40);
+        assert!(
+            fires.try_recv().is_err(),
+            "an unsaved fire is not armed again"
+        );
+        assert_eq!(
+            e.stats().fired,
+            0,
+            "price alerts stay out of the rule counters"
+        );
+        assert!(e.recent(10).is_empty());
+
+        let mut again = btc;
+        again.arm(Some(46_000.0), 50).unwrap();
+        assert_eq!(again.direction, crate::price::Direction::Below);
+        e.set_price_alerts(&[again, eth]);
+        e.run_prices(&s, 60);
+        assert!(
+            fires.try_recv().is_err(),
+            "re-armed below; the mid is above"
+        );
+        s.set_mids([(Coin::from("BTC"), 44_000.0), (Coin::from("ETH"), 3_000.0)]);
+        e.run_prices(&s, 70);
+        let ids: Vec<String> = std::iter::from_fn(|| fires.try_recv().ok())
+            .map(|f| f.alert.id)
+            .collect();
+        assert_eq!(ids, ["0123456789abcdef", "1111111111111111"]);
+    }
+
+    #[test]
+    fn price_alerts_ignore_mids_that_are_not_finite_or_not_above_zero() {
+        use hldl_core::Coin;
+        let (e, _rx) = Engine::new(&AlertsConfig::default());
+        let mut fires = e.price_rx.lock().take().unwrap();
+        let s = store();
+        let (btc, eth) = btc_eth();
+        e.set_price_alerts(&[btc, eth]);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            s.set_mids([(Coin::from("BTC"), bad), (Coin::from("ETH"), bad)]);
+            e.run_prices(&s, 10);
+            assert!(fires.try_recv().is_err(), "mid {bad}");
+        }
+        s.set_mids([(Coin::from("ETH"), 2_999.5)]);
+        e.run_prices(&s, 20);
+        let f = fires.try_recv().unwrap();
+        assert_eq!((f.alert.id.as_str(), f.px), ("1111111111111111", 2_999.5));
+        assert_eq!(f.alert.state, PriceAlertState::Triggered);
+    }
+
+    #[tokio::test]
+    async fn price_fires_end_after_the_last_fire_once_the_price_loop_stops() {
+        use hldl_core::Coin;
+        let s = Arc::new(store());
+        let (tx, rx) = watch::channel(false);
+        let alerts = spawn_with(Arc::clone(&s), &AlertsConfig::default(), rx, fast_timing());
+        let mut fires = alerts.take_price_fires().unwrap();
+        let (btc, _) = btc_eth();
+        alerts.set_price_alerts(&[btc]);
+        s.set_mids([(Coin::from("BTC"), 45_100.0)]);
+        wait_for(|| !alerts.engine.prices.lock().fired.is_empty()).await;
+        tx.send(true).unwrap();
+        for h in alerts.clone().handles() {
+            h.await.unwrap();
+        }
+        let f = tokio::time::timeout(Duration::from_secs(1), fires.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((f.alert.id.as_str(), f.px), ("0123456789abcdef", 45_100.0));
+        let end = tokio::time::timeout(Duration::from_secs(1), fires.recv())
+            .await
+            .unwrap();
+        assert!(end.is_none(), "the receiver ends after the last fire");
+    }
+
+    #[tokio::test]
+    async fn price_alert_reaches_configured_channels_only() {
+        use hldl_core::Coin;
+
+        use crate::{
+            secret::Secret,
+            ui::{Endpoints, UiChannel, UiDiscord, UiSettings, merge},
+        };
+        let (base, seen) = stub(vec![(204, vec![], String::new())]);
+        let ui = UiSettings {
+            discord: Some(UiDiscord {
+                webhook_url: Secret::new(
+                    "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_-0123456789",
+                ),
+                mention_user_id: None,
+            }),
+            ..UiSettings::default()
+        };
+        let cfg = merge(&AlertsConfig::default(), &ui, &Endpoints::with_base(&base));
+        let s = Arc::new(store());
+        let (tx, rx) = watch::channel(false);
+        let alerts = spawn_with(Arc::clone(&s), &cfg, rx, fast_timing());
+        let mut fires = alerts.take_price_fires().unwrap();
+        assert!(alerts.take_price_fires().is_none(), "taken once");
+        let (mut btc, _) = btc_eth();
+        btc.note = Some("breakout".to_owned());
+        assert_eq!(btc.channels, [UiChannel::Telegram, UiChannel::Discord]);
+        alerts.set_price_alerts(&[btc]);
+        s.set_mids([(Coin::from("BTC"), 45_012.5)]);
+        wait_for(|| alerts.stats().channels[0].delivered == 1).await;
+        let got = seen.lock().unwrap().clone();
+        assert_eq!(got.len(), 1, "Telegram is not configured, so it is skipped");
+        let body: serde_json::Value = serde_json::from_str(&got[0].body).unwrap();
+        assert_eq!(
+            body["content"],
+            "**BTC crossed above 45,000 (now 45,012.5) · breakout**\nrule: price-alert"
+        );
+        assert_eq!(body["allowed_mentions"], serde_json::json!({"parse": []}));
+        let f = fires.recv().await.unwrap();
+        assert_eq!(f.px, 45_012.5);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(fires.try_recv().is_err(), "fires once");
+        assert_eq!(alerts.stats().channels[0].enqueued, 1);
+        tx.send(true).unwrap();
     }
 }

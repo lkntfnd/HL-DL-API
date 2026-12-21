@@ -1,6 +1,9 @@
 import { panelDef } from '../panels/registry';
 import { ui } from '../shell/ui.svelte';
+import { explainPriceAlertError } from '../api/price-alerts';
 import { auth } from '../state/auth.svelte';
+import { directionMark, levelText } from '../state/price-alerts';
+import { priceAlerts } from '../state/price-alerts.svelte';
 import { exportWorkspaces, pickWorkspaceFile } from '../state/transfer';
 import { workspaces } from '../state/workspaces.svelte';
 import type { Command } from './parse';
@@ -14,6 +17,7 @@ const done = (message: string): RunResult => ({ ok: true, message });
 const refuse = (message: string): RunResult => ({ ok: false, message });
 
 const KEEPS_VIEW = new Set<Command['type']>([
+  'alert',
   'settings',
   'help',
   'key',
@@ -22,7 +26,7 @@ const KEEPS_VIEW = new Set<Command['type']>([
   'import',
 ]);
 
-export function runCommand(command: Command): RunResult {
+export function runCommand(command: Command): RunResult | Promise<RunResult> {
   const active = workspaces.active;
   const focused = active.focused === null ? undefined : active.panels[active.focused];
   if (!KEEPS_VIEW.has(command.type)) ui.closeSettings();
@@ -92,11 +96,27 @@ export function runCommand(command: Command): RunResult {
     case 'import':
       pickWorkspaceFile();
       return done('IMPORT: choose a file');
+    case 'alert':
+      return createAlert(command);
     case 'key':
       ui.keyPrompt = true;
       return done('KEY');
     case 'logout':
       auth.signOut('Signed out. The key was removed from this browser.');
       return done('LOGOUT');
+  }
+}
+
+async function createAlert(command: Extract<Command, { type: 'alert' }>): Promise<RunResult> {
+  try {
+    const alert = await priceAlerts.create({
+      coin: command.coin,
+      price: command.price,
+      ...(command.note === null ? {} : { note: command.note }),
+    });
+    const { word } = directionMark(alert.direction);
+    return done(`ALERT ${alert.coin} ${word} ${levelText(alert.price)}`);
+  } catch (error) {
+    return refuse(explainPriceAlertError(error));
   }
 }

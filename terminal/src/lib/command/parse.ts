@@ -21,6 +21,7 @@ export type Command =
   | { type: 'undo' }
   | { type: 'export'; all: boolean }
   | { type: 'import' }
+  | { type: 'alert'; coin: string; price: number; note: string | null }
   | { type: 'key' }
   | { type: 'logout' };
 
@@ -46,6 +47,7 @@ export const KEYWORDS = {
   UNDO: 'Reopen the workspace closed in the last 10 seconds',
   EXPORT: 'Download the workspace as JSON; EXPORT ALL for every workspace',
   IMPORT: 'Add workspaces from an exported JSON file',
+  ALERT: 'Price alert: <COIN> ALERT <price> [note], for example BTC ALERT 45000 breakout',
   KEY: 'Enter a different API key',
   LOGOUT: 'Forget the API key on this device',
 } as const;
@@ -127,6 +129,8 @@ function parseKeyword(word: Keyword, rest: string[]): ParseResult {
       return rest.length === 0
         ? fail('Name the workspace: RENAME <name>.')
         : ok({ type: 'rename', name: rest.join(' ') });
+    case 'ALERT':
+      return fail('Start with the coin: BTC ALERT 45000 [note].');
     case 'KEY':
       return noArgs({ type: 'key' });
     case 'LOGOUT':
@@ -179,6 +183,25 @@ function functionCommand(
   return ok({ type: 'function', kind, symbol });
 }
 
+const PRICE = /^(\d+\.?\d*|\.\d+)$/;
+const NOTE_MAX = 80;
+
+function parseAlert(token: string, rest: string[], ctx: ParseContext): ParseResult {
+  const coin = resolveCoin(token, ctx);
+  if (coin === null) return fail(`${token} is not a known coin. Type HELP for the list.`);
+  const [priceToken, ...words] = rest;
+  if (priceToken === undefined) return fail(`Give a price: ${coin} ALERT 45000 [note].`);
+  const price = PRICE.test(priceToken.replaceAll(',', ''))
+    ? Number(priceToken.replaceAll(',', ''))
+    : NaN;
+  if (!Number.isFinite(price) || price <= 0) {
+    return fail(`${priceToken} is not a price. Use a number above zero: ${coin} ALERT 45000.`);
+  }
+  const note = words.join(' ');
+  if (note.length > NOTE_MAX) return fail(`The note can be at most ${NOTE_MAX} characters.`);
+  return ok({ type: 'alert', coin, price, note: note === '' ? null : note });
+}
+
 export function parseCommand(input: string, ctx: ParseContext): ParseResult {
   const tokens = tokenize(input);
   const [first, second, ...rest] = tokens;
@@ -187,6 +210,7 @@ export function parseCommand(input: string, ctx: ParseContext): ParseResult {
   const listed = listedCoin(first, ctx);
   if (listed !== null && secondKind) return functionCommand(secondKind, listed, rest, ctx);
   const upper = first.toUpperCase();
+  if (second?.toUpperCase() === 'ALERT' && upper !== 'ALERT') return parseAlert(first, rest, ctx);
   if (Object.hasOwn(KEYWORDS, upper)) {
     return parseKeyword(upper as Keyword, tokens.slice(1));
   }

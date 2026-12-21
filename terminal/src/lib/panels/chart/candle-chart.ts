@@ -5,6 +5,7 @@ import {
   HistogramSeries,
   LineStyle,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type MouseEventParams,
@@ -39,12 +40,24 @@ export interface ChartClick {
   y: number;
 }
 
+export interface AlertLine {
+  price: number;
+  title: string;
+}
+
+export interface AlertRequest {
+  price: number;
+  x: number;
+  y: number;
+}
+
 export interface CandleChartEvents {
   onHover(candle: Candle | null): void;
   onPrice(price: number | null): void;
   onLast(candle: Candle | null): void;
   onSpacing(px: number): void;
   onClick(click: ChartClick): void;
+  onAlertAt(at: AlertRequest): void;
 }
 
 const heatFills = (p: Palette) => p.heat.map((c, i) => withAlpha(c, bandAlpha(i + 1)));
@@ -70,6 +83,9 @@ export class CandleChart {
   readonly #clearance: TickClearance;
   readonly #byTime = new Map<number, Candle>();
   readonly #events: CandleChartEvents;
+  #alertSpecs: readonly AlertLine[] = [];
+  #alertLines: IPriceLine[] = [];
+  #altDown = false;
   #last: Candle | undefined;
   #cursor: number | null = null;
   #cursorPrice: number | null = null;
@@ -106,6 +122,8 @@ export class CandleChart {
     this.#chart.subscribeCrosshairMove(this.#onCrosshair);
     this.#chart.subscribeClick(this.#onClick);
     el.addEventListener('pointermove', this.#onPointer);
+    el.addEventListener('pointerdown', this.#onPointerDown, true);
+    el.addEventListener('contextmenu', this.#onContext);
     this.#chart.timeScale().subscribeVisibleLogicalRangeChange(this.#onRange);
   }
 
@@ -118,6 +136,12 @@ export class CandleChart {
     this.#liqMap.setFills(heatFills(p));
     this.#profile.setColors(profileColors(p));
     this.#volume.setData([...this.#byTime.values()].map((c) => this.#volumeBar(c)));
+    this.#drawAlerts();
+  }
+
+  setAlertLines(lines: readonly AlertLine[]) {
+    this.#alertSpecs = lines;
+    this.#drawAlerts();
   }
 
   setCandles(candles: readonly Candle[], mid: number | null, now: number, intervalMs: number) {
@@ -237,6 +261,8 @@ export class CandleChart {
     this.#chart.unsubscribeCrosshairMove(this.#onCrosshair);
     this.#chart.unsubscribeClick(this.#onClick);
     this.#el.removeEventListener('pointermove', this.#onPointer);
+    this.#el.removeEventListener('pointerdown', this.#onPointerDown, true);
+    this.#el.removeEventListener('contextmenu', this.#onContext);
     this.#chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.#onRange);
     this.#chart.remove();
   }
@@ -255,6 +281,32 @@ export class CandleChart {
       wickDownColor: p.down,
       priceLineColor: p.amber,
     };
+  }
+
+  #drawAlerts() {
+    for (const line of this.#alertLines) this.#candles.removePriceLine(line);
+    const p = this.palette;
+    this.#alertLines = this.#alertSpecs.map((spec) =>
+      this.#candles.createPriceLine({
+        price: spec.price,
+        color: p.amber,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: spec.title,
+        axisLabelColor: p.amber,
+        axisLabelTextColor: p.onAmber,
+      }),
+    );
+  }
+
+  /** The price at a point of the plot, or null on the price axis, the time axis or outside it. */
+  #plotPrice(x: number, y: number): number | null {
+    const scale = this.#chart.timeScale();
+    if (x < 0 || y < 0 || x > scale.width() || y > this.#el.clientHeight - scale.height()) {
+      return null;
+    }
+    return this.#candles.coordinateToPrice(y);
   }
 
   #volumeBar(c: Candle) {
@@ -291,6 +343,20 @@ export class CandleChart {
     this.#events.onSpacing(spacing);
   };
 
+  readonly #onPointerDown = (e: PointerEvent) => {
+    this.#altDown = e.altKey;
+  };
+
+  readonly #onContext = (e: MouseEvent) => {
+    const box = this.#el.getBoundingClientRect();
+    const x = e.clientX - box.left;
+    const y = e.clientY - box.top;
+    const at = this.#plotPrice(x, y);
+    if (at === null || e.shiftKey) return;
+    e.preventDefault();
+    this.#events.onAlertAt({ price: at, x, y });
+  };
+
   readonly #onPointer = () => {
     this.#cursor = null;
     this.#cursorPrice = null;
@@ -310,6 +376,12 @@ export class CandleChart {
 
   readonly #onClick = (param: MouseEventParams<Time>) => {
     if (!param.point) return;
+    if (this.#altDown) {
+      this.#altDown = false;
+      const at = this.#plotPrice(param.point.x, param.point.y);
+      if (at !== null) this.#events.onAlertAt({ price: at, x: param.point.x, y: param.point.y });
+      return;
+    }
     this.#events.onClick({
       time: typeof param.time === 'number' ? param.time : null,
       price: this.#priceAt(param),

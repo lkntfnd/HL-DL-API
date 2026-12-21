@@ -55,7 +55,10 @@
     active = -1;
   }
 
-  function go() {
+  let pending = false;
+
+  async function go() {
+    if (pending) return;
     const parsed = parseCommand(value, { coins });
     if (!parsed.ok) {
       result = { ok: false, message: parsed.error };
@@ -63,10 +66,18 @@
       input?.select();
       return;
     }
-    result = runCommand(parsed.command);
+    const ran = runCommand(parsed.command);
     open = false;
     active = -1;
-    if (result.ok) value = '';
+    let outcome: RunResult;
+    if (ran instanceof Promise) {
+      pending = true;
+      outcome = await ran.finally(() => (pending = false));
+    } else {
+      outcome = ran;
+    }
+    result = outcome;
+    if (outcome.ok) value = '';
     else input?.select();
   }
 
@@ -83,7 +94,7 @@
       return;
     }
     value = action.run;
-    go();
+    void go();
   }
 
   function onkeydown(e: KeyboardEvent) {

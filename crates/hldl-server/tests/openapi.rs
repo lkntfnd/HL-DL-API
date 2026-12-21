@@ -144,9 +144,14 @@ fn every_operation_is_complete() {
         if !path.starts_with("/api/notify/") {
             assert_eq!(methods, ["get"], "{path}: only GET is served");
         }
+        let methods = methods.len() - usize::from(item.contains_key("parameters"));
+        assert!(methods > 0, "{path}: no operation");
         for (method, op) in item {
+            if method == "parameters" {
+                continue;
+            }
             assert!(
-                ["get", "post", "put", "delete"].contains(&method.as_str()),
+                ["get", "post", "put", "patch", "delete"].contains(&method.as_str()),
                 "{path}: unexpected method {method}"
             );
             let id = op["operationId"]
@@ -162,8 +167,10 @@ fn every_operation_is_complete() {
                 assert!(declared.contains(t), "{path}: undeclared tag {t}");
             }
             assert!(
-                op["responses"]["200"].is_object(),
-                "{path} {method}: responses.200 missing"
+                ["200", "201", "204"]
+                    .iter()
+                    .any(|code| op["responses"][code].is_object()),
+                "{path} {method}: no 200, 201 or 204 response"
             );
         }
     }
@@ -173,28 +180,32 @@ fn every_operation_is_complete() {
 fn path_templates_have_path_parameters() {
     let doc = spec();
     for (path, item) in doc["paths"].as_object().unwrap() {
-        let params = item["get"]["parameters"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let declared: BTreeSet<String> = params
-            .iter()
-            .filter_map(|p| {
-                let p = match p["$ref"].as_str() {
-                    Some(r) => resolve(&doc, r)?,
-                    None => p,
-                };
-                (p["in"] == "path").then(|| p["name"].as_str().unwrap().to_owned())
-            })
-            .collect();
+        let shared = item["parameters"].as_array().cloned().unwrap_or_default();
         let templated: BTreeSet<String> = path
             .split('/')
             .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}').map(str::to_owned))
             .collect();
-        assert_eq!(
-            declared, templated,
-            "{path}: path parameters differ from the template"
-        );
+        for (method, op) in item.as_object().unwrap() {
+            if method == "parameters" {
+                continue;
+            }
+            let own = op["parameters"].as_array().cloned().unwrap_or_default();
+            let declared: BTreeSet<String> = shared
+                .iter()
+                .chain(&own)
+                .filter_map(|p| {
+                    let p = match p["$ref"].as_str() {
+                        Some(r) => resolve(&doc, r)?,
+                        None => p,
+                    };
+                    (p["in"] == "path").then(|| p["name"].as_str().unwrap().to_owned())
+                })
+                .collect();
+            assert_eq!(
+                declared, templated,
+                "{path} {method}: path parameters differ from the template"
+            );
+        }
     }
 }
 

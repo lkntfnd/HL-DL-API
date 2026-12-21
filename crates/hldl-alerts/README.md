@@ -278,8 +278,8 @@ six rule templates, one per kind (`liquidation`, `whale_trade`,
 `position_change`, `near_liquidation`, `hlp_flip`, `funding`).
 
 - The server stores them in `$HLDL_DATA_DIR/notify.json` (schema version 1,
-  mode 0600). `UiSettings::from_json` validates every field and its errors
-  name the field, never the value.
+  mode 0600, at most 256 KiB). `UiSettings::from_json` validates every field
+  and its errors name the field, never the value.
 - `ui::merge` appends them to the TOML configuration: channels `ui-telegram`
   and `ui-discord`, rules `ui-<kind>`. The `ui-` prefix is reserved, so a TOML
   file that uses it fails to load. A rule whose channels are not configured is
@@ -301,6 +301,38 @@ six rule templates, one per kind (`liquidation`, `whale_trade`,
   cannot use `getUpdates`; that is reported, not fixed.
 - `ui::send_test` sends one message without retries and returns the HTTP
   status plus the provider's short description on failure.
+
+## Price alerts
+
+`hldl_alerts::price` holds one-shot price alerts that the terminal creates
+through `/api/notify/price_alerts` (see `docs/API.md`, "Price alerts").
+
+- `Direction::infer(price, mid)` gives `above` when the price is over the mid and
+  `below` when under; no mid or a price equal to it is an error. The server
+  calls it at create and re-arm time.
+- The engine compares the armed alerts with `Store.mids` every second. `above`
+  fires at mid >= price, `below` at mid <= price; a mid that is not finite or
+  not above 0 is ignored. A fire is sent to the
+  alert's channels that are set up (`ui-telegram`, `ui-discord`; others are
+  skipped) as one line, `BTC crossed above 45,000 (now 45,012.5) · note`, with
+  the footer `rule: price-alert`, through the same formatter and escaping as
+  rule messages. Fires do not count in `fired` and do not enter `recent`.
+- The engine marks a fired alert in memory at once and reports it on the
+  receiver from `Alerts::take_price_fires`; the receiver ends after the last
+  fire once the price loop stopped on shutdown. The server saves
+  `triggered_ms` and `triggered_px` in `notify.json`; a fire it cannot save
+  shows as triggered at once and is saved with the next write. `Alerts::set_price_alerts` never re-arms an
+  alert whose current arming (`id`, `armed_ms`) already fired, so a list read
+  before the save lands cannot fire it twice. Re-arming moves `armed_ms`
+  forward.
+- `notify.json` keeps the list under `price_alerts` (left out when empty; the
+  schema version stays 1). `UiSettings::from_json` checks at most 200 alerts,
+  16-hex ids, the coin syntax, a price above 0, a cleaned note of at most 80
+  characters and consistent triggered fields. The file limit is 256 KiB. A
+  build without price alerts cannot read a `notify.json` that has them; remove
+  `price_alerts` before downgrading.
+- Fired alerts carry the kind `price_alert`, which is not a rule kind: the
+  alerts file and the terminal's rule templates refuse it.
 
 ## Read-only views
 

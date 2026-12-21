@@ -44,9 +44,11 @@
     measure();
     const ro = parent ? new ResizeObserver(measure) : null;
     if (parent) ro?.observe(parent);
-    const first = box?.querySelector<HTMLElement>(
-      '.content :is(button:not([tabindex="-1"]), a[href], [tabindex="0"]), .close',
-    );
+    const first =
+      box?.querySelector<HTMLElement>('.content [data-autofocus]') ??
+      box?.querySelector<HTMLElement>(
+        '.content :is(button:not([tabindex="-1"]), a[href], [tabindex="0"]), .close',
+      );
     (first ?? box)?.focus();
     const outside = (e: PointerEvent) => {
       if (box && !box.contains(e.target as Node)) void close(false);

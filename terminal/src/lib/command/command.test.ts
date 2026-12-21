@@ -55,6 +55,13 @@ describe('parseCommand', () => {
     ['near chart', { type: 'function', kind: 'CHART', symbol: 'NEAR' }],
     ['NEAR', { type: 'function', kind: 'NEAR', symbol: null }],
     ['LINK lime', { type: 'link', color: 'lime' }],
+    ['BTC ALERT 45000', { type: 'alert', coin: 'BTC', price: 45_000, note: null }],
+    ['btc alert 45000 breakout', { type: 'alert', coin: 'BTC', price: 45_000, note: 'breakout' }],
+    [
+      'eth Alert 2,400.5 retest of the  range',
+      { type: 'alert', coin: 'ETH', price: 2_400.5, note: 'retest of the range' },
+    ],
+    ['LINK ALERT .25', { type: 'alert', coin: 'LINK', price: 0.25, note: null }],
   ])('%s', (input, command) => {
     expect(parseCommand(input, ctx)).toEqual({ ok: true, command });
   });
@@ -84,6 +91,15 @@ describe('parseCommand', () => {
     ['ETH LIQ X', 'ETH LIQ takes nothing after it; remove X.'],
     ['WATCH now', 'WATCH takes nothing after it; remove now.'],
     ['LINK', 'Use LINK AMBER, CYAN, MAGENTA, LIME or NONE.'],
+    ['BTC ALERT', 'Give a price: BTC ALERT 45000 [note].'],
+    ['BTC ALERT abc', 'abc is not a price. Use a number above zero: BTC ALERT 45000.'],
+    ['BTC ALERT 0', '0 is not a price. Use a number above zero: BTC ALERT 45000.'],
+    ['BTC ALERT -5', '-5 is not a price. Use a number above zero: BTC ALERT 45000.'],
+    ['BTC ALERT 1e5', '1e5 is not a price. Use a number above zero: BTC ALERT 45000.'],
+    ['ALERT', 'Start with the coin: BTC ALERT 45000 [note].'],
+    ['ALERT 45000', 'Start with the coin: BTC ALERT 45000 [note].'],
+    ['DOGE ALERT 1', 'DOGE is not a known coin. Type HELP for the list.'],
+    [`BTC ALERT 1 ${'x'.repeat(81)}`, 'The note can be at most 80 characters.'],
   ])('rejects %j', (input, error) => {
     expect(parseCommand(input, ctx)).toEqual({ ok: false, error });
   });
@@ -135,7 +151,8 @@ describe('complete', () => {
       'FLOW',
       'BOOK',
     ]);
-    expect(labels('eth l')).toEqual(['LIQ', 'LMAP', 'FLOW', 'WHALES']);
+    expect(labels('eth l')).toEqual(['LIQ', 'LMAP', 'FLOW', 'ALERT', 'WHALES']);
+    expect(labels('btc ale')).toEqual(['ALERT', 'WHALES']);
   });
 
   it('completes keyword arguments', () => {

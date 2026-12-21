@@ -112,7 +112,8 @@ pub fn coin_syntax_ok(s: &str) -> bool {
     }
 }
 
-fn canonical_case(s: &str) -> String {
+#[must_use]
+pub fn canonical_case(s: &str) -> String {
     match s.split_once(':') {
         Some((dex, ticker)) => format!(
             "{}:{}",

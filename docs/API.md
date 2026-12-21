@@ -4,7 +4,7 @@ HL-DL-API by lkntfnd is a self-hosted Hyperliquid data layer. `hldl-server`
 serves the HTTP API described here.
 
 - Base URL: `http://<HLDL_BIND>` (default `http://127.0.0.1:8080`)
-- Methods: `GET` and `HEAD`, plus `POST`, `PUT` and `DELETE` under
+- Methods: `GET` and `HEAD`, plus `POST`, `PUT`, `PATCH` and `DELETE` under
   `/api/notify/` ([Notification settings](#notification-settings-authenticated)).
   Any other method returns `405`.
 - Responses are JSON (`application/json`) unless stated otherwise.
@@ -208,13 +208,14 @@ Every error body has the same shape:
 | 401 | `invalid_api_key` | Key not recognized |
 | 401 | `query_key_disabled` | Key sent in the query string while query keys are disabled |
 | 403 | `admin_required` | A notification write with a key that is not in `HLDL_ADMIN_KEY_HASHES` |
-| 404 | `not_found` | No such endpoint |
+| 404 | `not_found` | No such endpoint, or no price alert with this id |
 | 404 | `unknown_coin` | Coin is well formed but unknown to the server |
 | 404 | `unknown_dex` | Dex is well formed but unknown to the server |
 | 404 | `no_price` | The coin is known but no mid or mark price is held yet |
 | 405 | `method_not_allowed` | Method other than GET or HEAD outside `/api/notify/` (`Allow: GET, HEAD`) |
 | 409 | `persistence_required` | A notification write without `HLDL_DATA_DIR`, or while `notify.json` could not be loaded at startup |
 | 409 | `not_configured` | A test message to a channel that is not set up |
+| 409 | `limit_reached` | A new price alert while 200 exist |
 | 409 | `telegram_webhook_active` | Telegram discovery for a bot that has a webhook set |
 | 409 | `telegram_conflict` | Telegram discovery while another program reads the bot's updates |
 | 422 | `fills_window_too_large` | The window holds more fills than one request may read within the upstream budget; use a narrower window |
@@ -1725,7 +1726,8 @@ change keep their queues.
 - Reading needs any key. Writing, discovery and test messages need an admin key
   (`403 admin_required`) and `HLDL_DATA_DIR` (`409 persistence_required`).
 - Writes, discovery and tests share a limit of 10 per minute per key
-  (`429 rate_limited`).
+  (`429 rate_limited`). Price alert writes have their own limit of 60 per
+  minute per key.
 - Bot tokens and webhook URLs are never returned or logged. Responses carry the
   last 4 characters as `token_hint` and `url_hint`.
 - Only Telegram (`api.telegram.org`) and Discord (`discord.com`,
@@ -1843,6 +1845,76 @@ message without retries.
 `error` is the HTTP status plus the provider's short description; it never
 holds a token or URL. `409 not_configured` when the channel is not set up.
 
+#### Price alerts
+
+"Tell me when COIN crosses PRICE". An alert is one-shot: when it fires it
+becomes `triggered` and stops. Re-arm it or delete it.
+
+```json
+{
+  "id": "3f9c0a7d12e45b68",
+  "coin": "BTC",
+  "price": 45000.0,
+  "direction": "above",
+  "note": "breakout",
+  "channels": ["telegram", "discord"],
+  "state": "armed",
+  "created_ms": 1765890000000,
+  "armed_ms": 1765890000000,
+  "triggered_ms": null,
+  "triggered_px": null
+}
+```
+
+- The server sets `direction` from the current Hyperliquid mid when the alert is
+  created or re-armed: `above` when the price is over the mid, `below` when
+  under. A coin without a mid yet ("No live price for BTC yet") or a price
+  equal to the mid ("The price equals the current price; choose a level above
+  or below it") is `400 invalid_param`, as are mids last updated more than
+  30 s ago ("Live prices are stale; try again when the feed reconnects").
+- The server compares every armed alert with the mids once per second. `above`
+  fires when the mid is at or over the price, `below` when it is at or under
+  it. A mid that is not a finite number above 0 is ignored. Coins are perps,
+  including HIP-3 `dex:COIN`.
+- A fire goes to the alert's `channels` that are set up (others are skipped)
+  and always to the stream topic `price_alerts`. The message reads
+  `BTC crossed above 45,000 (now 45,012.5) · breakout`, escaped as the rule
+  messages are, with the line `rule: price-alert`. A fire whose alert was
+  deleted or re-armed in the meantime is not published on the stream.
+- The triggered state is saved in `notify.json`, so an alert never fires twice,
+  also not after a restart. If saving fails the alert shows as triggered at
+  once and is saved with the next change that saves.
+- A server build without price alerts cannot read a `notify.json` that holds
+  them; remove `price_alerts` from the file before downgrading.
+- At most 200 alerts (`409 limit_reached`, "At most 200 price alerts; delete
+  some first"). `price` is a number above 0. `note` is at most 80 characters
+  after control and format characters are removed. `coin` uses the coin
+  syntax of the other endpoints; case is normalised (`btc` is stored as `BTC`,
+  `XYZ:tsla` as `xyz:TSLA`).
+
+`GET /api/notify/price_alerts` (any key):
+
+```json
+{"enabled": true, "editable": true, "reason": null, "alerts": [ ... ]}
+```
+
+`alerts` is newest first. `enabled` is `true` with `HLDL_DATA_DIR`; `editable`
+and `reason` work as in `/api/notify/config`.
+
+`POST /api/notify/price_alerts` (admin): body
+`{"coin": "BTC", "price": 45000, "note": "breakout", "channels": ["discord"]}`.
+`note` and `channels` are optional; without `channels` the alert uses every
+channel set up at that moment. Returns `201` with the alert.
+
+`PATCH /api/notify/price_alerts/{id}` (admin): body with any of `price`, `note`
+(`null` clears it), `channels` and `"rearm": true`. A new `price` or
+`"rearm": true` arms the alert again: `state` becomes `armed`, `direction` is
+read from the current mid and the triggered fields become `null`. Returns the
+alert.
+
+`DELETE /api/notify/price_alerts/{id}` (admin): `204`. An unknown id is
+`404 not_found` for both.
+
 ## Live stream (SSE)
 
 #### `GET /api/stream?topics=liquidations,whales,poly&client=<id>`
@@ -1869,6 +1941,8 @@ Without `client`, every stream takes its own slot.
 | `mids` | `mids` | `{"time": <ms>, "mids": {"BTC": 100000.5, ...}}`: first a snapshot of every coin, then batches of the coins whose mid changed (see below) |
 | `news` | `news` | a news item (as in `/api/news`), once per new headline |
 | `x` | `x_post` | an X post (as in `/api/x/posts`), once when a post is first kept; metric updates are not sent |
+| `price_alerts` | `price_alert` | `{"alert": <price alert, triggered>, "px": 45012.5, "time": <ms>}` when an alert fires (see [Price alerts](#price-alerts)) |
+| `price_alerts` | `price_alerts_changed` | `{"time": <ms>}` after any create, edit, delete or fire; fetch `/api/notify/price_alerts` again |
 
 - `mids`: one server-wide ticker compares the mids with the previous second
   once and sends the changed coins to every subscribed stream; nothing is sent
