@@ -393,7 +393,7 @@ fn oversize_files_are_rejected() {
 
     persist::snapshot(&filled_store(0.0), &base, &mut g).unwrap();
     let small_json = PersistConfig {
-        max_compressed_bytes: size + 16,
+        max_compressed_bytes: 1 << 20,
         max_decompressed_bytes: 1_000,
         ..base.clone()
     };
