@@ -2,6 +2,7 @@ import { ApiError, authHeaders, buildUrl, errorFromResponse, notifyUnauthorized 
 import type { components, operations } from './schema';
 import { SseParser } from './sse';
 import { backoffDelay, RateMeter } from './backoff';
+import type { PriceAlert } from './price-alerts';
 
 type S = components['schemas'];
 
@@ -19,6 +20,8 @@ export interface StreamEventMap {
   mids: { time: number; mids: Record<string, number> };
   news: S['NewsItem'];
   x_post: S['XPost'];
+  price_alert: { alert: PriceAlert; px: number; time: number };
+  price_alerts_changed: { time: number };
   lagged: { skipped: number };
 }
 
@@ -34,6 +37,8 @@ export const TOPIC_OF_EVENT: { readonly [E in StreamEventName]: Topic | null } =
   mids: 'mids',
   news: 'news',
   x_post: 'x',
+  price_alert: 'price_alerts',
+  price_alerts_changed: 'price_alerts',
   lagged: null,
 };
 

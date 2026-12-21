@@ -79,7 +79,7 @@ function candidatesFor(previous: string[], ctx: CompleteContext): Candidate[] {
       .map((def) => ({ kind: 'function', label: def.mnemonic, detail: def.title }));
   if (previous.length === 0) {
     const keywords = (Object.keys(KEYWORDS) as Keyword[])
-      .filter((k) => k !== 'WALLET')
+      .filter((k) => k !== 'WALLET' && k !== 'ALERT')
       .map((k): Candidate => ({ kind: 'keyword', label: k, detail: KEYWORDS[k] }));
     const coins = ctx.coinList.map((coin): Candidate => ({
       kind: 'coin',
@@ -97,6 +97,9 @@ function candidatesFor(previous: string[], ctx: CompleteContext): Candidate[] {
   return [
     ...keywordArguments(upper, ctx).map((c): Candidate => ({ kind: 'argument', ...c })),
     ...(coin === null ? [] : functions(true)),
+    ...(coin === null
+      ? []
+      : [{ kind: 'argument', label: 'ALERT', detail: 'price alert' } as Candidate]),
   ];
 }
 

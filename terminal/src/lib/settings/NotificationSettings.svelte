@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import DiscordForm from './DiscordForm.svelte';
   import { notifySettings } from './notify.svelte';
+  import PriceAlertSettings from './PriceAlertSettings.svelte';
   import RulesTable from './RulesTable.svelte';
   import TelegramForm from './TelegramForm.svelte';
   import './settings.css';
@@ -61,6 +62,7 @@
     </div>
     <RulesTable {config} />
   </fieldset>
+  <PriceAlertSettings />
 {/if}
 
 <style>

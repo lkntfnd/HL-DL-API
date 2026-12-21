@@ -12,16 +12,32 @@ use axum::http::StatusCode;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use hldl_alerts::{
     Alerts, AlertsConfig,
+    price::{PriceAlertState, PriceFire},
     ui::{self, Endpoints, MAX_STORE_BYTES, UiSettings},
 };
+use hldl_core::{Millis, now_ms};
 use parking_lot::RwLock;
 use serde::Serialize;
+use tokio::{
+    sync::{broadcast, watch},
+    task::JoinHandle,
+};
 
 use crate::{auth::Identity, error::ApiError};
 
 pub const NOTIFY_FILE: &str = "notify.json";
 /// Writes, discovery and test messages per admin key.
 pub const WRITES_PER_MIN: u32 = 10;
+/// Price alert creates, edits and deletes per admin key.
+pub const PRICE_WRITES_PER_MIN: u32 = 60;
+const EVENT_BUFFER: usize = 64;
+
+/// The `price_alerts` stream topic.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotifyEvent {
+    PriceAlert(PriceFire),
+    PriceAlertsChanged { time: Millis },
+}
 
 /// `notify.json` as read at startup.
 #[derive(Clone, Debug, PartialEq)]
@@ -165,6 +181,8 @@ struct Inner {
     /// Serialises writers across the file write and the engine reconfigure.
     writer: tokio::sync::Mutex<()>,
     limiter: DefaultKeyedRateLimiter<Identity>,
+    price_limiter: DefaultKeyedRateLimiter<Identity>,
+    events: broadcast::Sender<NotifyEvent>,
 }
 
 /// Cheap to clone. Present only with `HLDL_DATA_DIR`.
@@ -186,7 +204,10 @@ impl Notify {
             Loaded::Ok(s) => (s, StoreState::Ok, None),
             Loaded::Error(e) => (UiSettings::default(), StoreState::Error, Some(e)),
         };
-        let quota = Quota::per_minute(NonZeroU32::new(WRITES_PER_MIN).unwrap_or(NonZeroU32::MIN));
+        let quota = |n: u32| Quota::per_minute(NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN));
+        if let Some(a) = &alerts {
+            a.set_price_alerts(&settings.price_alerts);
+        }
         Self(Arc::new(Inner {
             dir,
             load_error,
@@ -195,7 +216,9 @@ impl Notify {
             endpoints,
             current: RwLock::new(Current { settings, state }),
             writer: tokio::sync::Mutex::new(()),
-            limiter: RateLimiter::keyed(quota),
+            limiter: RateLimiter::keyed(quota(WRITES_PER_MIN)),
+            price_limiter: RateLimiter::keyed(quota(PRICE_WRITES_PER_MIN)),
+            events: broadcast::channel(EVENT_BUFFER).0,
         }))
     }
 
@@ -225,6 +248,73 @@ impl Notify {
         })
     }
 
+    pub fn check_price_rate(&self, id: &Identity) -> Result<(), ApiError> {
+        self.0.price_limiter.check_key(id).map_err(|_| {
+            ApiError::too_many(
+                "rate_limited",
+                "at most 60 price alert changes per minute",
+                std::time::Duration::from_secs(1),
+            )
+        })
+    }
+
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<NotifyEvent> {
+        self.0.events.subscribe()
+    }
+
+    /// Tells open streams to fetch the price alert list again.
+    pub fn price_alerts_changed(&self) {
+        let _ = self
+            .0
+            .events
+            .send(NotifyEvent::PriceAlertsChanged { time: now_ms() });
+    }
+
+    /// Saves each fired price alert as triggered through the serialized writer, then publishes
+    /// it. `None` without an engine or when another call already took the fires.
+    #[must_use]
+    pub fn spawn_price_fires(&self, mut shutdown: watch::Receiver<bool>) -> Option<JoinHandle<()>> {
+        let mut fires = self.0.alerts.as_ref()?.take_price_fires()?;
+        let n = self.clone();
+        Some(tokio::spawn(async move {
+            loop {
+                let fire = tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for(|stop| *stop) => return,
+                    f = fires.recv() => f,
+                };
+                let Some(fire) = fire else { return };
+                n.record_fire(fire).await;
+            }
+        }))
+    }
+
+    async fn record_fire(&self, fire: PriceFire) {
+        let fired = fire.alert.clone();
+        let saved = self
+            .update(move |cfg| {
+                if let Some(a) = cfg
+                    .price_alerts
+                    .iter_mut()
+                    .find(|a| a.id == fired.id && a.armed_ms == fired.armed_ms && a.is_armed())
+                {
+                    a.state = PriceAlertState::Triggered;
+                    a.triggered_ms = fired.triggered_ms;
+                    a.triggered_px = fired.triggered_px;
+                }
+                Ok(())
+            })
+            .await;
+        if saved.is_err() {
+            tracing::error!(
+                "a fired price alert could not be saved; it stays armed on disk but does not fire again before a restart"
+            );
+        }
+        let _ = self.0.events.send(NotifyEvent::PriceAlert(fire));
+        self.price_alerts_changed();
+    }
+
     /// Applies `change` to a copy, saves it, then reconfigures the engine. Nothing changes if saving fails.
     pub async fn update(
         &self,
@@ -249,6 +339,7 @@ impl Notify {
         }
         if let Some(a) = &self.0.alerts {
             a.reconfigure(&ui::merge(&self.0.base, &next, &self.0.endpoints));
+            a.set_price_alerts(&next.price_alerts);
         }
         let mut cur = self.0.current.write();
         cur.settings = next.clone();

@@ -4,7 +4,7 @@
     "title": "HL-DL-API",
     "version": "0.1.0",
     "summary": "Self-hosted Hyperliquid data API.",
-    "description": "Self-hosted Hyperliquid data layer: liquidations from four venues, whale trades and positions, order flow, open interest, funding, HLP, smart money, Polymarket and a Hyperliquid wallet proxy. All endpoints are GET (HEAD is also accepted).\n\nAuthentication: send the key in the `X-API-Key` header or as `Authorization: Bearer <key>`. When the server runs with `HLDL_ALLOW_QUERY_KEY=true` the key is also accepted in the `api_key` query parameter; it is not part of this description's parameters and is discouraged because URLs get logged. `/health` and `/api/poly/health` are public. A server started with `HLDL_ALLOW_NO_AUTH=true` serves every endpoint without a key.\n\nEvery error body is `{\"error\": \"...\", \"code\": \"...\"}`. Responses are not cacheable (`Cache-Control: no-store`).",
+    "description": "Self-hosted Hyperliquid data layer: liquidations from four venues, whale trades and positions, order flow, open interest, funding, HLP, smart money, Polymarket and a Hyperliquid wallet proxy. Endpoints are GET (HEAD is also accepted), except the notification settings under `/api/notify/`, which also take POST, PUT, PATCH and DELETE.\n\nAuthentication: send the key in the `X-API-Key` header or as `Authorization: Bearer <key>`. When the server runs with `HLDL_ALLOW_QUERY_KEY=true` the key is also accepted in the `api_key` query parameter; it is not part of this description's parameters and is discouraged because URLs get logged. `/health` and `/api/poly/health` are public. A server started with `HLDL_ALLOW_NO_AUTH=true` serves every endpoint without a key.\n\nEvery error body is `{\"error\": \"...\", \"code\": \"...\"}`. Responses are not cacheable (`Cache-Control: no-store`).",
     "license": {
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
@@ -5789,7 +5789,7 @@
           "stream"
         ],
         "summary": "Live event stream (SSE)",
-        "description": "Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids, news, x; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `news` (NewsItem, each new headline), `x_post` (XPost, each newly kept post), `mids` (first a snapshot of every coin, then batches of changed coins) and `lagged` (`{\"skipped\": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. A stream opened with the `client` of an open stream of the same key replaces that stream: the old one ends at once and the new one takes its slot, so it is never refused. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.",
+        "description": "Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids, news, x, price_alerts; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `news` (NewsItem, each new headline), `x_post` (XPost, each newly kept post), `mids` (first a snapshot of every coin, then batches of changed coins), `price_alert` (a price alert fired: `{alert, px, time}`), `price_alerts_changed` (`{time}`, after any create, edit, delete or fire; fetch the list again) and `lagged` (`{\"skipped\": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. A stream opened with the `client` of an open stream of the same key replaces that stream: the old one ends at once and the new one takes its slot, so it is never refused. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.",
         "responses": {
           "200": {
             "description": "A `text/event-stream` body. Event names and data schemas are listed in `x-events` and in the operation description.",
@@ -5852,7 +5852,8 @@
                   "hlp",
                   "mids",
                   "news",
-                  "x"
+                  "x",
+                  "price_alerts"
                 ]
               },
               "default": [
@@ -5960,6 +5961,44 @@
             "topic": "x",
             "data": {
               "$ref": "#/components/schemas/XPost"
+            }
+          },
+          "price_alert": {
+            "topic": "price_alerts",
+            "data": {
+              "type": "object",
+              "properties": {
+                "alert": {
+                  "$ref": "#/components/schemas/PriceAlert"
+                },
+                "px": {
+                  "type": "number",
+                  "format": "double",
+                  "description": "The mid that fired it."
+                },
+                "time": {
+                  "$ref": "#/components/schemas/Millis"
+                }
+              },
+              "required": [
+                "alert",
+                "px",
+                "time"
+              ]
+            }
+          },
+          "price_alerts_changed": {
+            "topic": "price_alerts",
+            "data": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "$ref": "#/components/schemas/Millis"
+                }
+              },
+              "required": [
+                "time"
+              ]
             }
           }
         }
@@ -7618,6 +7657,265 @@
         }
       }
     },
+    "/api/notify/price_alerts": {
+      "get": {
+        "operationId": "listPriceAlerts",
+        "tags": [
+          "notify"
+        ],
+        "summary": "List price alerts",
+        "description": "Any key may read the list.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceAlertList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createPriceAlert",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Create a price alert",
+        "description": "Admin key. The direction comes from the current mid: `above` when price is over it, `below` when under. 400 `invalid_param` when the coin has no mid yet or the price equals it. Omitted `channels` means every channel set up now. The note is cleaned of control and format characters. At most 200 alerts (409 `limit_reached`). Price alert writes have their own limit of 60 per minute per key.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "coin": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9]{1,20}(:[A-Za-z0-9]{1,20})?$"
+                  },
+                  "price": {
+                    "type": "number",
+                    "format": "double",
+                    "exclusiveMinimum": 0
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 80
+                  },
+                  "channels": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/NotifyChannel"
+                    },
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "coin",
+                  "price"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceAlert"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        }
+      }
+    },
+    "/api/notify/price_alerts/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "updatePriceAlert",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Edit or re-arm a price alert",
+        "description": "Admin key. A new `price` or `rearm: true` arms the alert again: state `armed`, direction read from the current mid, triggered fields null. `note: null` clears the note. Other fields keep their value.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "price": {
+                    "type": "number",
+                    "format": "double",
+                    "exclusiveMinimum": 0
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 80
+                  },
+                  "channels": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/NotifyChannel"
+                    },
+                    "uniqueItems": true
+                  },
+                  "rearm": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceAlert"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "No price alert with this id (`not_found`)."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deletePriceAlert",
+        "tags": [
+          "notify"
+        ],
+        "summary": "Delete a price alert",
+        "description": "Admin key.",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "No price alert with this id (`not_found`)."
+          }
+        }
+      }
+    },
     "/api/openapi.json": {
       "get": {
         "operationId": "getOpenApi",
@@ -8176,7 +8474,7 @@
         }
       },
       "NotFound": {
-        "description": "Unknown route, coin, dex or price. code is not_found, unknown_coin, unknown_dex or no_price.",
+        "description": "Unknown route, coin, dex, price or price alert. code is not_found, unknown_coin, unknown_dex or no_price.",
         "content": {
           "application/json": {
             "schema": {
@@ -8274,7 +8572,7 @@
         }
       },
       "Conflict": {
-        "description": "code persistence_required (no `HLDL_DATA_DIR`, or `notify.json` could not be loaded at startup), not_configured (test of a channel that is not set up), telegram_webhook_active or telegram_conflict (discovery).",
+        "description": "code persistence_required (no `HLDL_DATA_DIR`, or `notify.json` could not be loaded at startup), not_configured (test of a channel that is not set up), telegram_webhook_active or telegram_conflict (discovery), limit_reached (200 price alerts).",
         "content": {
           "application/json": {
             "schema": {
@@ -10993,6 +11291,128 @@
           "price",
           "buy_usd",
           "sell_usd"
+        ]
+      },
+      "PriceAlert": {
+        "type": "object",
+        "description": "A one-shot price alert. It fires once when the Hyperliquid mid reaches `price` (`above`: mid >= price; `below`: mid <= price), then stays `triggered` until it is re-armed or deleted.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$",
+            "description": "Server-generated."
+          },
+          "coin": {
+            "type": "string",
+            "description": "As in `/api/prices`, for example `BTC` or `xyz:TSLA`."
+          },
+          "price": {
+            "type": "number",
+            "format": "double",
+            "exclusiveMinimum": 0
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "above",
+              "below"
+            ],
+            "description": "Set by the server from the mid at create and re-arm time."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 80
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotifyChannel"
+            },
+            "description": "Where the message goes; channels that are not set up are skipped. Every fire is also sent on the stream."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "armed",
+              "triggered"
+            ]
+          },
+          "created_ms": {
+            "$ref": "#/components/schemas/Millis"
+          },
+          "armed_ms": {
+            "$ref": "#/components/schemas/Millis"
+          },
+          "triggered_ms": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Millis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "triggered_px": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The mid that fired the alert."
+          }
+        },
+        "required": [
+          "id",
+          "coin",
+          "price",
+          "direction",
+          "note",
+          "channels",
+          "state",
+          "created_ms",
+          "armed_ms",
+          "triggered_ms",
+          "triggered_px"
+        ]
+      },
+      "PriceAlertList": {
+        "type": "object",
+        "description": "`enabled` is true with `HLDL_DATA_DIR`. `editable` and `reason` as in NotifyConfig.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "editable": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              null,
+              "admin_required",
+              "persistence_required"
+            ]
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PriceAlert"
+            },
+            "description": "Newest first."
+          }
+        },
+        "required": [
+          "enabled",
+          "editable",
+          "reason",
+          "alerts"
         ]
       }
     }

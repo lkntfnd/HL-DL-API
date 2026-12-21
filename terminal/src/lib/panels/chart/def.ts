@@ -13,6 +13,7 @@ export type ChartSettings = {
   buckets: boolean;
   bucketWindow: ProfileWindow;
   bucketCount: number;
+  alerts: boolean;
 };
 
 export default definePanel({
@@ -34,6 +35,7 @@ export default definePanel({
     buckets: false,
     bucketWindow: '4h',
     bucketCount: 80,
+    alerts: true,
   } as ChartSettings,
   fields: {
     interval: {
@@ -84,6 +86,7 @@ export default definePanel({
       ],
     },
     bucketCount: { type: 'number', label: 'Price buckets', min: 10, max: 200, step: 10 },
+    alerts: { type: 'bool', label: 'Price alert lines' },
   },
   component: () => import('./Chart.svelte'),
 });

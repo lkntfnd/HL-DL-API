@@ -128,6 +128,14 @@ pub fn api_routes() -> Router<AppState> {
         )
         .route("/api/notify/rules", axum::routing::put(notify::put_rules))
         .route("/api/notify/test", axum::routing::post(notify::test))
+        .route(
+            "/api/notify/price_alerts",
+            get(notify::price_alerts).post(notify::create_price_alert),
+        )
+        .route(
+            "/api/notify/price_alerts/{id}",
+            axum::routing::patch(notify::patch_price_alert).delete(notify::delete_price_alert),
+        )
         .route("/api/news", get(news::news))
         .route("/api/news/sources", get(news::sources))
         .route("/api/x/posts", get(news::x_posts))

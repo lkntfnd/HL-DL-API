@@ -1,6 +1,7 @@
 <script lang="ts">
   import { useResource } from '../../data/resource.svelte';
   import { MISSING, utcDateTime } from '../../format';
+  import { priceAlerts } from '../../state/price-alerts.svelte';
   import type { PanelInstance } from '../../state/workspace';
   import { workspaces } from '../../state/workspaces.svelte';
   import { rowKeydown } from '../_misc/nav';
@@ -9,6 +10,7 @@
   import type { PanelProps } from '../define';
   import { resourceState, type BodyState } from '../frame';
   import PanelFrame from '../PanelFrame.svelte';
+  import PriceAlerts from './PriceAlerts.svelte';
   import type { AlertsSettings, AlertsTab } from './def';
   import {
     channelList,
@@ -23,13 +25,16 @@
   let { panel, symbol, focused }: PanelProps<'ALERTS', AlertsSettings> = $props();
 
   const TABS = [
+    { id: 'price', label: 'PRICE' },
     { id: 'recent', label: 'RECENT' },
     { id: 'rules', label: 'RULES' },
     { id: 'delivery', label: 'DELIVERY' },
   ] as const;
 
   const tab = $derived<AlertsTab>(
-    panel.settings.tab === 'rules' || panel.settings.tab === 'delivery'
+    panel.settings.tab === 'price' ||
+      panel.settings.tab === 'rules' ||
+      panel.settings.tab === 'delivery'
       ? panel.settings.tab
       : 'recent',
   );
@@ -50,9 +55,30 @@
     { everyMs: 10_000 },
   );
 
-  const view = $derived(tab === 'recent' ? recent : tab === 'rules' ? rules : stats);
+  const view = $derived(tab === 'rules' ? rules : tab === 'delivery' ? stats : recent);
+
+  const priceBody = $derived.by((): BodyState => {
+    if (priceAlerts.load === 'failed') {
+      return {
+        kind: 'error',
+        message: priceAlerts.error,
+        retry: () => void priceAlerts.refresh(),
+      };
+    }
+    if (priceAlerts.load === 'loading') return { kind: 'loading', what: 'price alerts' };
+    if (priceAlerts.alerts.length === 0) {
+      return {
+        kind: 'empty',
+        message: !priceAlerts.enabled
+          ? 'Price alerts are off on this server.'
+          : 'No price alerts. Alt+click or right-click a CHART at the level you want, or type BTC ALERT 45000.',
+      };
+    }
+    return { kind: 'ready' };
+  });
 
   const body = $derived.by((): BodyState => {
+    if (tab === 'price') return priceBody;
     if (isDisabled(view.data)) return { kind: 'empty', message: DISABLED_MESSAGE };
     if (tab === 'recent') {
       return resourceState(recent, {
@@ -79,7 +105,7 @@
 
   function setTab(id: string) {
     workspaces.updateSettings(panel.id, {
-      tab: id === 'rules' || id === 'delivery' ? id : 'recent',
+      tab: id === 'price' || id === 'rules' || id === 'delivery' ? id : 'recent',
     });
   }
 
@@ -93,8 +119,8 @@
   {symbol}
   {focused}
   {body}
-  updated={view.lastUpdated}
-  stale={view.stale}
+  updated={tab === 'price' ? null : view.lastUpdated}
+  stale={tab === 'price' ? false : view.stale}
 >
   {#snippet controls()}
     <Tabs
@@ -108,7 +134,9 @@
   {/snippet}
   {#snippet children()}
     <div id="alerts-{panel.id}-panel" role="tabpanel" aria-labelledby="alerts-{panel.id}-tab-{tab}">
-      {#if tab === 'recent'}
+      {#if tab === 'price'}
+        <PriceAlerts panelId={panel.id} />
+      {:else if tab === 'recent'}
         <table class="misc-table recent">
           <caption class="visually-hidden">
             Alerts fired since the server started, newest first.

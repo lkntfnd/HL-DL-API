@@ -4,6 +4,7 @@ export interface Prefs {
   singleKeys: boolean;
   theme: string | null;
   onboarded: boolean;
+  browserNotify: boolean;
 }
 
 function readRaw(): Record<string, unknown> {
@@ -22,6 +23,7 @@ export function parsePrefs(raw: Record<string, unknown>): Prefs {
     singleKeys: raw['singleKeys'] !== false,
     theme: typeof raw['theme'] === 'string' ? raw['theme'] : null,
     onboarded: raw['onboarded'] === true,
+    browserNotify: raw['browserNotify'] === true,
   };
 }
 

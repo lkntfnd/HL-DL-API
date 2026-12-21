@@ -105,9 +105,9 @@ export function parseConfig(raw: unknown): NotifyConfig {
   };
 }
 
-type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
-async function call(method: Method, path: string, body?: unknown): Promise<unknown> {
+export async function call(method: Method, path: string, body?: unknown): Promise<unknown> {
   const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders() };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let response: Response;
@@ -130,6 +130,7 @@ async function call(method: Method, path: string, body?: unknown): Promise<unkno
     if (response.status === 401) notifyUnauthorized(error);
     throw error;
   }
+  if (response.status === 204) return null;
   try {
     return await response.json();
   } catch {

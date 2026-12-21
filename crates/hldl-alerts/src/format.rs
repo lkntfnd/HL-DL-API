@@ -159,6 +159,23 @@ pub(crate) fn price(x: f64) -> String {
     format!("{}${s}", if neg { "-" } else { "" })
 }
 
+/// Shortest digits that round-trip, grouped, no currency sign: `45,000`, `45,012.5`.
+pub(crate) fn level(x: f64) -> String {
+    if !x.is_finite() {
+        return NA.to_owned();
+    }
+    let shortest = x.abs().to_string();
+    let s = match shortest.split_once('.') {
+        Some((_, frac)) if frac.len() > 10 => trim_zeros(&format!("{:.10}", x.abs())).to_owned(),
+        _ => shortest,
+    };
+    let grouped = match s.split_once('.') {
+        Some((int, frac)) => format!("{}.{frac}", group(int)),
+        None => group(&s),
+    };
+    format!("{}{grouped}", if x < 0.0 { "-" } else { "" })
+}
+
 pub(crate) fn size(x: f64) -> String {
     if !x.is_finite() {
         return NA.to_owned();
@@ -302,6 +319,16 @@ mod tests {
         assert_eq!(price(0.000_123_46), "$0.0001235");
         assert_eq!(price(0.0), "$0");
         assert_eq!(price(f64::INFINITY), "n/a");
+    }
+
+    #[test]
+    fn level_keeps_every_digit_without_a_currency_sign() {
+        assert_eq!(level(45_000.0), "45,000");
+        assert_eq!(level(45_012.5), "45,012.5");
+        assert_eq!(level(1_234_567.25), "1,234,567.25");
+        assert_eq!(level(0.000_123_4), "0.0001234");
+        assert_eq!(level(0.1 + 0.2), "0.3");
+        assert_eq!(level(f64::NAN), "n/a");
     }
 
     #[test]

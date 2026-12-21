@@ -260,6 +260,7 @@ fn cors_layer(origins: &CorsOrigins) -> Option<CorsLayer> {
                 Method::HEAD,
                 Method::POST,
                 Method::PUT,
+                Method::PATCH,
                 Method::DELETE,
             ])
             .allow_headers([
@@ -278,7 +279,7 @@ const WRITE_PREFIX: &str = "/api/notify/";
 
 async fn method_guard(req: Request, next: Next) -> Response {
     let m = req.method();
-    let write = m == Method::POST || m == Method::PUT || m == Method::DELETE;
+    let write = m == Method::POST || m == Method::PUT || m == Method::PATCH || m == Method::DELETE;
     if m == Method::GET
         || m == Method::HEAD
         || (write && req.uri().path().starts_with(WRITE_PREFIX))

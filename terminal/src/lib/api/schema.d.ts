@@ -1013,7 +1013,7 @@ export interface paths {
     };
     /**
      * Live event stream (SSE)
-     * @description Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids, news, x; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `news` (NewsItem, each new headline), `x_post` (XPost, each newly kept post), `mids` (first a snapshot of every coin, then batches of changed coins) and `lagged` (`{"skipped": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. A stream opened with the `client` of an open stream of the same key replaces that stream: the old one ends at once and the new one takes its slot, so it is never refused. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.
+     * @description Server-sent events. `topics` is a comma-separated subset of liquidations, whales, poly, large_trades, positions, hlp, mids, news, x, price_alerts; absent or empty means liquidations,whales,poly. Events: `liquidation` (Liquidation), `whale_trade` (Trade at or above HLDL_WHALE_USD), `large_trade` (Trade at or above HLDL_LARGE_TRADE_USD), `poly_whale` (PolyTrade), `position_change` (PositionChange), `hlp_flip` (HlpFlip), `news` (NewsItem, each new headline), `x_post` (XPost, each newly kept post), `mids` (first a snapshot of every coin, then batches of changed coins), `price_alert` (a price alert fired: `{alert, px, time}`), `price_alerts_changed` (`{time}`, after any create, edit, delete or fire; fetch the list again) and `lagged` (`{"skipped": n}`, sent when the client falls behind; the stream continues). Each `data` field is one JSON object. A comment line is sent every 15 s. At most 4 streams per key and 512 in total, else 429 `too_many_streams`. A stream opened with the `client` of an open stream of the same key replaces that stream: the old one ends at once and the new one takes its slot, so it is never refused. Streams end on server shutdown. The response carries `X-Accel-Buffering: no`. The 200 headers arrive before any event; the 30 s request timeout does not apply to the open stream.
      */
     get: operations['streamEvents'];
     put?: never;
@@ -1430,6 +1430,56 @@ export interface paths {
     options?: never;
     head?: never;
     patch?: never;
+    trace?: never;
+  };
+  '/api/notify/price_alerts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List price alerts
+     * @description Any key may read the list.
+     */
+    get: operations['listPriceAlerts'];
+    put?: never;
+    /**
+     * Create a price alert
+     * @description Admin key. The direction comes from the current mid: `above` when price is over it, `below` when under. 400 `invalid_param` when the coin has no mid yet or the price equals it. Omitted `channels` means every channel set up now. The note is cleaned of control and format characters. At most 200 alerts (409 `limit_reached`). Price alert writes have their own limit of 60 per minute per key.
+     */
+    post: operations['createPriceAlert'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/notify/price_alerts/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Delete a price alert
+     * @description Admin key.
+     */
+    delete: operations['deletePriceAlert'];
+    options?: never;
+    head?: never;
+    /**
+     * Edit or re-arm a price alert
+     * @description Admin key. A new `price` or `rearm: true` arms the alert again: state `armed`, direction read from the current mid, triggered fields null. `note: null` clears the note. Other fields keep their value.
+     */
+    patch: operations['updatePriceAlert'];
     trace?: never;
   };
   '/api/openapi.json': {
@@ -2519,6 +2569,42 @@ export interface components {
       buy_usd: number;
       sell_usd: number;
     };
+    /** @description A one-shot price alert. It fires once when the Hyperliquid mid reaches `price` (`above`: mid >= price; `below`: mid <= price), then stays `triggered` until it is re-armed or deleted. */
+    PriceAlert: {
+      /** @description Server-generated. */
+      id: string;
+      /** @description As in `/api/prices`, for example `BTC` or `xyz:TSLA`. */
+      coin: string;
+      /** Format: double */
+      price: number;
+      /**
+       * @description Set by the server from the mid at create and re-arm time.
+       * @enum {string}
+       */
+      direction: 'above' | 'below';
+      note: string | null;
+      /** @description Where the message goes; channels that are not set up are skipped. Every fire is also sent on the stream. */
+      channels: components['schemas']['NotifyChannel'][];
+      /** @enum {string} */
+      state: 'armed' | 'triggered';
+      created_ms: components['schemas']['Millis'];
+      armed_ms: components['schemas']['Millis'];
+      triggered_ms: components['schemas']['Millis'] | null;
+      /**
+       * Format: double
+       * @description The mid that fired the alert.
+       */
+      triggered_px: number | null;
+    };
+    /** @description `enabled` is true with `HLDL_DATA_DIR`. `editable` and `reason` as in NotifyConfig. */
+    PriceAlertList: {
+      enabled: boolean;
+      editable: boolean;
+      /** @enum {string|null} */
+      reason: null | 'admin_required' | 'persistence_required';
+      /** @description Newest first. */
+      alerts: components['schemas']['PriceAlert'][];
+    };
   };
   responses: {
     /** @description Invalid parameter. code is one of the invalid_* codes, time_range_too_large or window_required. */
@@ -2539,7 +2625,7 @@ export interface components {
         'application/json': components['schemas']['Error'];
       };
     };
-    /** @description Unknown route, coin, dex or price. code is not_found, unknown_coin, unknown_dex or no_price. */
+    /** @description Unknown route, coin, dex, price or price alert. code is not_found, unknown_coin, unknown_dex or no_price. */
     NotFound: {
       headers: {
         [name: string]: unknown;
@@ -2615,7 +2701,7 @@ export interface components {
         'application/json': components['schemas']['Error'];
       };
     };
-    /** @description code persistence_required (no `HLDL_DATA_DIR`, or `notify.json` could not be loaded at startup), not_configured (test of a channel that is not set up), telegram_webhook_active or telegram_conflict (discovery). */
+    /** @description code persistence_required (no `HLDL_DATA_DIR`, or `notify.json` could not be loaded at startup), not_configured (test of a channel that is not set up), telegram_webhook_active or telegram_conflict (discovery), limit_reached (200 price alerts). */
     Conflict: {
       headers: {
         [name: string]: unknown;
@@ -4945,6 +5031,7 @@ export interface operations {
           | 'mids'
           | 'news'
           | 'x'
+          | 'price_alerts'
         )[];
         /** @description An id the client chooses, one per browser tab. A new stream with the same key and client replaces the open one. Without it every stream takes its own slot. */
         client?: string;
@@ -5773,6 +5860,142 @@ export interface operations {
       400: components['responses']['BadRequest'];
       401: components['responses']['Unauthorized'];
       403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  listPriceAlerts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PriceAlertList'];
+        };
+      };
+      401: components['responses']['Unauthorized'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  createPriceAlert: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          coin: string;
+          /** Format: double */
+          price: number;
+          note?: string | null;
+          channels?: components['schemas']['NotifyChannel'][];
+        };
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PriceAlert'];
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  deletePriceAlert: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Deleted */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      /** @description No price alert with this id (`not_found`). */
+      404: components['responses']['NotFound'];
+      409: components['responses']['Conflict'];
+      429: components['responses']['TooManyRequests'];
+      500: components['responses']['InternalError'];
+      503: components['responses']['Unavailable'];
+      504: components['responses']['GatewayTimeout'];
+    };
+  };
+  updatePriceAlert: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          /** Format: double */
+          price?: number;
+          note?: string | null;
+          channels?: components['schemas']['NotifyChannel'][];
+          /** @constant */
+          rearm?: true;
+        };
+      };
+    };
+    responses: {
+      /** @description The updated alert */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PriceAlert'];
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      /** @description No price alert with this id (`not_found`). */
+      404: components['responses']['NotFound'];
       409: components['responses']['Conflict'];
       429: components['responses']['TooManyRequests'];
       500: components['responses']['InternalError'];

@@ -1,4 +1,5 @@
-//! `/api/notify/*`: admin and persistence gates, validation, the notify.json store and live reconfiguration.
+//! `/api/notify/*`: admin and persistence gates, validation, the notify.json store, live
+//! reconfiguration and price alerts.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -14,14 +15,16 @@ use std::{
 use axum::{body::Body, http::StatusCode};
 use common::*;
 use hldl_alerts::{Alerts, AlertsConfig, ui::Endpoints};
-use hldl_core::{Exchange, Side, Store, StoreConfig};
+use hldl_core::{Coin, Exchange, Side, Store, StoreConfig};
 use hldl_server::{
     AppState, Services, auth,
     notify::{self, Loaded, Notify},
 };
 use hldl_sources::InfoClient;
+use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tokio::sync::watch;
+use tower::ServiceExt as _;
 
 const ADMIN: &str = "hldl_test_admin_key_0123456789ab";
 const TOKEN: &str = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ";
@@ -123,6 +126,9 @@ fn setup(dir: Option<&Path>, base: AlertsConfig, endpoints: Endpoints) -> Setup 
     let notify = dir
         .zip(loaded)
         .map(|(d, l)| Notify::new(d.to_path_buf(), l, base, alerts.clone(), endpoints));
+    if let Some(n) = &notify {
+        drop(n.spawn_price_fires(rx.clone()));
+    }
     let mut cfg = test_config();
     cfg.admin_key_hashes =
         vec![auth::parse_hash_hex(&auth::hash_key_hex(ADMIN.as_bytes())).unwrap()];
@@ -851,4 +857,459 @@ async fn writes_are_rate_limited_per_key() {
         StatusCode::OK,
         "reads are not limited by the write budget"
     );
+}
+
+const ID_LEN: usize = 16;
+
+fn price_alert_json(i: usize) -> Value {
+    json!({
+        "id": format!("{i:016x}"), "coin": "BTC", "price": 45000.0, "direction": "above",
+        "note": null, "channels": [], "state": "armed", "created_ms": 1, "armed_ms": 1,
+        "triggered_ms": null, "triggered_px": null
+    })
+}
+
+async fn open_stream(s: &Setup, topics: &str) -> Body {
+    let req = request("GET", &format!("/api/stream?topics={topics}"))
+        .header("x-api-key", KEY)
+        .body(Body::empty())
+        .unwrap();
+    let resp = s.t.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    resp.into_body()
+}
+
+async fn read_until(body: &mut Body, want: &[&str]) -> String {
+    let mut seen = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !want.iter().all(|w| seen.contains(w)) {
+        let frame = tokio::time::timeout_at(deadline, body.frame())
+            .await
+            .unwrap_or_else(|_| panic!("missing {want:?} in time; got: {seen}"))
+            .expect("stream ended")
+            .unwrap();
+        if let Ok(data) = frame.into_data() {
+            seen.push_str(&String::from_utf8_lossy(&data));
+        }
+    }
+    seen
+}
+
+fn mid(s: &Setup, coin: &str, px: f64) {
+    s.t.store.set_mids([(Coin::from(coin), px)]);
+}
+
+#[tokio::test]
+async fn price_alert_fires_once_is_saved_and_does_not_fire_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, seen) = stub(vec![webhook_ok(), (204, String::new())]);
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::with_base(&base),
+    );
+    let r = call(
+        &s,
+        "PUT",
+        "/api/notify/discord",
+        ADMIN,
+        Some(json!({"webhook_url": WEBHOOK})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    mid(&s, "BTC", 44_000.0);
+    let mut stream = open_stream(&s, "price_alerts").await;
+
+    let r = call(
+        &s,
+        "POST",
+        "/api/notify/price_alerts",
+        ADMIN,
+        Some(json!({"coin": "btc", "price": 45000, "note": " breakout\n", "channels": ["telegram", "discord"]})),
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let created = r.json();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert!(
+        id.len() == ID_LEN
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "{id}"
+    );
+    assert_eq!(created["coin"], "BTC");
+    assert_eq!(created["direction"], "above");
+    assert_eq!(created["note"], "breakout");
+    assert_eq!(created["state"], "armed");
+    assert_eq!(created["channels"], json!(["telegram", "discord"]));
+    assert_eq!(created["created_ms"], created["armed_ms"]);
+    assert_eq!(created["triggered_ms"], Value::Null);
+    assert_eq!(created["triggered_px"], Value::Null);
+    read_until(&mut stream, &["event: price_alerts_changed"]).await;
+
+    let list = call(&s, "GET", "/api/notify/price_alerts", KEY, None)
+        .await
+        .json();
+    assert_eq!(list["enabled"], true);
+    assert_eq!(list["editable"], false);
+    assert_eq!(list["reason"], "admin_required");
+    assert_eq!(list["alerts"], json!([created]));
+
+    mid(&s, "BTC", 45_012.5);
+    wait_for(|| seen.lock().unwrap().len() == 2, "the Discord delivery").await;
+    let got = seen.lock().unwrap()[1].clone();
+    assert_eq!(got.path, WEBHOOK_PATH);
+    let body: Value = serde_json::from_str(&got.body).unwrap();
+    assert_eq!(
+        body["content"],
+        "**BTC crossed above 45,000 (now 45,012.5) · breakout**\nrule: price-alert"
+    );
+    let events = read_until(&mut stream, &["event: price_alert\n", "\"px\":45012.5"]).await;
+    assert!(events.contains("\"state\":\"triggered\""), "{events}");
+    assert!(events.contains(&format!("\"id\":\"{id}\"")), "{events}");
+
+    let n = s.t.state.notify.clone().unwrap();
+    wait_for(
+        || n.settings().price_alerts[0].state == hldl_alerts::price::PriceAlertState::Triggered,
+        "the triggered state",
+    )
+    .await;
+    let Loaded::Ok(saved) = notify::load(dir.path()) else {
+        panic!("notify.json did not load");
+    };
+    let a = &saved.price_alerts[0];
+    assert_eq!(a.state, hldl_alerts::price::PriceAlertState::Triggered);
+    assert_eq!(a.triggered_px, Some(45_012.5));
+    assert!(a.triggered_ms.is_some());
+    let list = call(&s, "GET", "/api/notify/price_alerts", ADMIN, None)
+        .await
+        .json();
+    assert_eq!(list["alerts"][0]["state"], "triggered");
+    assert_eq!(list["alerts"][0]["triggered_px"], 45_012.5);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(seen.lock().unwrap().len(), 2, "fires once");
+    drop(stream);
+    drop(s);
+
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::with_base(&base),
+    );
+    let mut events = s.t.state.notify.as_ref().unwrap().subscribe();
+    mid(&s, "BTC", 46_000.0);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(seen.lock().unwrap().len(), 2, "no fire after a restart");
+    assert!(events.try_recv().is_err(), "no event after a restart");
+
+    let r = call(
+        &s,
+        "PATCH",
+        &format!("/api/notify/price_alerts/{id}"),
+        ADMIN,
+        Some(json!({"rearm": true})),
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let j = r.json();
+    assert_eq!(j["direction"], "below", "re-armed from the 46,000 mid");
+    assert_eq!(j["state"], "armed");
+    assert_eq!(j["triggered_ms"], Value::Null);
+    assert_eq!(j["triggered_px"], Value::Null);
+    assert!(j["armed_ms"].as_i64() > a.triggered_ms);
+    mid(&s, "BTC", 44_990.0);
+    wait_for(|| seen.lock().unwrap().len() == 3, "the second fire").await;
+    let body: Value = serde_json::from_str(&seen.lock().unwrap()[2].body).unwrap();
+    assert!(
+        body["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("**BTC crossed below 45,000 (now 44,990) · breakout**"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn price_alert_writes_need_an_admin_key_and_a_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::with_base("http://127.0.0.1:9"),
+    );
+    mid(&s, "BTC", 44_000.0);
+    let writes = [
+        (
+            "POST",
+            "/api/notify/price_alerts".to_owned(),
+            Some(json!({"coin": "BTC", "price": 45000})),
+        ),
+        (
+            "PATCH",
+            "/api/notify/price_alerts/0123456789abcdef".to_owned(),
+            Some(json!({"rearm": true})),
+        ),
+        (
+            "DELETE",
+            "/api/notify/price_alerts/0123456789abcdef".to_owned(),
+            None,
+        ),
+    ];
+    for (method, uri, body) in writes.clone() {
+        let r = call(&s, method, &uri, KEY, body).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(r.code(), "admin_required");
+    }
+    let r = call(&s, "GET", "/api/notify/price_alerts", KEY, None).await;
+    assert_eq!(
+        r.json(),
+        json!({"enabled": true, "editable": false, "reason": "admin_required", "alerts": []})
+    );
+    assert!(!dir.path().join("notify.json").exists());
+    let r = call(&s, "PATCH", "/api/alerts/rules.json", ADMIN, None).await;
+    assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let s = setup(None, AlertsConfig::default(), Endpoints::default());
+    mid(&s, "BTC", 44_000.0);
+    for (method, uri, body) in writes {
+        let r = call(&s, method, &uri, ADMIN, body).await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{method} {uri}");
+        assert_eq!(r.code(), "persistence_required");
+    }
+    let r = call(&s, "GET", "/api/notify/price_alerts", ADMIN, None).await;
+    assert_eq!(
+        r.json(),
+        json!({"enabled": false, "editable": false, "reason": "persistence_required", "alerts": []})
+    );
+}
+
+#[tokio::test]
+async fn price_alert_input_is_checked_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::with_base("http://127.0.0.1:9"),
+    );
+    mid(&s, "BTC", 44_000.0);
+    let cases = [
+        (
+            json!({"coin": "B TC", "price": 45000}),
+            "The coin must be 1-20 letters or digits",
+        ),
+        (
+            json!({"coin": "BTC", "price": 0}),
+            "The price must be a number above 0",
+        ),
+        (
+            json!({"coin": "BTC", "price": -1}),
+            "The price must be a number above 0",
+        ),
+        (
+            json!({"coin": "BTC", "price": "45000"}),
+            "The request body must be",
+        ),
+        (
+            json!({"coin": "BTC", "price": 45000, "direction": "above"}),
+            "The request body must be",
+        ),
+        (
+            json!({"coin": "BTC", "price": 45000, "note": "x".repeat(81)}),
+            "The note must be at most 80 characters",
+        ),
+        (
+            json!({"coin": "BTC", "price": 45000, "channels": ["discord", "discord"]}),
+            "The channel list names a channel twice",
+        ),
+        (
+            json!({"coin": "eth", "price": 3000}),
+            "No live price for ETH yet",
+        ),
+        (
+            json!({"coin": "BTC", "price": 44000}),
+            "The price equals the current price; choose a level above or below it",
+        ),
+    ];
+    for (body, start) in cases {
+        let r = call(
+            &s,
+            "POST",
+            "/api/notify/price_alerts",
+            ADMIN,
+            Some(body.clone()),
+        )
+        .await;
+        let text = String::from_utf8_lossy(&r.body).into_owned();
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{body}: {text}");
+        assert_eq!(r.code(), "invalid_param", "{text}");
+        let message = r.json()["error"].as_str().unwrap().to_owned();
+        assert!(message.starts_with(start), "{body}: {message}");
+        assert!(
+            start.starts_with("The request body")
+                || !["price_alerts", "channels", "note:", "triggered"]
+                    .iter()
+                    .any(|f| message.contains(f)),
+            "internal field name in {message}"
+        );
+    }
+    assert!(!dir.path().join("notify.json").exists(), "nothing saved");
+
+    let r = call(
+        &s,
+        "POST",
+        "/api/notify/price_alerts",
+        ADMIN,
+        Some(json!({"coin": "BTC", "price": 43000})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let a = r.json();
+    assert_eq!(a["direction"], "below");
+    assert_eq!(a["channels"], json!([]), "no channel is configured");
+    assert_eq!(a["note"], Value::Null);
+    let uri = format!("/api/notify/price_alerts/{}", a["id"].as_str().unwrap());
+
+    for (method, path) in [
+        ("PATCH", "/api/notify/price_alerts/0123456789abcdef"),
+        ("PATCH", "/api/notify/price_alerts/not-an-id"),
+        ("DELETE", "/api/notify/price_alerts/0123456789abcdef"),
+    ] {
+        let body = (method == "PATCH").then(|| json!({"rearm": true}));
+        let r = call(&s, method, path, ADMIN, body).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{method} {path}");
+        assert_eq!(r.code(), "not_found");
+    }
+    let r = call(&s, "PATCH", &uri, ADMIN, Some(json!({"price": 44000}))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        r.json()["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("The price equals")
+    );
+    let r = call(
+        &s,
+        "PATCH",
+        &uri,
+        ADMIN,
+        Some(json!({"note": "retest", "channels": ["discord"]})),
+    )
+    .await;
+    let j = r.json();
+    assert_eq!(
+        (j["note"].clone(), j["channels"].clone()),
+        (json!("retest"), json!(["discord"]))
+    );
+    assert_eq!(
+        j["armed_ms"], a["armed_ms"],
+        "a note or channel edit does not re-arm"
+    );
+    let r = call(
+        &s,
+        "PATCH",
+        &uri,
+        ADMIN,
+        Some(json!({"note": null, "price": 46000})),
+    )
+    .await;
+    let j = r.json();
+    assert_eq!(j["note"], Value::Null);
+    assert_eq!(j["direction"], "above", "a new price re-arms from the mid");
+    assert_eq!(j["price"], 46000.0);
+    let r = call(&s, "DELETE", &uri, ADMIN, None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(r.body.is_empty());
+    let r = call(&s, "GET", "/api/notify/price_alerts", ADMIN, None).await;
+    assert_eq!(r.json()["alerts"], json!([]));
+    let r = call(&s, "DELETE", &uri, ADMIN, None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn price_alerts_are_capped_at_200() {
+    let dir = tempfile::tempdir().unwrap();
+    let alerts: Vec<Value> = (0..200).map(price_alert_json).collect();
+    std::fs::write(
+        dir.path().join("notify.json"),
+        json!({"version": 1, "price_alerts": alerts}).to_string(),
+    )
+    .unwrap();
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::default(),
+    );
+    mid(&s, "BTC", 44_000.0);
+    let r = call(
+        &s,
+        "POST",
+        "/api/notify/price_alerts",
+        ADMIN,
+        Some(json!({"coin": "BTC", "price": 45000})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.code(), "limit_reached");
+    assert_eq!(
+        r.json()["error"],
+        "At most 200 price alerts; delete some first"
+    );
+    let r = call(&s, "GET", "/api/notify/price_alerts", KEY, None).await;
+    assert_eq!(r.json()["alerts"].as_array().unwrap().len(), 200);
+    let r = call(
+        &s,
+        "DELETE",
+        "/api/notify/price_alerts/0000000000000007",
+        ADMIN,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = call(
+        &s,
+        "POST",
+        "/api/notify/price_alerts",
+        ADMIN,
+        Some(json!({"coin": "BTC", "price": 45000})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn price_alert_writes_have_their_own_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::default(),
+    );
+    let uri = "/api/notify/price_alerts/0123456789abcdef";
+    for i in 0..notify::PRICE_WRITES_PER_MIN {
+        let r = call(&s, "DELETE", uri, ADMIN, None).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "write {i}");
+    }
+    let r = call(&s, "DELETE", uri, ADMIN, None).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.headers.get("retry-after").unwrap(), "1");
+    let r = call(
+        &s,
+        "PUT",
+        "/api/notify/rules",
+        ADMIN,
+        Some(json!({"rules": []})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "the settings limit is separate");
 }

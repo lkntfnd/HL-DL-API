@@ -5,7 +5,10 @@
   import Onboarding from './lib/onboarding/Onboarding.svelte';
   import SettingsView from './lib/settings/SettingsView.svelte';
   import type { Direction } from './lib/state/layout';
+  import { stream } from './lib/api/stream.svelte';
   import { auth } from './lib/state/auth.svelte';
+  import { announceFired } from './lib/state/price-alert-actions';
+  import { priceAlerts } from './lib/state/price-alerts.svelte';
   import { readPrefs } from './lib/state/prefs';
   import { workspaces } from './lib/state/workspaces.svelte';
   import Header from './lib/shell/Header.svelte';
@@ -41,6 +44,18 @@
 
   const signedIn = $derived(auth.state.phase === 'signed-in');
   const gated = $derived(!signedIn || ui.keyPrompt);
+  $effect(() => {
+    if (!signedIn) return;
+    const stop = priceAlerts.start();
+    const off = stream.on('price_alert', announceFired);
+    return () => {
+      stop();
+      off();
+    };
+  });
+  $effect(() => {
+    if (signedIn && stream.status.phase === 'open') untrack(() => void priceAlerts.refresh());
+  });
   let wasGated = untrack(() => gated);
   let onboardingChecked = false;
   $effect(() => {

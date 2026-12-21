@@ -18,6 +18,7 @@ mod config;
 mod deliver;
 mod engine;
 mod format;
+pub mod price;
 mod rules;
 mod secret;
 pub mod ui;

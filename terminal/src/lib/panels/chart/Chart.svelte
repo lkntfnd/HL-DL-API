@@ -36,7 +36,10 @@
   import { Visibility } from '../_market/visible.svelte';
   import { learnIdentities, type Identity } from '../_positions/wallet';
   import { tradeIdentities } from '../whales/trades';
+  import { armedFor, directionMark, lineTitle } from '../../state/price-alerts';
+  import { priceAlerts } from '../../state/price-alerts.svelte';
   import { fit } from '../../ui/fit';
+  import AlertForm from './AlertForm.svelte';
   import { CandleChart, type ChartClick } from './candle-chart';
   import {
     candleStart,
@@ -259,6 +262,7 @@
       onLast: (c) => (last = c),
       onSpacing: (px) => (spacing = px),
       onClick: onChartClick,
+      onAlertAt: (at) => openAlert(at.price, at.x, at.y),
     });
     chart = instance;
     palette = instance.palette;
@@ -391,6 +395,7 @@
 
   type Pop =
     | { kind: 'prints'; time: number; x: number; y: number }
+    | { kind: 'alert'; price: number; x: number; y: number }
     | { kind: 'band'; band: Band; coin: string; x: number; y: number };
   let pop = $state.raw<Pop | null>(null);
   const popPrints = $derived(pop?.kind === 'prints' ? printsInBar(events, pop.time, spec.ms) : []);
@@ -458,6 +463,36 @@
     } else if (band === 'empty') {
       notice.show(EMPTY_BAND);
     }
+  }
+
+  const armed = $derived(
+    settings.alerts && symbol !== null ? armedFor(priceAlerts.alerts, symbol) : [],
+  );
+  $effect(() =>
+    chart?.setAlertLines(
+      armed.map((a) => ({ price: a.price, title: `${directionMark(a.direction).arrow} ALERT` })),
+    ),
+  );
+
+  function openAlert(at: number, x: number, y: number) {
+    if (symbol === null) return;
+    notice.clear();
+    pop = { kind: 'alert', price: at, x, y };
+  }
+
+  function openAlertFromCursor() {
+    if (!chart) return;
+    if (!chart.cursor()) chart.moveCursor('last');
+    const cursor = chart.cursor();
+    if (!cursor) return;
+    const at = chart.pointOf(cursor.time, cursor.price) ?? { x: 0, y: 0 };
+    openAlert(cursor.price, at.x, at.y);
+  }
+
+  function alertCreated(text: string) {
+    pop = null;
+    notice.show(text);
+    plotEl?.focus();
   }
 
   function openWalletFromPopover(address: string) {
@@ -535,6 +570,9 @@
     } else if (e.key === 'b' || e.key === 'B') {
       e.preventDefault();
       openFromCursor('band');
+    } else if (e.key === 'a' || e.key === 'A') {
+      e.preventDefault();
+      openAlertFromCursor();
     } else if (e.key === 'Escape') {
       chart?.clearCursor();
     }
@@ -585,6 +623,16 @@
               onclick={() => save({ liqMap: !settings.liqMap })}
             >
               LIQ MAP
+            </button>
+            <button
+              type="button"
+              aria-pressed={settings.alerts}
+              onclick={() => save({ alerts: !settings.alerts })}
+            >
+              <svg viewBox="0 0 16 8" width="16" height="8" aria-hidden="true">
+                <path d="M0 4h4M6 4h4M12 4h4" class="line" />
+              </svg>
+              ALERTS
             </button>
             <button
               type="button"
@@ -643,7 +691,7 @@
             class="plot"
             role="slider"
             tabindex="0"
-            aria-label="{symbol} {interval} candles. Left and Right step through candles, Up and Down move the price cursor, Home and End jump, Enter lists the prints of the candle, B lists the positions liquidating at the cursor price, Escape returns to the last candle."
+            aria-label="{symbol} {interval} candles. Left and Right step through candles, Up and Down move the price cursor, Home and End jump, Enter lists the prints of the candle, B lists the positions liquidating at the cursor price, A sets a price alert at the cursor price, Escape returns to the last candle."
             aria-valuemin={0}
             aria-valuemax={Math.max(0, candleCount - 1)}
             aria-valuenow={cursorIndex}
@@ -681,7 +729,9 @@
               y={pop.y}
               title={pop.kind === 'prints'
                 ? `${symbol} prints, ${utcDateTime(pop.time * 1000).slice(5, 16)} UTC bar`
-                : `${symbol} positions liquidating at ${price(pop.band.low)}–${price(pop.band.high)}`}
+                : pop.kind === 'alert'
+                  ? `${symbol} price alert`
+                  : `${symbol} positions liquidating at ${price(pop.band.low)}–${price(pop.band.high)}`}
               returnTo={plotEl ?? null}
               onclose={() => (pop = null)}
             >
@@ -691,6 +741,17 @@
                 {:else}
                   <p class="pop-note">The prints of this bar are no longer loaded.</p>
                 {/if}
+              {:else if pop.kind === 'alert'}
+                <AlertForm
+                  coin={symbol}
+                  price={pop.price}
+                  {mid}
+                  oncreated={(a) => alertCreated(`Alert set: ${a.coin} ${lineTitle(a)}`)}
+                  oncancel={() => {
+                    pop = null;
+                    plotEl?.focus();
+                  }}
+                />
               {:else}
                 <BandPositions coin={pop.coin} band={pop.band} onopen={openWalletFromPopover} />
               {/if}
@@ -802,6 +863,11 @@
   }
   .legend svg {
     fill: var(--amber);
+  }
+  .legend svg .line {
+    fill: none;
+    stroke: var(--amber);
+    stroke-width: 1.5;
   }
   .note {
     min-width: 0;

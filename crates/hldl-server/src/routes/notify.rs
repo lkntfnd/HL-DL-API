@@ -1,14 +1,22 @@
-//! `/api/notify/*`: Telegram and Discord channels and rule templates managed from the terminal.
+//! `/api/notify/*`: Telegram and Discord channels, rule templates and price alerts managed from the terminal.
 
-use axum::{Extension, extract::State, http::StatusCode, response::Response};
+use axum::{
+    Extension,
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse as _, Response},
+};
 use bytes::Bytes;
 use hldl_alerts::{
     Secret,
+    price::{self, Direction, DirectionError, MAX_PRICE_ALERTS, PriceAlert, PriceAlertState},
     ui::{
         self, DiscoverError, FieldError, UiChannel, UiDiscord, UiRule, UiRuleKind, UiSettings,
         UiTelegram, UiView, WebhookError,
     },
 };
+use hldl_core::{Store, now_ms};
+use rand::{TryRng as _, rngs::SysRng};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -16,6 +24,7 @@ use crate::{
     auth::{Identity, Role},
     error::{ApiError, ApiResult, json_response, to_json},
     notify::Notify,
+    validate::{ApiPath, canonical_case, coin_syntax_ok},
 };
 
 #[derive(Debug, Serialize)]
@@ -56,6 +65,19 @@ pub async fn config(
 
 /// Admin key, then `HLDL_DATA_DIR` with a usable `notify.json`, then the per-key rate limit.
 fn gate(s: &AppState, id: &Identity, role: Role) -> ApiResult<Notify> {
+    let n = writable(s, role)?;
+    n.check_rate(id)?;
+    Ok(n)
+}
+
+/// As [`gate`], with the price alert limit.
+fn price_gate(s: &AppState, id: &Identity, role: Role) -> ApiResult<Notify> {
+    let n = writable(s, role)?;
+    n.check_price_rate(id)?;
+    Ok(n)
+}
+
+fn writable(s: &AppState, role: Role) -> ApiResult<Notify> {
     if role != Role::Admin {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -77,7 +99,6 @@ fn gate(s: &AppState, id: &Identity, role: Role) -> ApiResult<Notify> {
             "notify.json could not be loaded at startup and is left untouched; fix or remove it, then restart (see /api/status.json)",
         ));
     }
-    n.check_rate(id)?;
     Ok(n.clone())
 }
 
@@ -89,6 +110,9 @@ fn field_name(field: &str) -> &str {
         "webhook_url" => "The webhook URL",
         "mention_user_id" => "The user id to mention",
         "rules" => "The rule list",
+        "price" => "The price",
+        "note" => "The note",
+        "channels" => "The channel list",
         other => other,
     }
 }
@@ -436,4 +460,271 @@ pub async fn test(
         }
     };
     Ok(json_response(to_json(&out)?))
+}
+
+#[derive(Debug, Serialize)]
+struct PriceAlertsBody {
+    enabled: bool,
+    editable: bool,
+    reason: Option<&'static str>,
+    alerts: Vec<PriceAlert>,
+}
+
+/// `GET /api/notify/price_alerts`: any key may read the list, newest first.
+pub async fn price_alerts(
+    State(s): State<AppState>,
+    Extension(role): Extension<Role>,
+) -> ApiResult<Response> {
+    let mut alerts = s
+        .notify
+        .as_ref()
+        .map(|n| n.settings().price_alerts)
+        .unwrap_or_default();
+    alerts.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
+    let reason = reason(&s, role);
+    Ok(json_response(to_json(&PriceAlertsBody {
+        enabled: s.notify.is_some(),
+        editable: reason.is_none(),
+        reason,
+        alerts,
+    })?))
+}
+
+fn price_body<T: DeserializeOwned>(bytes: &Bytes, shape: &'static str) -> ApiResult<T> {
+    serde_json::from_slice(bytes).map_err(|_| {
+        ApiError::bad_request("invalid_param", format!("The request body must be {shape}"))
+    })
+}
+
+/// The stored coin name (the mids key when one matches) and its mid.
+fn live_coin(store: &Store, raw: &str) -> ApiResult<(String, Option<f64>)> {
+    if !coin_syntax_ok(raw) {
+        return Err(ApiError::bad_request(
+            "invalid_param",
+            "The coin must be 1-20 letters or digits, optionally after a dex and ':'",
+        ));
+    }
+    let canonical = canonical_case(raw);
+    let mids = store.mids.read();
+    for c in [raw, canonical.as_str()] {
+        if let Some(px) = mids.get(c) {
+            return Ok((c.to_owned(), Some(*px)));
+        }
+    }
+    Ok((canonical, None))
+}
+
+fn direction_error(e: DirectionError, coin: &str) -> ApiError {
+    match e {
+        DirectionError::NoPrice => {
+            ApiError::bad_request("invalid_param", format!("No live price for {coin} yet"))
+        }
+        DirectionError::AtPrice => ApiError::bad_request(
+            "invalid_param",
+            "The price equals the current price; choose a level above or below it",
+        ),
+    }
+}
+
+fn mid_of(store: &Store, coin: &str) -> Option<f64> {
+    store.mids.read().get(coin).copied()
+}
+
+fn new_id(taken: &[PriceAlert]) -> ApiResult<String> {
+    loop {
+        let mut bytes = [0u8; 8];
+        SysRng.try_fill_bytes(&mut bytes).map_err(|e| {
+            tracing::error!(error = %e, "OS random generator failed");
+            ApiError::internal()
+        })?;
+        let id = hex::encode(bytes);
+        if !taken.iter().any(|a| a.id == id) {
+            return Ok(id);
+        }
+    }
+}
+
+fn not_found() -> ApiError {
+    ApiError::not_found("not_found", "No price alert with this id")
+}
+
+fn alert_response(alert: &PriceAlert, status: StatusCode) -> ApiResult<Response> {
+    let mut resp = json_response(to_json(alert)?);
+    *resp.status_mut() = status;
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBody {
+    coin: String,
+    price: f64,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    channels: Option<Vec<UiChannel>>,
+}
+
+const CREATE_SHAPE: &str = r#"{"coin": string, "price": number, "note"?: string | null, "channels"?: ("telegram" | "discord")[]}"#;
+
+/// `POST /api/notify/price_alerts`: the direction comes from the current mid.
+pub async fn create_price_alert(
+    State(s): State<AppState>,
+    Extension(id): Extension<Identity>,
+    Extension(role): Extension<Role>,
+    bytes: Bytes,
+) -> ApiResult<Response> {
+    let n = price_gate(&s, &id, role)?;
+    let b: CreateBody = price_body(&bytes, CREATE_SHAPE)?;
+    let (coin, _) = live_coin(&s.store, &b.coin)?;
+    price::check_price(b.price).map_err(|e| invalid(&e))?;
+    let note = b
+        .note
+        .as_deref()
+        .map(price::clean_note)
+        .transpose()
+        .map_err(|e| invalid(&e))?
+        .flatten();
+    if let Some(c) = &b.channels {
+        price::check_channels(c).map_err(|e| invalid(&e))?;
+    }
+    let store = std::sync::Arc::clone(&s.store);
+    let mut created = None;
+    let out = &mut created;
+    n.update(move |cfg| {
+        if cfg.price_alerts.len() >= MAX_PRICE_ALERTS {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "limit_reached",
+                "At most 200 price alerts; delete some first",
+            ));
+        }
+        let channels = b.channels.unwrap_or_else(|| {
+            [UiChannel::Telegram, UiChannel::Discord]
+                .into_iter()
+                .filter(|c| cfg.configured(*c))
+                .collect()
+        });
+        let direction = Direction::infer(b.price, mid_of(&store, &coin))
+            .map_err(|e| direction_error(e, &coin))?;
+        let now = now_ms();
+        let alert = PriceAlert {
+            id: new_id(&cfg.price_alerts)?,
+            coin,
+            price: b.price,
+            direction,
+            note,
+            channels,
+            state: PriceAlertState::Armed,
+            created_ms: now,
+            armed_ms: now,
+            triggered_ms: None,
+            triggered_px: None,
+        };
+        cfg.price_alerts.insert(0, alert.clone());
+        *out = Some(alert);
+        Ok(())
+    })
+    .await?;
+    n.price_alerts_changed();
+    let alert = created.ok_or_else(ApiError::internal)?;
+    alert_response(&alert, StatusCode::CREATED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchBody {
+    #[serde(default)]
+    price: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    note: Option<Option<String>>,
+    #[serde(default)]
+    channels: Option<Vec<UiChannel>>,
+    #[serde(default)]
+    rearm: Option<bool>,
+}
+
+const PATCH_SHAPE: &str = r#"{"price"?: number, "note"?: string | null, "channels"?: ("telegram" | "discord")[], "rearm"?: true}"#;
+
+fn known_id(raw: &str) -> ApiResult<&str> {
+    price::id_ok(raw).then_some(raw).ok_or_else(not_found)
+}
+
+/// `PATCH /api/notify/price_alerts/{id}`: a new price or `rearm: true` arms it again with the
+/// direction read from the current mid.
+pub async fn patch_price_alert(
+    State(s): State<AppState>,
+    Extension(id): Extension<Identity>,
+    Extension(role): Extension<Role>,
+    ApiPath(alert_id): ApiPath<String>,
+    bytes: Bytes,
+) -> ApiResult<Response> {
+    let n = price_gate(&s, &id, role)?;
+    let alert_id = known_id(&alert_id)?.to_owned();
+    let b: PatchBody = price_body(&bytes, PATCH_SHAPE)?;
+    if let Some(p) = b.price {
+        price::check_price(p).map_err(|e| invalid(&e))?;
+    }
+    let note = match b.note {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => Some(price::clean_note(&raw).map_err(|e| invalid(&e))?),
+    };
+    if let Some(c) = &b.channels {
+        price::check_channels(c).map_err(|e| invalid(&e))?;
+    }
+    let rearm = b.price.is_some() || b.rearm == Some(true);
+    let store = std::sync::Arc::clone(&s.store);
+    let mut patched = None;
+    let out = &mut patched;
+    n.update(move |cfg| {
+        let alert = cfg
+            .price_alerts
+            .iter_mut()
+            .find(|a| a.id == alert_id)
+            .ok_or_else(not_found)?;
+        let mut next = alert.clone();
+        if let Some(p) = b.price {
+            next.price = p;
+        }
+        if let Some(note) = note {
+            next.note = note;
+        }
+        if let Some(c) = b.channels {
+            next.channels = c;
+        }
+        if rearm {
+            next.arm(mid_of(&store, &next.coin), now_ms())
+                .map_err(|e| direction_error(e, &next.coin))?;
+        }
+        *alert = next.clone();
+        *out = Some(next);
+        Ok(())
+    })
+    .await?;
+    n.price_alerts_changed();
+    let alert = patched.ok_or_else(ApiError::internal)?;
+    alert_response(&alert, StatusCode::OK)
+}
+
+/// `DELETE /api/notify/price_alerts/{id}`
+pub async fn delete_price_alert(
+    State(s): State<AppState>,
+    Extension(id): Extension<Identity>,
+    Extension(role): Extension<Role>,
+    ApiPath(alert_id): ApiPath<String>,
+) -> ApiResult<Response> {
+    let n = price_gate(&s, &id, role)?;
+    let alert_id = known_id(&alert_id)?.to_owned();
+    n.update(move |cfg| {
+        let before = cfg.price_alerts.len();
+        cfg.price_alerts.retain(|a| a.id != alert_id);
+        if cfg.price_alerts.len() == before {
+            return Err(not_found());
+        }
+        Ok(())
+    })
+    .await?;
+    n.price_alerts_changed();
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

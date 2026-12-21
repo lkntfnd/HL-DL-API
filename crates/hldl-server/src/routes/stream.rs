@@ -29,6 +29,7 @@ use crate::{
     auth::Identity,
     error::{ApiError, ApiResult},
     limits::ClientId,
+    notify::NotifyEvent,
     validate::{ApiQuery, coin_syntax_ok, non_empty},
 };
 
@@ -47,9 +48,11 @@ pub struct Topics {
     pub mids: bool,
     pub news: bool,
     pub x: bool,
+    pub price_alerts: bool,
 }
 
-const TOPIC_NAMES: &str = "liquidations, whales, poly, large_trades, positions, hlp, mids, news, x";
+const TOPIC_NAMES: &str =
+    "liquidations, whales, poly, large_trades, positions, hlp, mids, news, x, price_alerts";
 
 pub fn parse_topics(raw: Option<&str>) -> ApiResult<Topics> {
     let raw = raw.map(str::trim).unwrap_or("");
@@ -78,6 +81,7 @@ pub fn parse_topics(raw: Option<&str>) -> ApiResult<Topics> {
             "mids" => t.mids = true,
             "news" => t.news = true,
             "x" => t.x = true,
+            "price_alerts" => t.price_alerts = true,
             _ => {
                 return Err(ApiError::bad_request(
                     "invalid_topic",
@@ -114,6 +118,44 @@ fn to_event(e: &StreamEvent, t: Topics) -> Option<Event> {
             None
         }
     }
+}
+
+#[derive(Serialize)]
+struct Changed {
+    time: Millis,
+}
+
+fn notify_event(e: &NotifyEvent) -> Option<Event> {
+    let (name, ev) = match e {
+        NotifyEvent::PriceAlert(f) => ("price_alert", Event::default().json_data(f)),
+        NotifyEvent::PriceAlertsChanged { time } => (
+            "price_alerts_changed",
+            Event::default().json_data(Changed { time: *time }),
+        ),
+    };
+    match ev {
+        Ok(ev) => Some(ev.event(name)),
+        Err(e) => {
+            tracing::error!(error = %e, "price alert event serialization failed");
+            None
+        }
+    }
+}
+
+fn price_alert_events(state: &AppState) -> EventStream {
+    let Some(n) = state.notify.as_ref() else {
+        return Box::pin(futures_util::stream::empty());
+    };
+    let events = tokio_stream::StreamExt::filter_map(BroadcastStream::new(n.subscribe()), |item| {
+        let ev = match item {
+            Ok(e) => notify_event(&e)?,
+            Err(BroadcastStreamRecvError::Lagged(n)) => Event::default()
+                .event("lagged")
+                .data(format!("{{\"skipped\":{n}}}")),
+        };
+        Some(Ok::<_, Infallible>(ev))
+    });
+    Box::pin(events)
 }
 
 #[derive(Debug, Serialize)]
@@ -259,7 +301,7 @@ fn parse_client(raw: Option<&str>) -> ApiResult<Option<ClientId>> {
         .transpose()
 }
 
-/// `GET /api/stream?topics=liquidations,whales,poly,large_trades,positions,hlp,mids,news,x&client=<id>`.
+/// `GET /api/stream?topics=liquidations,whales,poly,large_trades,positions,hlp,mids,news,x,price_alerts&client=<id>`.
 /// A new stream with the `client` of an open stream of the same key replaces that stream.
 pub async fn stream(
     State(s): State<AppState>,
@@ -292,6 +334,11 @@ pub async fn stream(
     } else {
         Box::pin(futures_util::stream::empty())
     };
+    let prices: EventStream = if topics.price_alerts {
+        price_alert_events(&s)
+    } else {
+        Box::pin(futures_util::stream::empty())
+    };
     let end = {
         let s = s.clone();
         async move {
@@ -307,8 +354,8 @@ pub async fn stream(
     )));
     let events = opened
         .chain(futures_util::stream::select(
-            Box::pin(events) as EventStream,
-            mids,
+            futures_util::stream::select(Box::pin(events) as EventStream, mids),
+            prices,
         ))
         .take_until(Box::pin(end));
     let mut resp = Sse::new(events)
@@ -334,7 +381,9 @@ mod tests {
         let def = parse_topics(None).unwrap();
         assert!(def.liquidations && def.whales && def.poly);
         assert!(!def.large_trades && !def.positions && !def.hlp && !def.mids);
-        assert!(!def.news && !def.x);
+        assert!(!def.news && !def.x && !def.price_alerts);
+        let alerts = parse_topics(Some("price_alerts")).unwrap();
+        assert!(alerts.price_alerts && !alerts.liquidations);
         let feeds = parse_topics(Some("news,x")).unwrap();
         assert!(feeds.news && feeds.x && !feeds.liquidations);
         let one = parse_topics(Some("whales")).unwrap();

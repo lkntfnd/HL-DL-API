@@ -53,6 +53,14 @@
     ['EXPORT, IMPORT', 'Save workspaces to a JSON file, or add them from one (up to 256 KiB)'],
   ];
 
+  const alertKeys: [string, string][] = [
+    ['Alt + click', 'Set a price alert at the clicked price on a CHART'],
+    ['Right-click', 'Same, on the chart plot; Shift + right-click keeps the browser menu'],
+    ['A', 'Set a price alert at the keyboard cursor price on a focused CHART'],
+    ['BTC ALERT 45000 note', 'Set one from the command line; the server picks above or below'],
+    ['Price tab (ALERTS)', 'List, edit, re-arm and delete price alerts'],
+  ];
+
   const rowKeys: [string, string][] = [
     ['Up / Down', 'Move between rows'],
     ['Page Up / Down', 'Move ten rows'],
@@ -113,6 +121,15 @@
       <h3 id="help-tabs">Keys on a workspace tab</h3>
       <dl>
         {#each tabKeys as [key, action] (key)}
+          <dt>{key}</dt>
+          <dd>{action}</dd>
+        {/each}
+      </dl>
+    </section>
+    <section aria-labelledby="help-alerts">
+      <h3 id="help-alerts">Price alerts</h3>
+      <dl>
+        {#each alertKeys as [key, action] (key)}
           <dt>{key}</dt>
           <dd>{action}</dd>
         {/each}
