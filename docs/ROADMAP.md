@@ -56,6 +56,7 @@ Needs a full Hyperliquid node or an indexer: positions of all wallets, HyperEVM 
 | News (crypto and markets RSS) and X posts ranked by engagement, as panels and a News workspace | `terminal/src/lib/panels/news`, `terminal/src/lib/panels/xfeed` |
 | Phone layout (stacked panels), WCAG 2.2 AA contrast, keyboard paths, reduced motion | |
 | CI, Docker image and release tarballs include the built terminal | `.github/workflows`, `Dockerfile` |
+| Price alerts: set from the chart, the command line or the ALERTS Price tab; delivered to Telegram, Discord and the terminal | `crates/hldl-alerts/src/price.rs`, `terminal/src/lib/panels/alerts` |
 
 ### Next
 
@@ -63,7 +64,6 @@ Compared with leading terminals (Bloomberg, TradingView, Coinglass, Velo), the g
 
 | Gap | Fit | Needs |
 |---|---|---|
-| Price alerts set from the chart (click a level, get Telegram or Discord) | High: the alerts engine exists | A `price_cross` rule kind and a chart gesture |
 | Order-book liquidity heatmap over time | High for scalpers | Server-side book snapshots and storage |
 | Screener: filter coins by funding, OI change, volume, liquidation pressure | High | A query endpoint over existing data |
 | Drawing tools (levels, trend lines) saved per coin | Medium | Client only |
