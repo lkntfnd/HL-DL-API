@@ -2,7 +2,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 
 use parking_lot::RwLock;
@@ -170,6 +173,8 @@ pub struct Store {
     pub flow: RwLock<FlowBuckets>,
     /// All dexes; HIP-3 coins are `dex:TICKER`.
     pub mids: RwLock<HashMap<Coin, f64>>,
+    /// Epoch ms of the last `set_mids`; 0 before the first.
+    mids_ms: AtomicI64,
     pub asset_ctxs: RwLock<HashMap<Coin, AssetCtx>>,
     pub positions: RwLock<PositionBook>,
     pub whales: RwLock<WhaleRegistry>,
@@ -216,6 +221,7 @@ impl Store {
             )),
             flow: RwLock::new(FlowBuckets::new(cfg.flow_retention_ms)),
             mids: RwLock::new(HashMap::new()),
+            mids_ms: AtomicI64::new(0),
             asset_ctxs: RwLock::new(HashMap::new()),
             positions: RwLock::new(PositionBook::new()),
             whales: RwLock::new(WhaleRegistry::new(cfg.whale_registry_max)),
@@ -318,7 +324,16 @@ impl Store {
     }
     /// Does not remove absent coins.
     pub fn set_mids<I: IntoIterator<Item = (Coin, f64)>>(&self, mids: I) {
+        self.set_mids_at(mids, now_ms());
+    }
+    pub fn set_mids_at<I: IntoIterator<Item = (Coin, f64)>>(&self, mids: I, now: Millis) {
         self.mids.write().extend(mids);
+        self.mids_ms.store(now, Ordering::Relaxed);
+    }
+    /// When mids were last updated; `None` before the first update.
+    #[must_use]
+    pub fn mids_updated_ms(&self) -> Option<Millis> {
+        Some(self.mids_ms.load(Ordering::Relaxed)).filter(|t| *t > 0)
     }
     pub fn set_asset_ctxs<I: IntoIterator<Item = AssetCtx>>(&self, ctxs: I) {
         let ctxs: Vec<AssetCtx> = ctxs.into_iter().collect();
@@ -653,8 +668,12 @@ mod tests {
     #[test]
     fn mids_merge_and_ctxs_upsert() {
         let s = Store::new(cfg());
+        assert_eq!(s.mids_updated_ms(), None);
         s.set_mids([(Coin::from("BTC"), 1.0), (Coin::from("ETH"), 2.0)]);
         s.set_mids([(Coin::from("BTC"), 3.0)]);
+        assert!(s.mids_updated_ms().is_some());
+        s.set_mids_at([(Coin::from("BTC"), 3.0)], 1_700_000_000_000);
+        assert_eq!(s.mids_updated_ms(), Some(1_700_000_000_000));
         let mids = s.mids.read();
         assert_eq!(mids.get("BTC"), Some(&3.0));
         assert_eq!(mids.get("ETH"), Some(&2.0));

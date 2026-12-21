@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { PriceAlert, PriceAlertList } from '../api/price-alerts';
-import { PriceAlertStore, type PriceAlertApi } from './price-alerts.svelte';
+import {
+  PriceAlertStore,
+  type PriceAlertApi,
+  type PriceAlertRefetchEvent,
+} from './price-alerts.svelte';
 
 const make = (id: string, over: Partial<PriceAlert> = {}): PriceAlert => ({
   id,
@@ -20,7 +24,7 @@ const make = (id: string, over: Partial<PriceAlert> = {}): PriceAlert => ({
 function fixture(initial: PriceAlert[]) {
   let alerts = initial;
   let listCalls = 0;
-  let notify: () => void = () => undefined;
+  const handlers = new Map<PriceAlertRefetchEvent, () => void>();
   let subscribed = 0;
   const api: PriceAlertApi = {
     list: async (): Promise<PriceAlertList> => {
@@ -32,10 +36,11 @@ function fixture(initial: PriceAlert[]) {
     remove: async () => undefined,
   };
   const events = {
-    on: (_event: 'price_alerts_changed', handler: () => void) => {
-      notify = handler;
+    on: (event: PriceAlertRefetchEvent, handler: () => void) => {
+      handlers.set(event, handler);
       subscribed++;
       return () => {
+        handlers.delete(event);
         subscribed--;
       };
     },
@@ -43,9 +48,10 @@ function fixture(initial: PriceAlert[]) {
   return {
     store: new PriceAlertStore(api, events),
     set: (next: PriceAlert[]) => (alerts = next),
-    emit: () => notify(),
+    emit: (event: PriceAlertRefetchEvent = 'price_alerts_changed') => handlers.get(event)?.(),
     calls: () => listCalls,
     subscribed: () => subscribed,
+    events: () => [...handlers.keys()].sort(),
   };
 }
 
@@ -68,6 +74,18 @@ describe('PriceAlertStore', () => {
     expect(f.store.alerts.map((a) => a.id)).toEqual(['b', 'a']);
     stop();
     expect(f.subscribed()).toBe(0);
+  });
+
+  it('loads again when the stream reports skipped events', async () => {
+    const f = fixture([make('a')]);
+    f.store.start();
+    await settle();
+    expect(f.calls()).toBe(1);
+    f.set([make('c'), make('a')]);
+    f.emit('lagged');
+    await settle();
+    expect(f.calls()).toBe(2);
+    expect(f.store.alerts.map((a) => a.id)).toEqual(['c', 'a']);
   });
 
   it('runs one more fetch when events arrive during a fetch', async () => {
@@ -95,9 +113,10 @@ describe('PriceAlertStore', () => {
     const f = fixture([]);
     const one = f.store.start();
     const two = f.store.start();
-    expect(f.subscribed()).toBe(1);
+    expect(f.subscribed()).toBe(2);
+    expect(f.events()).toEqual(['lagged', 'price_alerts_changed']);
     one();
-    expect(f.subscribed()).toBe(1);
+    expect(f.subscribed()).toBe(2);
     two();
     expect(f.subscribed()).toBe(0);
   });

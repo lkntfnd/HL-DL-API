@@ -66,6 +66,8 @@ pub enum RuleKind {
     HlpFlip,
     HlpSentiment,
     PolyWhale,
+    /// A price alert from the terminal; never a rule kind in the alerts file.
+    PriceAlert,
 }
 
 impl RuleKind {
@@ -82,6 +84,7 @@ impl RuleKind {
             Self::HlpFlip => "hlp_flip",
             Self::HlpSentiment => "hlp_sentiment",
             Self::PolyWhale => "poly_whale",
+            Self::PriceAlert => "price_alert",
         }
     }
 
@@ -101,7 +104,7 @@ impl RuleKind {
             Self::NearLiquidation => &["max_distance_pct", "min_usd", "coins", "tags"],
             Self::Funding => &["min_abs_hourly", "coins"],
             Self::OiChange => &["window", "min_pct", "min_oi_usd", "coins"],
-            Self::HlpFlip => &[],
+            Self::HlpFlip | Self::PriceAlert => &[],
             Self::HlpSentiment => &["min_abs_z", "hours"],
             Self::PolyWhale => &["min_usd"],
         }
@@ -712,6 +715,11 @@ fn tag_from_name(name: &str) -> Option<Tags> {
 
 fn rule(r: RawRule, channels: &[ChannelConfig]) -> Result<Rule, ConfigError> {
     let ctx = format!("rule `{}`", r.name);
+    if r.kind == RuleKind::PriceAlert {
+        return Err(invalid(format!(
+            "{ctx}: kind `price_alert` is not a rule; set price alerts from the terminal chart"
+        )));
+    }
     let allowed = r.kind.allowed();
     for key in r.present_filters() {
         if !allowed.contains(&key) {
@@ -1047,6 +1055,11 @@ min_pct = 5.5
         assert!(e.contains("unknown field `min_usdd`"), "{e}");
         let e = err("[[rule]]\nname = \"a\"\nkind = \"bogus\"\nchannels = [\"tg\"]\n");
         assert!(e.contains("unknown variant `bogus`"), "{e}");
+        let e = err("[[rule]]\nname = \"p\"\nkind = \"price_alert\"\nchannels = [\"tg\"]\n");
+        assert_eq!(
+            e,
+            "alerts file: rule `p`: kind `price_alert` is not a rule; set price alerts from the terminal chart"
+        );
     }
 
     #[test]

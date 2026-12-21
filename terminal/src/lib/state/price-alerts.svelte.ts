@@ -19,8 +19,11 @@ export interface PriceAlertApi {
   remove(id: string): Promise<void>;
 }
 
+/** `lagged` means the stream skipped events, maybe a change, so the list is fetched again. */
+export type PriceAlertRefetchEvent = 'price_alerts_changed' | 'lagged';
+
 export interface PriceAlertEvents {
-  on(event: 'price_alerts_changed', handler: () => void): () => void;
+  on(event: PriceAlertRefetchEvent, handler: () => void): () => void;
 }
 
 const liveApi: PriceAlertApi = {
@@ -59,7 +62,12 @@ export class PriceAlertStore {
   /** Loads the list and keeps it fresh until the returned function is called. */
   start(): () => void {
     if (this.#users++ === 0) {
-      this.#stop = this.#events.on('price_alerts_changed', () => void this.refresh());
+      const refetch = () => void this.refresh();
+      const stops = [
+        this.#events.on('price_alerts_changed', refetch),
+        this.#events.on('lagged', refetch),
+      ];
+      this.#stop = () => stops.forEach((stop) => stop());
       void this.refresh();
     }
     let stopped = false;

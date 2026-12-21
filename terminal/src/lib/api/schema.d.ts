@@ -1447,7 +1447,7 @@ export interface paths {
     put?: never;
     /**
      * Create a price alert
-     * @description Admin key. The direction comes from the current mid: `above` when price is over it, `below` when under. 400 `invalid_param` when the coin has no mid yet or the price equals it. Omitted `channels` means every channel set up now. The note is cleaned of control and format characters. At most 200 alerts (409 `limit_reached`). Price alert writes have their own limit of 60 per minute per key.
+     * @description Admin key. The direction comes from the current mid: `above` when price is over it, `below` when under. 400 `invalid_param` when the coin has no mid yet, the price equals it, or the mids were last updated more than 30 s ago. Omitted `channels` means every channel set up now. The note is cleaned of control and format characters. At most 200 alerts (409 `limit_reached`). Price alert writes have their own limit of 60 per minute per key.
      */
     post: operations['createPriceAlert'];
     delete?: never;
@@ -1477,7 +1477,7 @@ export interface paths {
     head?: never;
     /**
      * Edit or re-arm a price alert
-     * @description Admin key. A new `price` or `rearm: true` arms the alert again: state `armed`, direction read from the current mid, triggered fields null. `note: null` clears the note. Other fields keep their value.
+     * @description Admin key. A new `price` or `rearm: true` arms the alert again: state `armed`, direction read from the current mid, triggered fields null; 400 `invalid_param` when the mids were last updated more than 30 s ago. `note: null` clears the note. Other fields keep their value.
      */
     patch: operations['updatePriceAlert'];
     trace?: never;

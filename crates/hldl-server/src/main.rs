@@ -247,11 +247,7 @@ async fn run(cfg: ServerConfig) -> anyhow::Result<()> {
         state.clone(),
         shutdown_rx.clone(),
     )));
-    if let Some(h) = state
-        .notify
-        .as_ref()
-        .and_then(|n| n.spawn_price_fires(shutdown_rx.clone()))
-    {
+    if let Some(h) = state.notify.as_ref().and_then(Notify::spawn_price_fires) {
         tasks.push(h);
     }
     if let Some(a) = alerts {

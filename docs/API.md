@@ -1870,17 +1870,22 @@ becomes `triggered` and stops. Re-arm it or delete it.
   created or re-armed: `above` when the price is over the mid, `below` when
   under. A coin without a mid yet ("No live price for BTC yet") or a price
   equal to the mid ("The price equals the current price; choose a level above
-  or below it") is `400 invalid_param`.
+  or below it") is `400 invalid_param`, as are mids last updated more than
+  30 s ago ("Live prices are stale; try again when the feed reconnects").
 - The server compares every armed alert with the mids once per second. `above`
   fires when the mid is at or over the price, `below` when it is at or under
-  it. Coins are perps, including HIP-3 `dex:COIN`.
+  it. A mid that is not a finite number above 0 is ignored. Coins are perps,
+  including HIP-3 `dex:COIN`.
 - A fire goes to the alert's `channels` that are set up (others are skipped)
   and always to the stream topic `price_alerts`. The message reads
   `BTC crossed above 45,000 (now 45,012.5) · breakout`, escaped as the rule
-  messages are, with the line `rule: price-alert`.
+  messages are, with the line `rule: price-alert`. A fire whose alert was
+  deleted or re-armed in the meantime is not published on the stream.
 - The triggered state is saved in `notify.json`, so an alert never fires twice,
-  also not after a restart. If saving fails the alert stays armed on disk but
-  does not fire again until the server restarts.
+  also not after a restart. If saving fails the alert shows as triggered at
+  once and is saved with the next change that saves.
+- A server build without price alerts cannot read a `notify.json` that holds
+  them; remove `price_alerts` from the file before downgrading.
 - At most 200 alerts (`409 limit_reached`, "At most 200 price alerts; delete
   some first"). `price` is a number above 0. `note` is at most 80 characters
   after control and format characters are removed. `coin` uses the coin

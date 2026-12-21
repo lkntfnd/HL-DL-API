@@ -127,7 +127,7 @@ fn setup(dir: Option<&Path>, base: AlertsConfig, endpoints: Endpoints) -> Setup 
         .zip(loaded)
         .map(|(d, l)| Notify::new(d.to_path_buf(), l, base, alerts.clone(), endpoints));
     if let Some(n) = &notify {
-        drop(n.spawn_price_fires(rx.clone()));
+        drop(n.spawn_price_fires());
     }
     let mut cfg = test_config();
     cfg.admin_key_hashes =
@@ -1312,4 +1312,162 @@ async fn price_alert_writes_have_their_own_limit() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "the settings limit is separate");
+}
+
+#[cfg(unix)]
+fn set_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unsaved_fire_shows_as_triggered_and_is_saved_with_the_next_write() {
+    use hldl_alerts::price::PriceAlertState;
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::default(),
+    );
+    mid(&s, "BTC", 44_000.0);
+    let r = call(
+        &s,
+        "POST",
+        "/api/notify/price_alerts",
+        ADMIN,
+        Some(json!({"coin": "BTC", "price": 45000})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let n = s.t.state.notify.clone().unwrap();
+    let mut events = n.subscribe();
+
+    set_mode(dir.path(), 0o555);
+    mid(&s, "BTC", 45_100.0);
+    wait_for(
+        || n.settings().price_alerts[0].state == PriceAlertState::Triggered,
+        "the triggered state in memory",
+    )
+    .await;
+    let list = call(&s, "GET", "/api/notify/price_alerts", ADMIN, None)
+        .await
+        .json();
+    assert_eq!(list["alerts"][0]["state"], "triggered");
+    assert_eq!(list["alerts"][0]["triggered_px"], 45_100.0);
+    let Loaded::Ok(on_disk) = notify::load(dir.path()) else {
+        panic!("notify.json did not load");
+    };
+    assert_eq!(on_disk.price_alerts[0].state, PriceAlertState::Armed);
+    let published = events.recv().await.unwrap();
+    assert!(
+        matches!(&published, notify::NotifyEvent::PriceAlert(f) if f.px == 45_100.0),
+        "{published:?}"
+    );
+
+    set_mode(dir.path(), 0o755);
+    let r = call(
+        &s,
+        "PUT",
+        "/api/notify/rules",
+        ADMIN,
+        Some(json!({"rules": []})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let Loaded::Ok(on_disk) = notify::load(dir.path()) else {
+        panic!("notify.json did not load");
+    };
+    let a = &on_disk.price_alerts[0];
+    assert_eq!(a.state, PriceAlertState::Triggered);
+    assert_eq!(a.triggered_px, Some(45_100.0));
+    assert!(a.triggered_ms.is_some());
+}
+
+#[tokio::test]
+async fn stale_mids_refuse_create_and_rearm() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::default(),
+    );
+    mid(&s, "BTC", 44_000.0);
+    let r = call(
+        &s,
+        "POST",
+        "/api/notify/price_alerts",
+        ADMIN,
+        Some(json!({"coin": "BTC", "price": 45000})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let uri = format!(
+        "/api/notify/price_alerts/{}",
+        r.json()["id"].as_str().unwrap()
+    );
+
+    s.t.store.set_mids_at(
+        [(Coin::from("BTC"), 44_000.0)],
+        hldl_core::now_ms() - 31_000,
+    );
+    let stale = [
+        (
+            "POST",
+            "/api/notify/price_alerts",
+            json!({"coin": "BTC", "price": 46000}),
+        ),
+        ("PATCH", uri.as_str(), json!({"rearm": true})),
+        ("PATCH", uri.as_str(), json!({"price": 46000})),
+    ];
+    for (method, path, body) in stale {
+        let r = call(&s, method, path, ADMIN, Some(body.clone())).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{method} {body}");
+        assert_eq!(r.code(), "invalid_param");
+        assert_eq!(
+            r.json()["error"],
+            "Live prices are stale; try again when the feed reconnects"
+        );
+    }
+    let r = call(&s, "PATCH", &uri, ADMIN, Some(json!({"note": "retest"}))).await;
+    assert_eq!(r.status, StatusCode::OK, "a note edit needs no price");
+
+    s.t.store.set_mids_at(
+        [(Coin::from("BTC"), 44_000.0)],
+        hldl_core::now_ms() - 29_000,
+    );
+    let r = call(
+        &s,
+        "POST",
+        "/api/notify/price_alerts",
+        ADMIN,
+        Some(json!({"coin": "BTC", "price": 46000})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn price_alert_is_not_a_rule_template_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(
+        Some(dir.path()),
+        AlertsConfig::default(),
+        Endpoints::default(),
+    );
+    let r = call(
+        &s,
+        "PUT",
+        "/api/notify/rules",
+        ADMIN,
+        Some(json!({"rules": [{"kind": "price_alert", "enabled": true, "channels": ["discord"]}]})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.code(), "invalid_param");
+    let message = r.json()["error"].as_str().unwrap().to_owned();
+    assert!(
+        message.starts_with("The request body is not valid: unknown variant `price_alert`"),
+        "{message}"
+    );
 }

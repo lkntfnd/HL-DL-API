@@ -15,7 +15,7 @@ use hldl_alerts::{
         UiTelegram, UiView, WebhookError,
     },
 };
-use hldl_core::{Store, now_ms};
+use hldl_core::{Millis, Store, now_ms};
 use rand::{TryRng as _, rngs::SysRng};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
@@ -526,8 +526,20 @@ fn direction_error(e: DirectionError, coin: &str) -> ApiError {
     }
 }
 
-fn mid_of(store: &Store, coin: &str) -> Option<f64> {
-    store.mids.read().get(coin).copied()
+/// Older mids refuse a create or re-arm: the direction would come from an old price.
+const MIDS_STALE_MS: Millis = 30_000;
+
+fn mid_of(store: &Store, coin: &str) -> ApiResult<Option<f64>> {
+    if store
+        .mids_updated_ms()
+        .is_some_and(|t| now_ms().saturating_sub(t) > MIDS_STALE_MS)
+    {
+        return Err(ApiError::bad_request(
+            "invalid_param",
+            "Live prices are stale; try again when the feed reconnects",
+        ));
+    }
+    Ok(store.mids.read().get(coin).copied())
 }
 
 fn new_id(taken: &[PriceAlert]) -> ApiResult<String> {
@@ -605,7 +617,7 @@ pub async fn create_price_alert(
                 .filter(|c| cfg.configured(*c))
                 .collect()
         });
-        let direction = Direction::infer(b.price, mid_of(&store, &coin))
+        let direction = Direction::infer(b.price, mid_of(&store, &coin)?)
             .map_err(|e| direction_error(e, &coin))?;
         let now = now_ms();
         let alert = PriceAlert {
@@ -694,7 +706,7 @@ pub async fn patch_price_alert(
             next.channels = c;
         }
         if rearm {
-            next.arm(mid_of(&store, &next.coin), now_ms())
+            next.arm(mid_of(&store, &next.coin)?, now_ms())
                 .map_err(|e| direction_error(e, &next.coin))?;
         }
         *alert = next.clone();

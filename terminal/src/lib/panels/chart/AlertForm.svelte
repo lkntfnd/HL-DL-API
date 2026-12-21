@@ -68,7 +68,9 @@
         coin,
         price: level,
         ...(text === '' ? {} : { note: text }),
-        channels: CHANNELS.filter((c) => configured[c] && picked[c]),
+        ...(config === null
+          ? {}
+          : { channels: CHANNELS.filter((c) => configured[c] && picked[c]) }),
       });
       oncreated(alert);
     } catch (err) {
@@ -129,7 +131,9 @@
           {channel === 'telegram' ? 'Telegram' : 'Discord'}
         </label>
       {/each}
-      {#if !anyChannel}
+      {#if config === null}
+        <p class="hint">Sends to every channel set up in Settings.</p>
+      {:else if !anyChannel}
         <p class="hint">Only shown in this terminal. Set up Telegram or Discord in Settings.</p>
       {/if}
     </fieldset>
